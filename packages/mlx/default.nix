@@ -11,10 +11,10 @@
   # Hash of the cp-specific mlx wheel for `wheelPythonVersion`. Defaults to
   # the pin this repo maintains (bumped by nix-update); overridable together
   # with `python`/`wheelPythonVersion` to run a newer CPython than we ship.
-  wheelHash ? "sha256-1G3Qf1emW64Aun2iOe526/h+MgLwQoCNIJtWvjFA5BY=",
+  wheelHash ? "sha256-t+RZVj7gt2WT41llaXgRWniocdM+D64oOYZSo07CwzY=",
 }:
 let
-  version = "0.32.4";
+  version = "0.32.5";
   format = "wheel";
   platform = "macosx_15_0_arm64";
 
@@ -38,7 +38,7 @@ let
         format
         platform
         ;
-      hash = "sha256-nwo8wm2JckQ02WhJMvxvPk6DZp0qiV2FjtLIpV64Tos=";
+      hash = "sha256-TRgDCD0dBAkuuw/bweIEu8bEwd3ONzKiQJsz/zsE4mw=";
       python = "py3";
       dist = "py3";
     };
