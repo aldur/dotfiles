@@ -6,7 +6,7 @@
 #     name = "my-script";
 #     file = ./my-script.sh;  # or use `text = "..."` for inline scripts
 #     runtimeInputs = [ someDep ];
-#     version = "1.0.0";  # optional, defaults to flake shortRev
+#     version = "1.0.0";  # optional, defaults to the script hash
 #   }
 #
 # Script requirements:
@@ -26,12 +26,8 @@
 #
 # See https://github.com/sigoden/argc for full documentation.
 
-{ self }:
-final: prev:
-let
-  defaultVersion = self.shortRev or self.dirtyShortRev or "unknown";
-in
-{
+{ ... }:
+final: prev: {
   writeArgcApplication =
     {
       name,
@@ -39,18 +35,27 @@ in
       file ? null,
       runtimeInputs ? [ ],
       excludeShellChecks ? [ ],
-      version ? defaultVersion,
+      version ? null,
       meta ? { },
       passthru ? { },
     }:
-    assert (text != null) != (file != null);
     let
       # Set meta.mainProgram so lib.getExe works without a warning.
       meta' = {
         mainProgram = name;
       }
       // meta;
-      rawSource = if file != null then builtins.readFile file else text;
+      # Access to passthru must not force the QEMU guest in the script text.
+      rawSource =
+        assert (text != null) != (file != null);
+        if file != null then builtins.readFile file else text;
+      # Use the script hash so unrelated Git commits do not cause Nix to
+      # rebuild the script and rerun checks that depend on it.
+      scriptVersion =
+        if version != null then
+          version
+        else
+          builtins.substring 0 12 (builtins.hashString "sha256" rawSource);
       # Inject @version before @describe (or at the start if no @describe).
       # The injected lines must start at column 0: argc only recognizes
       # unindented `# @...` directives.
@@ -58,9 +63,9 @@ in
         if builtins.match ".*# @version.*" rawSource != null then
           rawSource # Already has version
         else if builtins.match ".*# @describe.*" rawSource != null then
-          builtins.replaceStrings [ "# @describe" ] [ "# @version ${version}\n# @describe" ] rawSource
+          builtins.replaceStrings [ "# @describe" ] [ "# @version ${scriptVersion}\n# @describe" ] rawSource
         else
-          "# @version ${version}\n" + rawSource;
+          "# @version ${scriptVersion}\n" + rawSource;
       scriptFile = prev.writeText "${name}.sh" scriptSource;
 
       shellApp = prev.writeShellApplication {
@@ -71,7 +76,8 @@ in
       };
     in
     prev.stdenv.mkDerivation {
-      inherit name version passthru;
+      inherit name passthru;
+      version = scriptVersion;
       meta = meta';
       nativeBuildInputs = [ prev.installShellFiles ];
       buildCommand = ''
