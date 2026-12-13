@@ -20,8 +20,12 @@
 
 let
   inherit (pkgs.stdenv.hostPlatform) system;
-  agentSandboxModules = pkgs.callPackage ../modules/home/agent-sandbox/tests/modules.nix {
+  darwinPackages = pkgs.callPackage ./darwin-overlays.nix { inherit inputs; };
+  defaults = pkgs.callPackage ./headless-defaults.nix {
     inherit self inputs system;
+  };
+  agentSandboxModules = pkgs.callPackage ../modules/home/agent-sandbox/tests/modules.nix {
+    base = defaults.headless;
   };
 in
 
@@ -109,7 +113,14 @@ in
   };
   runtime-libraries = pkgs.callPackage ./runtime-libraries.nix { };
   container-size-guard = pkgs.callPackage ./container-image/tests.nix { };
-  home-portability = import ./home-portability.nix { inherit self inputs pkgs; };
+  home-portability = import ./home-portability.nix {
+    inherit
+      self
+      inputs
+      pkgs
+      darwinPackages
+      ;
+  };
 
   go-telemetry =
     let
@@ -186,7 +197,7 @@ in
   # Forces every attribute the darwin overlays introduce, against the same
   # stable/unstable fixpoint a nix-darwin system would build. Pure evaluation,
   # so it runs on the cheaper Linux runners.
-  darwin-overlays = pkgs.callPackage ./darwin-overlays.nix { inherit inputs; };
+  darwin-overlays = darwinPackages.check;
 
   # Tests a darwin module's config merging, which is pure evaluation and so
   # runs on the cheaper Linux runners.
@@ -199,7 +210,5 @@ in
     inherit self system;
   };
 
-  headless-defaults = pkgs.callPackage ./headless-defaults.nix {
-    inherit self inputs system;
-  };
+  headless-defaults = defaults.check;
 }

@@ -2,35 +2,25 @@
   lib,
   pkgs,
   runCommand,
-  self,
-  inputs,
-  system,
+  base,
 }:
 let
   testPython = pkgs.python3.withPackages (ps: [ ps.pyte ]);
+  homeFor = evaluated: evaluated.config.home-manager.users.${evaluated.config.mainUser};
   evaluate =
     extra:
-    let
-      evaluated = inputs.nixpkgs.lib.nixosSystem {
-        inherit system;
-        specialArgs.inputs = inputs // {
-          inherit self;
-        };
+    homeFor (
+      base.extendModules {
         modules = [
-          self.nixosModules.default
-          (
-            { modulesPath, ... }:
-            {
-              imports = [ "${modulesPath}/virtualisation/qemu-vm.nix" ];
-              networking.hostName = "sandbox-check";
-              users.allowNoPasswordLogin = true;
-            }
-          )
           extra
+          {
+            # The cases change agent options only.
+            _module.args.pkgs = lib.mkForce base.pkgs;
+            _module.args.pkgsUnstable = lib.mkForce base._module.args.pkgsUnstable;
+          }
         ];
-      };
-    in
-    evaluated.config.home-manager.users.${evaluated.config.mainUser};
+      }
+    );
 
   cases = [
     {
@@ -100,7 +90,7 @@ let
       };
     }
   ) cases;
-  defaults = evaluate { };
+  defaults = homeFor base;
 
   findPackage =
     name: home:

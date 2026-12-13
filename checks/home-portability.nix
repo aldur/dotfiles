@@ -4,6 +4,7 @@
   self,
   inputs,
   pkgs,
+  darwinPackages,
 }:
 let
   inherit (pkgs) lib;
@@ -67,33 +68,24 @@ let
   bob = nixos.config.home-manager.users.bob;
   aliceEditor = alice.programs.aldur.lazyvim.out.packages.lazyvim;
   lazyvimLight = self.packages.${system}.lazyvim-light;
-  qemu = nixos.extendModules { modules = [ ../base_hosts/qemu/qemu.nix ]; };
-  apple = nixos.extendModules { modules = [ ../base_hosts/apple-container/configuration.nix ]; };
+  # These guests use the same overlays and package settings.
+  guest =
+    module:
+    nixos.extendModules {
+      modules = [
+        module
+        {
+          _module.args.pkgs = lib.mkForce nixos.pkgs;
+          _module.args.pkgsUnstable = lib.mkForce nixos._module.args.pkgsUnstable;
+        }
+      ];
+    };
+  qemu = guest ../base_hosts/qemu/qemu.nix;
+  apple = guest ../base_hosts/apple-container/configuration.nix;
 
   # Evaluate the actual Darwin home module and bridge with a small system
   # fixture. This uses the Darwin overlays but needs neither a Mac builder nor
   # the host-only Homebrew/Rosetta inputs of the macOS template.
-  darwinOverlays =
-    (import ../modules/darwin/nixpkgs.nix {
-      inherit inputs;
-      pkgs = darwinPkgs;
-      pkgsUnstable = darwinUnstable;
-      config.nixpkgs.config = { };
-    }).nixpkgs.overlays;
-  darwinPkgs = import inputs.nixpkgs-darwin {
-    system = "aarch64-darwin";
-    overlays =
-      (import ../modules/nixpkgs.nix {
-        inherit inputs lib;
-        pkgs = darwinPkgs;
-        config.nixpkgs.allowUnfreeByName = [ ];
-      }).config.nixpkgs.overlays
-      ++ darwinOverlays;
-  };
-  darwinUnstable = import inputs.nixpkgs-unstable {
-    system = "aarch64-darwin";
-    inherit (darwinPkgs) overlays;
-  };
   darwinSystem = nixos.config // {
     programs = nixos.config.programs // {
       aldur = nixos.config.programs.aldur // {
@@ -107,12 +99,12 @@ let
     };
   };
   darwin = inputs.home-manager.lib.homeManagerConfiguration {
-    pkgs = darwinPkgs;
+    pkgs = darwinPackages.pkgsDarwin;
     extraSpecialArgs = {
       inherit inputs;
       profile = "headless";
       stateVersion = "25.05";
-      pkgsUnstable = darwinUnstable;
+      inherit (darwinPackages) pkgsUnstable;
       osConfig = darwinSystem;
     };
     modules = [ ../modules/darwin/home.nix ];
@@ -276,7 +268,10 @@ assert require "Alice has LazyVim" (
   && alice.home.shellAliases.lv == aliceEditor.meta.mainProgram
 );
 assert require "lv runs the light variant" (
-  (custom.extendModules { modules = [ { home.packages = [ lazyvimLight ]; } ]; })
+  (custom.extendModules {
+    modules = [ { home.packages = [ lazyvimLight ]; } ];
+    specialArgs = { inherit (custom._module.args) pkgs pkgsUnstable; };
+  })
   .config.home.shellAliases.lv == lazyvimLight.meta.mainProgram
 );
 assert require "Bob has no LazyVim" (

@@ -6,13 +6,19 @@
 }:
 
 let
+  standalone = self.legacyPackages.${system}.homeConfiguration;
   installsAgentLog =
     extra:
     let
-      home = self.lib.mkHome {
-        inherit system;
-        modules = [ extra ];
-      };
+      # Only the agent options change. Reuse the workstation package sets.
+      home =
+        if extra == { } then
+          standalone
+        else
+          standalone.extendModules {
+            modules = [ extra ];
+            specialArgs = { inherit (standalone._module.args) pkgs pkgsUnstable; };
+          };
     in
     lib.any (package: (package.pname or package.name or "") == "agent-log") home.config.home.packages;
 

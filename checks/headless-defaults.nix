@@ -31,6 +31,9 @@ let
   };
 in
 
-writeText "headless-defaults-toplevel" (
-  builtins.unsafeDiscardStringContext headless.config.system.build.toplevel.drvPath
-)
+{
+  inherit headless;
+  check = writeText "headless-defaults-toplevel" (
+    builtins.unsafeDiscardStringContext headless.config.system.build.toplevel.drvPath
+  );
+}

@@ -75,14 +75,18 @@ let
   drifted = lib.filter (name: pkgsDarwin.${name}.drvPath != stock.${name}.drvPath) cached;
 in
 
-assert lib.assertMsg (
-  drifted == [ ]
-) "darwin overlays change cached packages: ${lib.concatStringsSep " " drifted}";
-writeText "darwin-overlays" (
-  builtins.toJSON (
-    lib.genAttrs introduced (n: {
-      stable = force pkgsDarwin n;
-      unstable = force pkgsUnstable n;
-    })
-  )
-)
+{
+  inherit pkgsDarwin pkgsUnstable;
+  check =
+    assert lib.assertMsg (
+      drifted == [ ]
+    ) "darwin overlays change cached packages: ${lib.concatStringsSep " " drifted}";
+    writeText "darwin-overlays" (
+      builtins.toJSON (
+        lib.genAttrs introduced (n: {
+          stable = force pkgsDarwin n;
+          unstable = force pkgsUnstable n;
+        })
+      )
+    );
+}
