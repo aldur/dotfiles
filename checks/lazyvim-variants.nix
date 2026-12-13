@@ -122,67 +122,74 @@ let
     }
   ];
 
-  probe = ./lazyvim-probe.lua;
+  # Separate builds let Nix run the tests in parallel. Each editor gets its own state.
+  runEditor =
+    name: script:
+    runCommand "lazyvim-${name}" { nativeBuildInputs = [ git ]; } (
+      ''
+        export HOME=$TMPDIR \
+          XDG_CONFIG_HOME=$TMPDIR/.config \
+          XDG_DATA_HOME=$TMPDIR/.data \
+          XDG_STATE_HOME=$TMPDIR/.state
+      ''
+      + script
+    );
 
-  # The insert-mode fuzzy path keymap (lua/config/keymaps.lua) spans the
-  # picker, buffer surgery and a mode dance that has already broken twice in
-  # subtle ways — the path landing one byte off, insert mode dying to the
-  # picker prompt's late stopinsert. Its probe is separate from
-  # lazyvim-probe.lua because it must run evented in nvim's main loop (the
-  # chord travels through real input processing), which a synchronous
-  # vim.wait() script cannot host. Both variants run it: the keymap and
-  # snacks ride `general`, so the light build must not regress it either.
-  insertPathProbe = ./lazyvim-insert-path.lua;
+  full = lib.getExe' lazyvim "lazyvim";
+  light = lib.getExe' lazyvim-light "lazyvim-light";
 
-  insertPathRun =
-    {
-      name,
-      bin,
-    }:
-    ''
-      echo "INSERT-PATH-START ${bin}"
-      rm -rf "$TMPDIR/insert-path-${name}" && mkdir -p "$TMPDIR/insert-path-${name}"
-      PROBE_DIR="$TMPDIR/insert-path-${name}" \
-        ${bin} -n --headless "+luafile ${insertPathProbe}" > "$TMPDIR/insert-path-${name}.log" 2>&1 || true
-      cat "$TMPDIR/insert-path-${name}.log"
-      grep -aq INSERT-PATH-OK "$TMPDIR/insert-path-${name}.log" \
-        || { echo "${bin}: insert-path probe failed"; exit 1; }
-      if grep -aq -e "stack traceback" -e "Error executing" "$TMPDIR/insert-path-${name}.log"; then
-        echo "${bin}: lua error while probing insert-path"; exit 1
-      fi
+  # An LSP client can fail at shutdown. Check the completion message and
+  # stderr because errors from an autocmd can bypass :messages.
+  runProbe = bin: probe: marker: ''
+    export PROBE_DIR="$TMPDIR/probe"
+    mkdir "$PROBE_DIR"
+    ${bin} -n --headless "+luafile ${probe}" > probe.log 2>&1 || true
+    cat probe.log
+    grep -aq "${marker}" probe.log \
+      || { echo "${bin}: missing ${marker}"; exit 1; }
+    if grep -aq -e "stack traceback" -e "Error executing" probe.log; then
+      echo "${bin}: lua error during probe"; exit 1
+    fi
+  '';
+
+  # The keymap test needs the main loop to process keyboard input.
+  insertPath =
+    name: bin:
+    runEditor "insert-path-${name}" ''
+      ${runProbe bin ./lazyvim-insert-path.lua "INSERT-PATH-OK"}
+      touch "$out"
     '';
 
-  # One invocation per variant. The probe reports through its output and the
-  # shell gates on that: nvim's own exit status is not a signal here, since an
-  # LSP client that fails to shut down cleanly makes it non-zero after a run
-  # that asserted everything it was asked to. Redirecting rather than piping
-  # keeps stdenv's `pipefail` from turning that into a silent abort.
-  #
-  # The traceback grep is not redundant with the probe's own :messages check:
-  # an error thrown out of an autocmd headless goes straight to stderr and
-  # never reaches the message history, so only the log sees it.
-  #
-  # `-n` and a scratch directory per variant: the two runs share a state
-  # directory, so a swap file left behind by one turns the next one's buffers
-  # read-only (E325) over the same paths — a failure about nothing.
-  probeRun =
-    {
-      name,
-      bin,
-      spec,
-    }:
-    ''
-      echo "PROBE-START ${bin}"
-      rm -rf "$TMPDIR/probe-${name}" && mkdir -p "$TMPDIR/probe-${name}"
-      PROBE_DIR="$TMPDIR/probe-${name}" PROBE_SPEC=${lib.escapeShellArg (builtins.toJSON spec)} PROBE_LAZYVIM=${bin} \
-        ${bin} -n --headless "+luafile ${probe}" > "$TMPDIR/probe-${name}.log" 2>&1 || true
-      cat "$TMPDIR/probe-${name}.log"
-      grep -aq PROBE-OK "$TMPDIR/probe-${name}.log" \
-        || { echo "${bin}: in-editor probe failed"; exit 1; }
-      if grep -aq -e "stack traceback" -e "Error executing" "$TMPDIR/probe-${name}.log"; then
-        echo "${bin}: lua error while probing"; exit 1
-      fi
+  grammars =
+    name: bin: spec:
+    runEditor "probe-${name}" ''
+      # The editor must find the vimdoc parser after we remove the bundled parsers.
+      ${bin} --headless \
+        "+lua local ok,err=pcall(function() vim.cmd('help api') vim.treesitter.get_parser(0):parse() end) io.write(ok and 'HELP-TS-OK\n' or 'HELP-TS-FAIL: '..tostring(err)..'\n') vim.cmd('qa!')" \
+        2>&1 | grep -a HELP-TS-OK \
+        || { echo "${bin}: :help did not parse"; exit 1; }
+
+      export PROBE_SPEC=${lib.escapeShellArg (builtins.toJSON spec)} PROBE_LAZYVIM=${bin}
+      ${runProbe bin ./lazyvim-probe.lua "PROBE-OK"}
+      sed -n 's/^PROBE-LANGS: //p' probe.log | tr ' ' '\n' | sort > "$out"
+      test -s "$out" || { echo "${name}: probe reported no grammars"; exit 1; }
     '';
+
+  fullGrammars = grammars "full" full {
+    min_grammars = 60;
+    absent_grammars = [ ];
+    samples = curatedSamples ++ extraSamples;
+    formats = generalFormats ++ [ nixFormat ] ++ markdownFormats;
+    inherit spells;
+  };
+
+  lightGrammars = grammars "light" light {
+    min_grammars = 20;
+    absent_grammars = map (s: s.lang) extraSamples;
+    samples = curatedSamples;
+    formats = generalFormats;
+    inherit spells;
+  };
 
   # Name fragments of the tooling that must separate the two variants.
   # (No "dotnet": marksman's runtime rides inside its own store path —
@@ -308,131 +315,63 @@ let
         " vim.schedule(function() vim.cmd('qa!') end)"
     )
     + " end end}); vim.defer_fn(function() io.write('no attach\\n') vim.cmd('cq') end, 240000)";
-in
-runCommand "lazyvim-variants"
-  {
-    # lazy.nvim shells out to git for dev-mode plugins.
-    nativeBuildInputs = [ git ];
-  }
-  ''
-        export HOME=$TMPDIR \
-          XDG_CONFIG_HOME=$TMPDIR/.config \
-          XDG_DATA_HOME=$TMPDIR/.data \
-          XDG_STATE_HOME=$TMPDIR/.state
 
-        # Booting also opens :help and parses it: the repacked neovim (see
-        # overlays/slim.nix) drops its bundled parsers, so vimdoc must
-        # resolve from the curated nvim-treesitter grammars in every variant.
-        # (That the query behind it resolves too is ./lazyvim-probe.lua's job,
-        # for vimdoc and every other grammar.)
-        ${lib.concatMapStringsSep "\n"
-          (bin: ''
-            ${bin} --headless \
-              "+lua local ok,err=pcall(function() vim.cmd('help api') vim.treesitter.get_parser(0):parse() end) io.write(ok and 'HELP-TS-OK\n' or 'HELP-TS-FAIL: '..tostring(err)..'\n') vim.cmd('qa!')" \
-              2>&1 | grep -a HELP-TS-OK \
-              || { echo "${bin}: :help did not parse"; exit 1; }
-          '')
-          [
-            (lib.getExe' lazyvim "lazyvim")
-            (lib.getExe' lazyvim-light "lazyvim-light")
-          ]
-        }
-
-        # A server can attach and still leave the buffer broken: LazyVim's go
-        # extra once threw out of `LspAttach` reading capabilities blink.cmp
-        # had not registered yet. So the run must also come back clean — a
-        # traceback here is a plugin crashing, not a tool that is missing.
-        ${lib.concatMapStringsSep "\n" (
-          t:
-          let
-            want = if t.diag then "DIAGNOSED" else "ATTACHED";
-          in
-          ''
-            printf '%s\n' ${lib.escapeShellArg t.text} > "$TMPDIR/attach.${t.ext}"
-            ${lib.getExe' lazyvim "lazyvim"} -n --headless \
-              ${lib.escapeShellArg "+lua ${attachLua t}"} \
-              "+edit $TMPDIR/attach.${t.ext}" > "$TMPDIR/attach.log" 2>&1 || true
-            cat "$TMPDIR/attach.log"
-            grep -aq "${want}: ${t.server}" "$TMPDIR/attach.log" \
-              || { echo "${t.server}: no '${want}' for attach.${t.ext}"; exit 1; }
-            if grep -aq -e "stack traceback" -e "Error executing" "$TMPDIR/attach.log"; then
-              echo "${t.server}: lua error while attaching to attach.${t.ext}"; exit 1
-            fi
-          ''
-        ) attach}
-
-        # What the store paths cannot show: grammars that actually paint,
-        # formatters that actually run, spellfiles nvim actually reads.
-        ${probeRun {
-          name = "full";
-          bin = lib.getExe' lazyvim "lazyvim";
-          spec = {
-            min_grammars = 60;
-            absent_grammars = [ ];
-            samples = curatedSamples ++ extraSamples;
-            formats = generalFormats ++ [ nixFormat ] ++ markdownFormats;
-            inherit spells;
-          };
-        }}
-
-        ${probeRun {
-          name = "light";
-          bin = lib.getExe' lazyvim-light "lazyvim-light";
-          spec = {
-            # `general` only, so a fraction of the set — and none of the
-            # languages that ride `treesitterAll`.
-            min_grammars = 20;
-            absent_grammars = map (s: s.lang) extraSamples;
-            samples = curatedSamples;
-            formats = generalFormats;
-            inherit spells;
-          };
-        }}
-
-        ${insertPathRun {
-          name = "full";
-          bin = lib.getExe' lazyvim "lazyvim";
-        }}
-
-        ${insertPathRun {
-          name = "light";
-          bin = lib.getExe' lazyvim-light "lazyvim-light";
-        }}
-
-        # The split as a relationship rather than as two copied lists: every
-        # grammar the light build ships must come from the full one. A curated
-        # grammar dropped from `general` shows up here as the light build
-        # holding something the full build does not.
-        for variant in full light; do
-          sed -n 's/^PROBE-LANGS: //p' "$TMPDIR/probe-$variant.log" \
-            | tr ' ' '\n' | sort > "$TMPDIR/langs-$variant"
-          [ -s "$TMPDIR/langs-$variant" ] \
-            || { echo "$variant: probe reported no grammars"; exit 1; }
-        done
-        only_light=$(comm -23 "$TMPDIR/langs-light" "$TMPDIR/langs-full")
-        if [ -n "$only_light" ]; then
-          echo "light build ships grammars the full build does not:"
-          echo "$only_light"
-          exit 1
+  servers = runEditor "servers" ''
+    # A server can attach and still leave the buffer broken: LazyVim's go
+    # extra once threw out of `LspAttach` reading capabilities blink.cmp
+    # had not registered yet. So the run must also come back clean — a
+    # traceback here is a plugin crashing, not a tool that is missing.
+    ${lib.concatMapStringsSep "\n" (
+      t:
+      let
+        want = if t.diag then "DIAGNOSED" else "ATTACHED";
+      in
+      ''
+        printf '%s\n' ${lib.escapeShellArg t.text} > "$TMPDIR/attach.${t.ext}"
+        ${full} -n --headless \
+          ${lib.escapeShellArg "+lua ${attachLua t}"} \
+          "+edit $TMPDIR/attach.${t.ext}" > "$TMPDIR/attach.log" 2>&1 || true
+        cat "$TMPDIR/attach.log"
+        grep -aq "${want}: ${t.server}" "$TMPDIR/attach.log" \
+          || { echo "${t.server}: no '${want}' for attach.${t.ext}"; exit 1; }
+        if grep -aq -e "stack traceback" -e "Error executing" "$TMPDIR/attach.log"; then
+          echo "${t.server}: lua error while attaching to attach.${t.ext}"; exit 1
         fi
+      ''
+    ) attach}
 
-        ${lib.concatMapStringsSep "\n" (p: ''
-          grep -q -e ${lib.escapeShellArg p} ${fullClosure}/store-paths \
-            || { echo "full build lost ${p}"; exit 1; }
-          if grep -q -e ${lib.escapeShellArg p} ${lightClosure}/store-paths; then
-            echo "light build gained ${p}"; exit 1
-          fi
-        '') heavy}
+    touch "$out"
+  '';
+in
+runCommand "lazyvim-variants" { } ''
+  test -e ${servers}
+  test -e ${insertPath "full" full}
+  test -e ${insertPath "light" light}
 
-        # `-e` keeps grep from reading leading-dash fragments as options — an
-        # error `if` would otherwise swallow, silently retiring the assertion.
-        ${lib.concatMapStringsSep "\n" (p: ''
-          for closure in ${fullClosure} ${lightClosure}; do
-            if grep -q -e ${lib.escapeShellArg p} "$closure"/store-paths; then
-              echo "build residue ${p} crept back in ($closure)"; exit 1
-            fi
-          done
-        '') residue}
+  only_light=$(comm -23 ${lightGrammars} ${fullGrammars})
+  if [ -n "$only_light" ]; then
+    echo "light build ships grammars the full build does not:"
+    echo "$only_light"
+    exit 1
+  fi
 
-    touch $out
-  ''
+  ${lib.concatMapStringsSep "\n" (p: ''
+    grep -q -e ${lib.escapeShellArg p} ${fullClosure}/store-paths \
+      || { echo "full build lost ${p}"; exit 1; }
+    if grep -q -e ${lib.escapeShellArg p} ${lightClosure}/store-paths; then
+      echo "light build gained ${p}"; exit 1
+    fi
+  '') heavy}
+
+  # `-e` keeps grep from reading leading-dash fragments as options — an
+  # error `if` would otherwise swallow, silently retiring the assertion.
+  ${lib.concatMapStringsSep "\n" (p: ''
+    for closure in ${fullClosure} ${lightClosure}; do
+      if grep -q -e ${lib.escapeShellArg p} "$closure"/store-paths; then
+        echo "build residue ${p} crept back in ($closure)"; exit 1
+      fi
+    done
+  '') residue}
+
+  touch $out
+''
