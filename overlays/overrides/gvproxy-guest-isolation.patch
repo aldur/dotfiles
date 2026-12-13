@@ -11,36 +11,37 @@ This adds two switches, on the command line and in the config file:
 skips the loopback mapping. packages/qemu-vm sets both. Drop this patch
 when upstream ships the switches.
 
---- a/cmd/gvproxy/config.go	2026-09-04 15:29:28.083452901 +0200
-+++ b/cmd/gvproxy/config.go	2026-09-04 15:29:28.454351232 +0200
-@@ -46,6 +46,8 @@
- 	logFile            string
+diff --git a/cmd/gvproxy/config.go b/cmd/gvproxy/config.go
+--- a/cmd/gvproxy/config.go
++++ b/cmd/gvproxy/config.go
+@@ -49,6 +49,8 @@
  	servicesEndpoint   string
  	ec2MetadataAccess  bool
+ 	apiTokenFile       string
 +	disableGuestAPI    bool
 +	disableHostNAT     bool
  }
  
  type GvproxyConfig struct {
-@@ -65,6 +67,8 @@
- 	Services           string                 `yaml:"services,omitempty"`
+@@ -69,6 +71,8 @@
  	Ec2MetadataAccess  bool                   `yaml:"ec2-metadata-access,omitempty"`
  	NotificationSocket string                 `yaml:"notification,omitempty"`
+ 	APITokenFile       string                 `yaml:"api-token-file,omitempty"`
 +	DisableGuestAPI    bool                   `yaml:"disable-guest-api,omitempty"`
 +	DisableHostNAT     bool                   `yaml:"disable-host-nat,omitempty"`
  }
  
  type GvproxyConfigForward struct {
-@@ -133,6 +137,8 @@
- 	flagSet.StringVar(&args.servicesEndpoint, "services", "", "Exposes the same HTTP API as the --listen flag, without the /connect endpoint")
+@@ -142,6 +146,8 @@
  	flagSet.BoolVar(&args.ec2MetadataAccess, "ec2-metadata-access", false, "Permits access to EC2 Metadata Service and Amazon Time Sync Service")
  	flagSet.StringVar(&args.notificationSocket, "notification", "", "Socket to be used to send network-ready notifications")
+ 	flagSet.StringVar(&args.apiTokenFile, "api-token-file", "", "Path to file where API token will be read from (needs 0600 permissions on macOS and Linux)")
 +	flagSet.BoolVar(&args.disableGuestAPI, "disable-guest-api", false, "Do not serve the forwarder API to the guest on the gateway IP")
 +	flagSet.BoolVar(&args.disableHostNAT, "disable-host-nat", false, "Do not map a virtual IP to the host loopback")
  	if err := flagSet.Parse(argv); err != nil {
  		return nil, err
  	}
-@@ -151,6 +157,12 @@
+@@ -160,6 +166,12 @@
  	if config.LogLevel == "" {
  		config.LogLevel = "info"
  	}
@@ -53,18 +54,19 @@ when upstream ships the switches.
  
  	// Set log level
  	if logLevel, err := log.ParseLevel(strings.ToLower(config.LogLevel)); err != nil {
-@@ -208,7 +220,7 @@
+@@ -251,7 +263,7 @@
  	if config.Stack.GatewayMacAddress == "" {
  		config.Stack.GatewayMacAddress = "5a:94:ef:e4:0c:dd"
  	}
 -	if len(config.Stack.NAT) == 0 {
 +	if len(config.Stack.NAT) == 0 && !config.DisableHostNAT {
  		config.Stack.NAT = map[string]string{
- 			luaddr.String(): "127.0.0.1",
+ 			config.Stack.HostIP: "127.0.0.1",
  		}
---- a/cmd/gvproxy/main.go	2026-09-04 15:29:28.083452901 +0200
-+++ b/cmd/gvproxy/main.go	2026-09-04 15:29:28.470366928 +0200
-@@ -157,15 +157,17 @@
+diff --git a/cmd/gvproxy/main.go b/cmd/gvproxy/main.go
+--- a/cmd/gvproxy/main.go
++++ b/cmd/gvproxy/main.go
+@@ -174,11 +174,13 @@
  		httpServe(ctx, g, ln, vn.ServicesMux())
  	}
  
@@ -76,17 +78,9 @@ when upstream ships the switches.
 +		if err != nil {
 +			return err
 +		}
-+		mux := http.NewServeMux()
-+		mux.Handle("/services/forwarder/all", vn.Mux())
-+		mux.Handle("/services/forwarder/expose", vn.Mux())
-+		mux.Handle("/services/forwarder/unexpose", vn.Mux())
-+		httpServe(ctx, g, ln, mux)
++		httpServe(ctx, g, ln, vn.GatewayMux())
  	}
--	mux := http.NewServeMux()
--	mux.Handle("/services/forwarder/all", vn.Mux())
--	mux.Handle("/services/forwarder/expose", vn.Mux())
--	mux.Handle("/services/forwarder/unexpose", vn.Mux())
--	httpServe(ctx, g, ln, mux)
+-	httpServe(ctx, g, ln, vn.GatewayMux())
  
  	if InDebugMode() {
  		g.Go(func() error {

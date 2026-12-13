@@ -88,7 +88,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                   text(found);
                 """),
                 mcp("browser_navigate", url=base + "/publication"),
-                mcp("browser_run_code", code=f"""async (page) => {{
+                mcp("browser_run_code_unsafe", code=f"""async (page) => {{
                   if (await page.evaluate(() => document.cookie || localStorage.getItem('worker')))
                     throw new Error('shared state');
                   await page.evaluate(id => {{
@@ -102,10 +102,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 }}"""),
                 mcp("browser_navigate", url=base + "/publication"),
                 mcp("browser_snapshot", depth=5),
-                mcp("browser_run_code", code=f"async (page) => {{ await {reference}.click(); }}"),
+                mcp("browser_run_code_unsafe", code=f"async (page) => {{ await {reference}.click(); }}"),
                 mcp("browser_snapshot", depth=5),
-                mcp("browser_take_screenshot", type="png"),
-                mcp("browser_run_code", code=f"""async (page) => {{
+                mcp("browser_take_screenshot", type="png", scale="css"),
+                mcp("browser_run_code_unsafe", code=f"""async (page) => {{
                   const [download] = await Promise.all([page.waitForEvent("download"), {pdf}.click()]);
                   const error = await download.failure();
                   if (error) throw new Error(error);

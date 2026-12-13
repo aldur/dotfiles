@@ -62,8 +62,8 @@ let
     nodejs-slim-runtime = 200;
     marksman = 180;
     basedpyright = 230;
-    # 0.146 adds the codex-code-mode-host helper binary (63M).
-    codex = 470;
+    # Codex 0.174 with the code, log and voice helpers uses 654 MiB.
+    codex = 700;
     markdownlint-cli2 = 220;
     prettierd = 210;
     vscode-langservers-extracted = 200;

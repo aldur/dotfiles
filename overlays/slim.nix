@@ -96,21 +96,6 @@ let
       );
     };
   };
-  # Repack of the cached build. pnpm's entry point execs nodejs-slim by
-  # absolute path; same name → same store path length. Private: pnpm is
-  # also a build tool of other packages, and a new derivation there would
-  # rebuild them.
-  pnpmRuntime =
-    prev.runCommand prev.pnpm.name { inherit (prev.pnpm) meta; } ''
-      cp -a ${prev.pnpm} $out
-      chmod -R u+w $out
-      find $out -type f -exec sed -i \
-        -e "s|${prev.pnpm}|$out|g" \
-        -e "s|${prev.nodejs-slim}|${final.nodejs-slim-runtime}|g" {} +
-      # A no-op swap would silently keep the unstripped node.
-      grep -rq ${final.nodejs-slim-runtime} $out
-      ! grep -rq ${prev.nodejs-slim} $out
-    '';
   # The generic BLAS/LAPACK outputs each copy OpenBLAS twice to change its
   # SONAME. NumPy retains all four copies (including LAPACK through its build
   # metadata), although OpenBLAS already provides every required ABI. Repack
@@ -259,11 +244,8 @@ let
         ! grep -r ${runtime} $out
       '';
 
-  # The pi wrapper (packages/pi/pi.nix), re-called with the runtime node
-  # and the repacks: the runtime has `node`, which is all pnpm and pi run.
   pi = prev.pi.override {
     nodejs = final.nodejs-slim-runtime;
-    pnpm = pnpmRuntime;
     inherit (final) pi-coding-agent playwright-lazy;
   };
 
@@ -317,7 +299,7 @@ let
         chmod -R u+w $out
         # Addon-build material node-gyp would read; node-gyp isn't shipped.
         rm -rf $out/include
-        grep -e '-dev$' "$closure/store-paths" | while IFS= read -r p; do
+        sed -n '/-dev$/p' "$closure/store-paths" | while IFS= read -r p; do
           find $out -type f -exec remove-references-to -t "$p" {} +
         done
         # node's own prefix, recorded in the binary's process.config, would
@@ -395,7 +377,7 @@ let
   # output — 144M no code path reads again — alongside the pnpm store
   # entries of its build toolchain. The typescript package stays: the
   # service spawns tsserver from it. The cached build runs on
-  # nodejs-slim_22; its scripts are text, so re-pointing them at the
+  # nodejs-slim_26; its scripts are text, so re-pointing them at the
   # runtime node keeps one node in the closure (attach + diagnostics
   # verified by the variants check).
   vtsls = prev.runCommand prev.vtsls.name { inherit (prev.vtsls) meta; } ''
@@ -413,10 +395,10 @@ let
     find $out -xtype l -delete
     find $out -type f -exec sed -i \
       -e "s|${prev.vtsls}|$out|g" \
-      -e "s|${prev.nodejs-slim_22}|${final.nodejs-slim-runtime}|g" {} +
-    # A no-op swap (input drift after a bump) would silently keep node 22.
+      -e "s|${prev.nodejs-slim_26}|${final.nodejs-slim-runtime}|g" {} +
+    # A no-op swap (input drift after a bump) would silently keep node 26.
     grep -rq ${final.nodejs-slim-runtime} $out
-    ! grep -rq ${prev.nodejs-slim_22} $out
+    ! grep -rq ${prev.nodejs-slim_26} $out
   '';
 
   # Repack of the cached build. prettierd declares only core_d and
@@ -708,8 +690,7 @@ let
       ''
         pkg="$out/lib/node_modules/playwright-mcp-internal"
         mkdir -p "$pkg/node_modules" "$out/bin"
-        cp ${prev.playwright-mcp.src}/packages/playwright-mcp/{cli.js,index.js,package.json} "$pkg/"
-        cp ${prev.playwright-mcp.src}/LICENSE "$pkg/"
+        cp ${prev.playwright-mcp.src}/{cli.js,index.js,package.json,LICENSE} "$pkg/"
         ln -s ${playwright-core} "$pkg/node_modules/playwright-core"
         makeWrapper ${final.nodejs-slim-runtime}/bin/node "$out/bin/playwright-lazy" \
           --add-flags "$pkg/cli.js --config ${browserConfig}" \

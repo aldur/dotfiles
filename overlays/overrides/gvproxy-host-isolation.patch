@@ -6,7 +6,7 @@ bind whatever address the config names, so a typo publishes the guest to
 the LAN.
 
 This adds two switches to the stack configuration and the command line.
-`denyHostAccess` / `-deny-host-access` refuses TCP and UDP from the guest
+`denyHostAccess` / `-deny-host-access` refuses TCP, UDP, and ICMP from the guest
 to loopback, to the unspecified address, to every address of a host
 interface, and to the gateway and virtual IPs of gvproxy itself, which
 would otherwise go out on the host network; the interface list is re-read
@@ -17,10 +17,9 @@ gvproxy-guest-isolation.patch. packages/qemu-vm sets both. Drop this patch
 when upstream ships the switches.
 
 diff --git a/cmd/gvproxy/config.go b/cmd/gvproxy/config.go
-index 36a5fb9..6f4776b 100644
 --- a/cmd/gvproxy/config.go
 +++ b/cmd/gvproxy/config.go
-@@ -26,28 +26,30 @@ const (
+@@ -24,33 +24,35 @@
  )
  
  type GvproxyArgs struct {
@@ -29,6 +28,10 @@ index 36a5fb9..6f4776b 100644
 -	debug              bool
 -	mtu                int
 -	sshPort            int
+-	subnet             string
+-	gatewayIP          string
+-	deviceIP           string
+-	hostIP             string
 -	vpnkitSocket       string
 -	qemuSocket         string
 -	bessSocket         string
@@ -44,6 +47,7 @@ index 36a5fb9..6f4776b 100644
 -	logFile            string
 -	servicesEndpoint   string
 -	ec2MetadataAccess  bool
+-	apiTokenFile       string
 -	disableGuestAPI    bool
 -	disableHostNAT     bool
 +	config               string
@@ -51,6 +55,10 @@ index 36a5fb9..6f4776b 100644
 +	debug                bool
 +	mtu                  int
 +	sshPort              int
++	subnet               string
++	gatewayIP            string
++	deviceIP             string
++	hostIP               string
 +	vpnkitSocket         string
 +	qemuSocket           string
 +	bessSocket           string
@@ -66,6 +74,7 @@ index 36a5fb9..6f4776b 100644
 +	logFile              string
 +	servicesEndpoint     string
 +	ec2MetadataAccess    bool
++	apiTokenFile         string
 +	disableGuestAPI      bool
 +	disableHostNAT       bool
 +	denyHostAccess       bool
@@ -73,8 +82,8 @@ index 36a5fb9..6f4776b 100644
  }
  
  type GvproxyConfig struct {
-@@ -139,6 +141,8 @@ func GvproxyArgParse(flagSet *flag.FlagSet, args *GvproxyArgs, argv []string) (*
- 	flagSet.StringVar(&args.notificationSocket, "notification", "", "Socket to be used to send network-ready notifications")
+@@ -148,6 +150,8 @@
+ 	flagSet.StringVar(&args.apiTokenFile, "api-token-file", "", "Path to file where API token will be read from (needs 0600 permissions on macOS and Linux)")
  	flagSet.BoolVar(&args.disableGuestAPI, "disable-guest-api", false, "Do not serve the forwarder API to the guest on the gateway IP")
  	flagSet.BoolVar(&args.disableHostNAT, "disable-host-nat", false, "Do not map a virtual IP to the host loopback")
 +	flagSet.BoolVar(&args.denyHostAccess, "deny-host-access", false, "Refuse guest connections to loopback and to every address of the host")
@@ -82,7 +91,7 @@ index 36a5fb9..6f4776b 100644
  	if err := flagSet.Parse(argv); err != nil {
  		return nil, err
  	}
-@@ -163,6 +167,12 @@ func GvproxyConfigure(config *GvproxyConfig, args *GvproxyArgs, version string)
+@@ -172,6 +176,12 @@
  	if args.disableHostNAT {
  		config.DisableHostNAT = true
  	}
@@ -97,7 +106,6 @@ index 36a5fb9..6f4776b 100644
  	if logLevel, err := log.ParseLevel(strings.ToLower(config.LogLevel)); err != nil {
 diff --git a/pkg/services/forwarder/host.go b/pkg/services/forwarder/host.go
 new file mode 100644
-index 0000000..6d5ada6
 --- /dev/null
 +++ b/pkg/services/forwarder/host.go
 @@ -0,0 +1,91 @@
@@ -192,11 +200,34 @@ index 0000000..6d5ada6
 +	ip := net.ParseIP(host)
 +	return ip != nil && ip.IsLoopback()
 +}
+diff --git a/pkg/services/forwarder/icmp.go b/pkg/services/forwarder/icmp.go
+--- a/pkg/services/forwarder/icmp.go
++++ b/pkg/services/forwarder/icmp.go
+@@ -14,7 +14,7 @@
+ 	stack   *stack.Stack
+ }
+ 
+-func ICMP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mutex) *Forwarder {
++func ICMP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mutex, hostGuard *HostGuard) *Forwarder {
+ 	return NewForwarder(s, func(r *ICMPForwarderRequest) {
+ 		localAddress := r.ID().LocalAddress
+ 
+@@ -36,6 +36,11 @@
+ 			return
+ 		}
+ 
++		if hostGuard != nil && hostGuard.IsHost(localAddress) {
++			pkt.DecRef()
++			return
++		}
++
+ 		// Check if this is an ICMP Echo Request (PING)
+ 		transportHeader := pkt.TransportHeader().Slice()
+ 		if len(transportHeader) < header.ICMPv4MinimumSize {
 diff --git a/pkg/services/forwarder/ports.go b/pkg/services/forwarder/ports.go
-index f5d9aa6..f64e0c9 100644
 --- a/pkg/services/forwarder/ports.go
 +++ b/pkg/services/forwarder/ports.go
-@@ -30,6 +30,9 @@ type ProxyKey string
+@@ -30,6 +30,9 @@
  type PortsForwarder struct {
  	stack *stack.Stack
  
@@ -206,7 +237,7 @@ index f5d9aa6..f64e0c9 100644
  	proxiesLock sync.Mutex
  	proxies     map[ProxyKey]proxy
  }
-@@ -60,10 +63,11 @@ func (w CloseWrapper) Close() error {
+@@ -60,10 +63,11 @@
  	return w()
  }
  
@@ -221,9 +252,9 @@ index f5d9aa6..f64e0c9 100644
  	}
  }
  
-@@ -73,6 +77,9 @@ func (f *PortsForwarder) Expose(protocol types.TransportProtocol, local, remote
+@@ -74,6 +78,9 @@
  	if _, ok := f.proxies[key(protocol, local)]; ok {
- 		return errors.New("proxy already running")
+ 		return fmt.Errorf("proxy already running for %s on %s", protocol, local)
  	}
 +	if f.loopbackOnly && (protocol == types.TCP || protocol == types.UDP) && !isLoopbackListen(local) {
 +		return fmt.Errorf("forward %s does not bind a loopback address", local)
@@ -231,20 +262,40 @@ index f5d9aa6..f64e0c9 100644
  
  	switch protocol {
  	case types.UNIX, types.NPIPE:
+diff --git a/pkg/services/forwarder/ports_test.go b/pkg/services/forwarder/ports_test.go
+--- a/pkg/services/forwarder/ports_test.go
++++ b/pkg/services/forwarder/ports_test.go
+@@ -130,7 +130,7 @@
+ 		}()
+ 
+ 		listenAddr := freeHostAddr("tcp", ip)
+-		fw := NewPortsForwarder(s)
++		fw := NewPortsForwarder(s, false)
+ 		gomega.Expect(fw.Expose(types.TCP, listenAddr, "10.0.2.100:8080")).Should(gomega.Succeed())
+ 		defer func() { _ = fw.Unexpose(types.TCP, listenAddr) }()
+ 
+@@ -173,7 +173,7 @@
+ 		}()
+ 
+ 		listenAddr := freeHostAddr("udp", ip)
+-		fw := NewPortsForwarder(s)
++		fw := NewPortsForwarder(s, false)
+ 		gomega.Expect(fw.Expose(types.UDP, listenAddr, "10.0.2.100:8081")).Should(gomega.Succeed())
+ 		defer func() { _ = fw.Unexpose(types.UDP, listenAddr) }()
+ 
 diff --git a/pkg/services/forwarder/tcp.go b/pkg/services/forwarder/tcp.go
-index ae18ada..22479e7 100644
 --- a/pkg/services/forwarder/tcp.go
 +++ b/pkg/services/forwarder/tcp.go
-@@ -17,7 +17,7 @@ import (
+@@ -23,7 +23,7 @@
+ 	defaultTCPConnectTimeout = 30 * time.Second
+ )
  
- const linkLocalSubnet = "169.254.0.0/16"
- 
--func TCP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mutex, ec2MetadataAccess bool) *tcp.Forwarder {
-+func TCP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mutex, ec2MetadataAccess bool, hostGuard *HostGuard) *tcp.Forwarder {
- 	return tcp.NewForwarder(s, 0, 10, func(r *tcp.ForwarderRequest) {
- 		localAddress := r.ID().LocalAddress
- 
-@@ -31,6 +31,11 @@ func TCP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mute
+-func TCP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mutex, ec2MetadataAccess bool, maxInFlight int, connectTimeout time.Duration) *tcp.Forwarder {
++func TCP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mutex, ec2MetadataAccess bool, maxInFlight int, connectTimeout time.Duration, hostGuard *HostGuard) *tcp.Forwarder {
+ 	if maxInFlight <= 0 {
+ 		maxInFlight = defaultTCPMaxInFlight
+ 	}
+@@ -43,6 +43,11 @@
  			localAddress = replaced
  		}
  		natLock.Unlock()
@@ -253,76 +304,80 @@ index ae18ada..22479e7 100644
 +			r.Complete(true)
 +			return
 +		}
- 		outbound, err := net.Dial("tcp", net.JoinHostPort(localAddress.String(), fmt.Sprint(r.ID().LocalPort)))
+ 		outbound, err := net.DialTimeout("tcp", net.JoinHostPort(localAddress.String(), fmt.Sprint(r.ID().LocalPort)), connectTimeout)
  		if err != nil {
- 			log.Tracef("net.Dial() = %v", err)
+ 			log.Tracef("net.DialTimeout() = %v", err)
 diff --git a/pkg/services/forwarder/udp.go b/pkg/services/forwarder/udp.go
-index 7b00312..29d011e 100644
 --- a/pkg/services/forwarder/udp.go
 +++ b/pkg/services/forwarder/udp.go
-@@ -14,7 +14,7 @@ import (
+@@ -14,7 +14,7 @@
  	"gvisor.dev/gvisor/pkg/waiter"
  )
  
 -func UDP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mutex, ec2MetadataAccess bool) *udp.Forwarder {
 +func UDP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mutex, ec2MetadataAccess bool, hostGuard *HostGuard) *udp.Forwarder {
- 	return udp.NewForwarder(s, func(r *udp.ForwarderRequest) {
+ 	return udp.NewForwarder(s, func(r *udp.ForwarderRequest) bool {
  		localAddress := r.ID().LocalAddress
  
-@@ -27,6 +27,10 @@ func UDP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mute
+@@ -27,6 +27,10 @@
  			localAddress = replaced
  		}
  		natLock.Unlock()
 +		if hostGuard != nil && hostGuard.IsHost(localAddress) {
 +			log.Debugf("refusing guest datagram to host address %s", localAddress)
-+			return
++			return true
 +		}
  
  		var wq waiter.Queue
  		ep, tcpErr := r.CreateEndpoint(&wq)
 diff --git a/pkg/types/configuration.go b/pkg/types/configuration.go
-index cf56dc3..befdd15 100644
 --- a/pkg/types/configuration.go
 +++ b/pkg/types/configuration.go
-@@ -53,6 +53,12 @@ type Configuration struct {
- 
+@@ -60,6 +60,12 @@
  	// EC2 Metadata Service Access
  	Ec2MetadataAccess bool `yaml:"ec2MetadataAccess,omitempty"`
-+
+ 
 +	// Refuse guest connections to loopback and to every address of the host
 +	DenyHostAccess bool `yaml:"denyHostAccess,omitempty"`
 +
 +	// Refuse port forwards that bind a non-loopback address
 +	LoopbackForwardsOnly bool `yaml:"loopbackForwardsOnly,omitempty"`
- }
++
+ 	// Maximum number of in-flight TCP connection forwarding attempts (default: 128)
+ 	TCPMaxInFlight int `yaml:"tcpMaxInFlight,omitempty"`
  
- type Protocol string
 diff --git a/pkg/virtualnetwork/services.go b/pkg/virtualnetwork/services.go
-index 57c5daf..dae8b11 100644
 --- a/pkg/virtualnetwork/services.go
 +++ b/pkg/virtualnetwork/services.go
-@@ -24,9 +24,15 @@ func addServices(configuration *types.Configuration, s *stack.Stack, ipPool *tap
+@@ -25,12 +25,18 @@
  	var natLock sync.Mutex
  	translation := parseNATTable(configuration)
  
--	tcpForwarder := forwarder.TCP(s, translation, &natLock, configuration.Ec2MetadataAccess)
 +	var hostGuard *forwarder.HostGuard
 +	if configuration.DenyHostAccess {
 +		// The gateway and its virtual IPs are this process; a guest probe of
 +		// them must not go out on the host's network.
 +		hostGuard = forwarder.NewHostGuard(append([]string{configuration.GatewayIP}, configuration.GatewayVirtualIPs...)...)
 +	}
-+	tcpForwarder := forwarder.TCP(s, translation, &natLock, configuration.Ec2MetadataAccess, hostGuard)
+ 	tcpForwarder := forwarder.TCP(s, translation, &natLock, configuration.Ec2MetadataAccess,
+-		configuration.TCPMaxInFlight, time.Duration(configuration.TCPConnectTimeout)*time.Second)
++		configuration.TCPMaxInFlight, time.Duration(configuration.TCPConnectTimeout)*time.Second, hostGuard)
  	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder.HandlePacket)
 -	udpForwarder := forwarder.UDP(s, translation, &natLock, configuration.Ec2MetadataAccess)
 +	udpForwarder := forwarder.UDP(s, translation, &natLock, configuration.Ec2MetadataAccess, hostGuard)
  	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
+-	icmpForwarder := forwarder.ICMP(s, translation, &natLock)
++	icmpForwarder := forwarder.ICMP(s, translation, &natLock, hostGuard)
+ 	s.SetTransportProtocolHandler(icmp.ProtocolNumber4, icmpForwarder.HandlePacket)
  
  	dnsMux, err := dnsServer(configuration, s)
-@@ -107,7 +113,7 @@ func dhcpServer(configuration *types.Configuration, s *stack.Stack, ipPool *tap.
+diff --git a/pkg/virtualnetwork/virtualnetwork.go b/pkg/virtualnetwork/virtualnetwork.go
+--- a/pkg/virtualnetwork/virtualnetwork.go
++++ b/pkg/virtualnetwork/virtualnetwork.go
+@@ -172,7 +172,7 @@
  }
  
- func forwardHostVM(configuration *types.Configuration, s *stack.Stack) (http.Handler, error) {
+ func createPortsForwarder(configuration *types.Configuration, s *stack.Stack) (*forwarder.PortsForwarder, error) {
 -	fw := forwarder.NewPortsForwarder(s)
 +	fw := forwarder.NewPortsForwarder(s, configuration.LoopbackForwardsOnly)
  	for local, remote := range configuration.Forwards {

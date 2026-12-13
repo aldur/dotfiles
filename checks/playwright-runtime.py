@@ -117,7 +117,7 @@ with Path("mcp-stderr.log").open("w+") as errors:
         assert "Headless runtime" in snapshot, snapshot
         paths = json.dumps({name: str(output / name) for name in
                             ("upload.txt", "download.txt", "page.pdf")})
-        call("browser_run_code", code="""async (page) => {
+        call("browser_run_code_unsafe", code="""async (page) => {
           const paths = """ + paths + """;
           await page.getByRole('button', {name: 'Click me'}).click();
           if (await page.locator('button').textContent() !== 'Clicked')

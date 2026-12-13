@@ -355,6 +355,7 @@ async function runSingleAgent(
 	const sessionDir = process.env.PI_CODING_AGENT_SESSION_DIR || SettingsManager.create(sessionCwd).getSessionDir();
 	const session = SessionManager.create(sessionCwd, sessionDir, { parentSession: dispatchDefaults.parentSession });
 	const sessionFile = session.getSessionFile()!;
+	fs.mkdirSync(path.dirname(sessionFile), { recursive: true, mode: 0o700 });
 	// Write the empty header so the child can open it without copying parent messages.
 	fs.writeFileSync(sessionFile, `${JSON.stringify(session.getHeader())}\n`, { flag: "wx", mode: 0o600 });
 	const args: string[] = ["--mode", "json", "-p", "--session", sessionFile, "--name", `subagent:${agentName}`];
