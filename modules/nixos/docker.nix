@@ -6,13 +6,9 @@
     };
   };
 
-  # Rootless Docker needs newuidmap/newgidmap for user-namespace mapping and
-  # fusermount{,3} for the fuse-overlayfs storage driver. These plain
-  # assignments override hardening.minimizeWrappers' mkDefault values.
+  # Rootless Docker needs both wrappers for user namespace mappings.
   security.wrappers = {
     newuidmap.enable = true;
     newgidmap.enable = true;
-    fusermount.enable = true;
-    fusermount3.enable = true;
   };
 }

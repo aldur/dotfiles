@@ -433,10 +433,11 @@ in
       in
       {
         enable = true;
+        historyWidget.fish.command = lib.mkIf config.programs.atuin.enable "";
         # home-manager puts this raw inside `export FZF_CTRL_T_COMMAND="..."`.
         # Escape the inner quotes and `$dir`, or the pipes leak out as
         # shell operators and break `hm-session-vars` at source time.
-        fileWidgetCommand = "${fd} --hidden --follow --no-require-git --exclude .git --exclude .direnv . \\\"\\$dir\\\" | ${sed} 's|^\\./||'";
+        fileWidget.command = "${fd} --hidden --follow --no-require-git --exclude .git --exclude .direnv . \\\"\\$dir\\\" | ${sed} 's|^\\./||'";
       };
 
     tmux = (import ../shared/programs/tmux.nix { inherit lib; }) // {

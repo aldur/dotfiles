@@ -103,9 +103,8 @@ in
         claude-code.sandbox.extraDbusTalk = [ "org.freedesktop.Notifications" ];
       };
 
-      # pinentry over X11 through sommelier. The Qt one brings the Qt
-      # stack and its own ICU (320 MiB); GTK 2 costs 27 MiB.
-      gnupg.agent.pinentryPackage = pkgs.pinentry-gtk2;
+      # Use graphical pinentry through Sommelier.
+      gnupg.agent.pinentryPackage = pkgs.pinentry-gnome3;
 
       # This configures default SSH connections (including those initiated by
       # root when using a remote builder) to go through yubikey-agent.
@@ -200,8 +199,6 @@ in
     boot = {
       # The kernel has built in modules and the image does not add any.
       kernel.sysctl."kernel.modules_disabled" = 1;
-
-      initrd.systemd.enable = cfg.impermanence.enable;
 
       specialFileSystems."/dev/shm".options = [ "noexec" ];
     };

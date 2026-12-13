@@ -359,25 +359,17 @@ let
       postFixup = (old.postFixup or "") + nodeJoinRepoint;
     });
 
-  # Repack of the cached build. dist/ is a self-contained webpack bundle —
-  # typeshed and a vendored vscode-languageserver ride inside it — while
-  # node_modules is 217M of pyright's monorepo tooling (@azure, prettier,
-  # npm-check-updates) nothing loads; it also leaked npm-deps through
-  # keytar's config.gypi and the node source through its depfiles. The
-  # .maps only ever served the upstream debugger. The bin scripts are
-  # text, so the full-nodejs shebang re-points at the runtime node
-  # (attach + diagnostics verified by the variants check).
+  # Keep the bundled language server and use the runtime Node.js.
   basedpyright = prev.runCommand prev.basedpyright.name { inherit (prev.basedpyright) meta; } ''
     cp -a ${prev.basedpyright} $out
     chmod -R u+w $out
-    rm -rf $out/lib/node_modules/pyright-root/node_modules
-    rm -f $out/lib/node_modules/pyright-root/dist/*.map
+    rm -f $out/lib/node_modules/basedpyright/dist/*.map
     ${npmResidueSweep}
     ${nodeJoinRepoint}
-    find $out -type f -exec sed -i "s|${prev.basedpyright}|$out|g" {} +
-    # A leftover would silently keep the join or the npm FOD in the closure.
+    sed -i "s|${prev.basedpyright}|$out|g" $out/bin/*
+    # A leftover would silently keep the join or the pnpm FOD in the closure.
     ! grep -r ${prev.nodejs} $out
-    ! grep -r ${prev.basedpyright.npmDeps} $out
+    ! grep -r ${prev.basedpyright.pnpmDeps} $out
   '';
 
   # The wrapper (overlays/packages.nix), re-called with a repack of the

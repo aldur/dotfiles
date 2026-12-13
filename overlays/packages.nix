@@ -49,15 +49,6 @@ in
 
   llmcat = prev.callPackage ../packages/llmcat/llmcat.nix { };
 
-  # AppArmor unix socket rules on a kernel newer than 6.16 need parser 5.
-  # Stable ships 4, which downgrades those rules with a warning.
-  apparmor-parser = import ../utils/override-until-upgrade.nix {
-    package = prev.apparmor-parser;
-    version = "5.0.0";
-    note = "Drop the unstable apparmor-parser once stable ships version 5.";
-    replacement = unstable.apparmor-parser;
-  };
-
   agent-log = final.callPackage ../packages/agent-log { };
   tavily-cli = final.callPackage ../packages/tavily-cli { };
 

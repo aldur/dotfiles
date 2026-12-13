@@ -58,11 +58,10 @@ in
       default = true;
       description = ''
         Disable seldom-used setuid/setgid wrappers (su, sudoedit, sg, newgrp,
-        newuidmap, newgidmap, fusermount[3]). If polkit is enabled, clear the
+        newuidmap, newgidmap, fusermount3). If polkit is enabled, clear the
         setuid bit of the pkexec wrapper. Each entry is set with
         `lib.mkDefault`, so modules that need a specific wrapper can re-enable
-        it with a plain assignment (rootless Docker re-enables newuidmap,
-        newgidmap, fusermount, and fusermount3).
+        it with a plain assignment.
       '';
     };
 
@@ -124,6 +123,7 @@ in
       ];
 
       boot.tmp.cleanOnBoot = true;
+      networking.firewall.checkReversePath = lib.mkDefault "strict";
 
       # KSPP-recommended kernel self-protection params + IOMMU.  Cheap,
       # broadly compatible: zero-on-alloc, slab/freelist randomization,
@@ -620,7 +620,6 @@ in
         newgrp.enable = lib.mkDefault false;
         newuidmap.enable = lib.mkDefault false;
         newgidmap.enable = lib.mkDefault false;
-        fusermount.enable = lib.mkDefault false;
         fusermount3.enable = lib.mkDefault false;
       }
       // lib.optionalAttrs config.security.polkit.enable {

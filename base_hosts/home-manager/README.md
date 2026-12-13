@@ -19,9 +19,9 @@ The Home Manager CLI is also available, with explicit configuration selectors:
 
 ```bash
 # x86-64
-nix run home-manager/release-26.05 -- switch --flake github:aldur/dotfiles#aldur
+nix run home-manager/release-26.11 -- switch --flake github:aldur/dotfiles#aldur
 # ARM
-nix run home-manager/release-26.05 -- switch --flake github:aldur/dotfiles#aldur-aarch64
+nix run home-manager/release-26.11 -- switch --flake github:aldur/dotfiles#aldur-aarch64
 ```
 
 Home Manager's release matches this flake's Nixpkgs release, independently of

@@ -108,20 +108,20 @@ in
       udev.extraRules = ''
         SUBSYSTEM=="block", OWNER:="root", GROUP:="root", MODE:="0600"
       '';
-      journald.storage = "volatile";
-      journald.extraConfig = lib.mkForce ''
-        RuntimeMaxUse=32M
-        ForwardToConsole=no
-        ForwardToKMsg=no
-        ForwardToSyslog=no
-        ForwardToWall=no
-      '';
+      journald.settings.Journal = {
+        Storage = "volatile";
+        RuntimeMaxUse = "32M";
+        ForwardToConsole = lib.mkForce false;
+        ForwardToKMsg = false;
+        ForwardToSyslog = false;
+        ForwardToWall = false;
+      };
     };
     systemd = {
       oomd.enable = false;
       suppressedSystemUnits = [ "systemd-importd.service" ];
       settings.Manager.DefaultLimitCORE = "0:0";
-      user.extraConfig = "DefaultLimitCORE=0:0";
+      user.settings.Manager.DefaultLimitCORE = "0:0";
     };
 
     swapDevices = lib.mkForce [ ];
