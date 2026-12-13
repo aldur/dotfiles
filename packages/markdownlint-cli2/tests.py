@@ -59,19 +59,28 @@ fix = {
 cases = {**{name: (text, text) for name, text in preserve.items()}, **fix}
 
 with tempfile.TemporaryDirectory(prefix="markdownlint-formatting-") as directory:
+    files = {}
+    diagnostics = {}
     for extension in ("md", "mdx"):
-        path = pathlib.Path(directory, "fixture." + extension)
-        for rule, text in diagnostic_only.items():
-            path.write_text(text)
-            result = run(directory, str(path))
-            assert rule in result.stderr, (rule, result.stderr)
-            assert path.read_text() == text, rule
-
-        for name, (before, expected) in cases.items():
+        for index, (name, (before, expected)) in enumerate(cases.items()):
+            path = pathlib.Path(directory, f"fixture-{index}.{extension}")
             path.write_text(before)
-            run(directory, "--fix", str(path))
-            actual = path.read_text()
-            assert actual == expected, (extension, name, actual, expected)
+            files[path] = (name, expected)
+            if name in diagnostic_only:
+                diagnostics[path] = name
+
+    result = run(directory, *diagnostics)
+    for path, rule in diagnostics.items():
+        assert any(
+            line.startswith(path.name + ":") and f" error {rule}/" in line
+            for line in result.stderr.splitlines()
+        ), (path, rule, result.stderr)
+        assert path.read_text() == diagnostic_only[rule], (path, rule)
+
+    run(directory, "--fix", *files)
+    for path, (name, expected) in files.items():
+        actual = path.read_text()
+        assert actual == expected, (path, name, actual, expected)
 
     for name, (before, expected) in cases.items():
         result = run(directory, "--format", input=before)
