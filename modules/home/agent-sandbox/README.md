@@ -202,7 +202,7 @@ endpoint. This does not verify host-specific Bee hook configuration.
 exit status and cleanup without TUN or external network access.
 
 ```sh
-nix build --no-link -L path:.#checks.x86_64-linux.agent-sandbox
+nix build --no-link -L .#checks.x86_64-linux.agent-sandbox
 ```
 
 This check runs in CI on Linux (replace `x86_64-linux` with

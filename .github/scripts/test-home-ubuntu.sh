@@ -18,7 +18,7 @@ system=${1:?expected Nix system}
 work="$RUNNER_TEMP/home-manager-ci"
 logs="$work/logs"
 mkdir -p "$logs"
-repo="path:$PWD"
+repo="$PWD"
 nix_args=(--option pure-eval true --no-write-lock-file
   --override-input gh-signing-keys "file+file://$SIGNING_KEYS")
 

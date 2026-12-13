@@ -11,8 +11,8 @@ guest=NAME
 Build on ARM Linux:
 
 ```bash
-nix build "path:./base_hosts/$guest#baguette-zimage" \
-  --override-input aldur-dotfiles path:.
+nix build "./base_hosts/$guest#baguette-zimage" \
+  --override-input aldur-dotfiles .
 ```
 
 Alternatively, select the image in **Build Baguette image**. Verify the artifact
@@ -78,8 +78,8 @@ requires a trusted, updated host. Do not share ChromeOS folders with the VM.
 On Linux or Apple Silicon macOS:
 
 ```bash
-nix run "path:./base_hosts/$guest#$guest-vm" \
-  --override-input aldur-dotfiles path:. -- --gui
+nix run "./base_hosts/$guest#$guest-vm" \
+  --override-input aldur-dotfiles . -- --gui
 ```
 
 The launcher requires KVM on Linux or HVF on macOS. An ARM Linux builder or
@@ -125,9 +125,9 @@ date. CI attests the image and the `inputs.json` file together.
 On x86-64 Linux with KVM:
 
 ```bash
-nix build "path:./base_hosts/$guest#checks.x86_64-linux.qemu-boot" \
-  "path:./base_hosts/$guest#checks.x86_64-linux.baguette-boot" \
-  --override-input aldur-dotfiles path:.
+nix build "./base_hosts/$guest#checks.x86_64-linux.qemu-boot" \
+  "./base_hosts/$guest#checks.x86_64-linux.baguette-boot" \
+  --override-input aldur-dotfiles .
 ```
 
 The Baguette test boots the distributed image with crosvm and a Termina kernel.

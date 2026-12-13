@@ -43,9 +43,9 @@ This does not make shared hooks or other executable configuration trusted.
 
 ```sh
 nix build --no-link -L \
-  path:.#checks.x86_64-linux.agent-sandbox-transport \
-  path:.#checks.x86_64-linux.agent-sandbox-modules \
-  path:.#checks.x86_64-linux.agent-yolo-cli
+  .#checks.x86_64-linux.agent-sandbox-transport \
+  .#checks.x86_64-linux.agent-sandbox-modules \
+  .#checks.x86_64-linux.agent-yolo-cli
 ```
 
 These checks run in CI on Linux (replace `x86_64-linux` with
@@ -85,7 +85,7 @@ responses and remote services need separate online testing.
 After updating the standalone clients, run the transport check against them:
 
 ```sh
-nix build path:.#checks.x86_64-linux.agent-sandbox-transport.runner -o /tmp/agent-transport-runner
+nix build .#checks.x86_64-linux.agent-sandbox-transport.runner -o /tmp/agent-transport-runner
 /tmp/agent-transport-runner/bin/agent-sandbox-transport-test \
   --codex ~/.local/bin/codex --claude ~/.local/bin/claude
 ```
