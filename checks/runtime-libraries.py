@@ -15,7 +15,7 @@ def one(pattern):
 
 
 def run(*args):
-    return subprocess.check_output(args, stderr=subprocess.PIPE, timeout=30)
+    return subprocess.check_output(args, timeout=30)
 
 
 # Duplicate originals would both negate the saving and let an accidental

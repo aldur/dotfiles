@@ -32,11 +32,11 @@ for fmt in ("docx", "odt", "epub"):
 # Load a TypeScript extension through jiti and import the SDK used by user
 # extensions. RPC exercises startup without an API key or an inference call.
 Path("extension.ts").write_text('''
-import { getModel } from "@earendil-works/pi-ai";
+import { getModels } from "@earendil-works/pi-ai";
 import { createReadTool } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 export default function(pi: ExtensionAPI) {
-  if (!getModel("anthropic", "claude-sonnet-4-5")) throw new Error("missing SDK model");
+  if (!getModels("anthropic").length) throw new Error("missing SDK model");
   if (typeof createReadTool !== "function") throw new Error("missing SDK tool");
   pi.registerCommand("runtime-check", {
     description: "runtime check loaded",

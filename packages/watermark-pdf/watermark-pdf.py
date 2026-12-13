@@ -34,8 +34,7 @@ def watermark_pdf(input_path, watermark_text, output_path):
         w = float(page.mediabox.width)
         h = float(page.mediabox.height)
         watermark = create_watermark(watermark_text, w, h)
-        page.merge_page(watermark)
-        writer.add_page(page)
+        writer.add_page(page).merge_page(watermark)
 
     with open(output_path, "wb") as f:
         writer.write(f)

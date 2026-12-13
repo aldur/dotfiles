@@ -28,7 +28,11 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     inherit (finalAttrs) pname version src;
     inherit pnpm;
     fetcherVersion = 4;
-    hash = "sha256-Brl3UG/rZKSskhW3IUU1pj5/G2EDzZUJsuVYapweZ80=";
+    hash =
+      if stdenvNoCC.hostPlatform.isDarwin then
+        "sha256-awMYh8fgpiV+cC1fGIAlTHYb5rnAPGN+fEogGwrgvi4="
+      else
+        "sha256-YOfchXgyx9ateVFZppbCZMEtAraTc+29eTLmevXVStk=";
   };
 
   nativeBuildInputs = [

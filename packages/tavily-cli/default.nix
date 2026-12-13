@@ -26,12 +26,12 @@ let
   };
   skills = stdenvNoCC.mkDerivation (finalAttrs: {
     pname = "tavily-skills";
-    version = "2.4.0";
+    version = "2.4.2";
     src = fetchFromGitHub {
       owner = "tavily-ai";
       repo = "skills";
       tag = "v${finalAttrs.version}";
-      hash = "sha256-UN4VKue7MahsjlMKBT4X9DD0Dxaba6Ku7rzPD5YDjrM=";
+      hash = "sha256-jpVY5KOYec15JHLDYp//t8BbqJoGERu6Rdb0PsVZp9s=";
     };
     installPhase = ''
       mkdir -p "$out"
@@ -42,12 +42,12 @@ let
 in
 python3.pkgs.buildPythonApplication rec {
   pname = "tavily-cli";
-  version = "0.2.1";
+  version = "0.2.2";
   pyproject = true;
   src = fetchPypi {
     pname = "tavily_cli";
     inherit version;
-    hash = "sha256-VKmPyrBaYKP+hnfTRe7glwDGOGREhx5/h+EYZZATl1c=";
+    hash = "sha256-/cyk0fkedVkgIAds6cntfgn9TQAtPbb5nfKAHIuSNZ0=";
   };
   build-system = [ python3.pkgs.hatchling ];
   dependencies = [

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const CATALOG_PATH = "@catalogPath@";
@@ -46,7 +47,7 @@ export default async function (pi: ExtensionAPI) {
 	const profile = process.env.PI_OPENAI_PROFILE ?? "";
 	let knownModels: Record<string, Entry> = {};
 	try {
-		const catalog = JSON.parse(readFileSync(CATALOG_PATH, "utf8"));
+		const catalog = JSON.parse(gunzipSync(readFileSync(CATALOG_PATH)).toString("utf8"));
 		knownModels = catalog[profile]?.models ?? {};
 		if (profile && !catalog[profile]) console.warn(`[${PROVIDER}] unknown catalog profile: ${profile}`);
 	} catch (error) {

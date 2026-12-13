@@ -123,15 +123,11 @@ let
     ];
   };
 
-  # Weston without remote desktop and screen capture. These plugins pull in
-  # FreeRDP, SDL, GTK 4, GStreamer and PipeWire.
+  # Remove the remote desktop backends and their dependencies.
   weston = repack {
     drv = pkgs.weston;
-    remove = map (m: "lib/libweston-15/${m}.so") [
-      "pipewire-backend"
-      "pipewire-plugin"
+    remove = map (m: "lib/libweston-${lib.versions.major pkgs.weston.version}/${m}.so") [
       "rdp-backend"
-      "remoting-plugin"
       "vnc-backend"
     ];
     replacements = [

@@ -227,19 +227,20 @@ def inside(args):
             assert len(requests) == 1, httpd.requests[before:]
             print(f"passed {kind} {args.layout}: {label} completed a TLS model turn", flush=True)
 
-        # The same real client must reject an unrelated root and a wrong hostname.
-        # Check that no application request reached the server in either case.
-        for label, hostname, identity in [
-            ("untrusted CA", "fixture.test", "untrusted-server"),
-            ("wrong hostname", "wrong.test", "fixture.test"),
-        ]:
-            configure(kind, port, hostname)
+    # The same real client must reject an unrelated root and a wrong hostname.
+    # Check that no application request reached the server in either case.
+    for label, hostname, identity in [
+        ("untrusted CA", "fixture.test", "untrusted-server"),
+        ("wrong hostname", "wrong.test", "fixture.test"),
+    ]:
+        # Isolate TLS alerts from retries of the previous client.
+        with server() as httpd:
+            configure(kind, httpd.server_port, hostname)
             httpd.context.load_cert_chain(f"/fixture/{identity}.pem", f"/fixture/{identity}.key")
             before = len(httpd.requests)
             # Codex may keep waiting for connectivity even with retries set to
             # zero. Observe its certificate-rejection alert at the TLS server,
             # then stop it; a timeout or an unrelated startup error cannot pass.
-            assert httpd.tls_errors.empty()
             if kind == "claude":
                 # Bun closes the socket without a TLS alert, but Claude emits
                 # a structured terminal certificate error. Require that exact

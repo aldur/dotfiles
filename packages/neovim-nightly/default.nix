@@ -3,6 +3,7 @@
   stdenv,
   neovim-unwrapped,
   fetchFromGitHub,
+  fetchurl,
 }:
 
 # Neovim master from source atop stable's dependency set, replacing the
@@ -11,20 +12,31 @@
 # dependencies this stops building — the CI pin bump notices before a human.
 neovim-unwrapped.overrideAttrs (finalAttrs: old: {
   pname = "neovim-nightly";
-  version = "0-unstable-2026-08-05";
+  version = "stable-unstable-2026-12-10";
 
   src = fetchFromGitHub {
     owner = "neovim";
     repo = "neovim";
-    rev = "2e3785a702e0f107d22cb32c51f121b157b887b8";
-    hash = "sha256-7uh4OppIw6bJhsC+53lGSQw+zSzDrXVDuu6J3R2K2aM=";
+    rev = "8a7d6a827f5fa7c0c408d71d873000818019cd83";
+    hash = "sha256-sf7uRiZEAPffei7iupoTnKat3fFcLj3zS3Q4CL7tgqk=";
   };
 
+  # The tree inspector needs the info_string field from Markdown 0.5.4.
+  treesitter-parsers =
+    let
+      src = fetchurl {
+        url = "https://github.com/tree-sitter-grammars/tree-sitter-markdown/archive/v0.5.4.tar.gz";
+        sha256 = "481ce2c1cce7b1130bc8455c186052bd0fa461f1ff488666994c6a3da7fca2ac";
+      };
+    in
+    old.treesitter-parsers
+    // {
+      markdown = old.treesitter-parsers.markdown.overrideAttrs { inherit src; };
+      markdown_inline = old.treesitter-parsers.markdown_inline.overrideAttrs { inherit src; };
+    };
+
   # Stable's patches target its release, not master.
-  patches = [
-    ./async-parse-conceal-lines.patch
-    ./async-string-parser-test.patch
-  ];
+  patches = [ ];
 
   # nvim reports its own v0.13.0-dev, not this nix-update-friendly label;
   # the functional test suite still runs and must pass.
