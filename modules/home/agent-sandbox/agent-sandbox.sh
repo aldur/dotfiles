@@ -100,16 +100,20 @@ home_source=$(realpath -e -- "$home_dir")
 
 # Expand only a leading ~/, never evaluate shell code from a path option.
 expand_path() {
-  local path=$1
-  case "$path" in
-    '~') path=$home_dir ;;
-    '~/'*) path="$home_dir/${path:2}" ;;
+  local -n value=$1
+  case "$value" in
+    '~') value=$home_dir ;;
+    '~/'*) value="$home_dir/${value:2}" ;;
   esac
-  realpath -ms -- "$path"
+  # Most built-in paths are already absolute and normalized.
+  if [[ $value != /* || $value/ == *//* || $value/ == */./* || $value/ == */../* || $value == *$'\n' ]]; then
+    value=$(realpath -ms -- "$value")
+  fi
 }
 
-check_grant() {
-  local path=$1 resolved candidate
+resolve_grant() {
+  local path=$1 candidate
+  local -n resolved=$2
   resolved=$(realpath -e -- "$path") || die "path does not exist: $path"
   # Check the resolved source too, so a symlink cannot turn a small grant
   # into the entire host or home. More specific paths can be added explicitly.
@@ -124,22 +128,21 @@ check_grant() {
   done
 }
 
-workspace=$(expand_path "$workspace")
-check_grant "$workspace"
+expand_path workspace
+workspace_source=
+resolve_grant "$workspace" workspace_source
 [ -d "$workspace" ] || die "workspace must be a directory: $workspace"
 
-# All host mounts go through this helper. Sources are resolved in the host
-# namespace; destinations keep the requested spelling (including ~/ paths).
+# Resolve sources on the host. Keep the requested destination paths.
 # Optional built-ins may be absent; user-supplied grants must exist.
 mount_args=()
 add_mount() {
   local mode=$1 path=$2 optional=${3:-0} source
-  path=$(expand_path "$path")
+  expand_path path
   if [ "$optional" = 1 ] && [ ! -e "$path" ]; then
     return
   fi
-  check_grant "$path"
-  source=$(realpath -e -- "$path") || die "path does not exist: $path"
+  resolve_grant "$path" source
   mount_args+=("$mode" "$source" "$path")
 }
 
@@ -154,11 +157,10 @@ for path in "${system_read_only_paths[@]}"; do
   esac
 done
 system_mounts=("${mount_args[@]}")
-mount_args=()
 
 # Writable grants: the workspace, existing state of the selected agent,
 # and extra user grants. Everything else in the private home is ephemeral.
-add_mount --bind "$workspace"
+mount_args=(--bind "$workspace_source" "$workspace")
 for path in "${agent_read_write_paths[@]}"; do
   add_mount --bind "$path" 1
 done
@@ -240,9 +242,11 @@ if [ "$enable_dbus" = 1 ]; then
   ) &
   proxy_pid=$!
   trap 'kill "$proxy_pid" 2>/dev/null || true; rm -rf -- "$proxy_dir"' EXIT
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
+  delay=0.005
+  for _ in {1..11}; do
     [ -S "$proxy_sock" ] && break
-    sleep 0.1
+    sleep "$delay"
+    delay=0.1
   done
   [ -S "$proxy_sock" ] || die "xdg-dbus-proxy did not come up"
   service_mounts+=(--bind "$proxy_sock" "$runtime/bus")
@@ -328,7 +332,7 @@ isolation_args=(
 # own protection mounts, so that no other mount shows them again.
 hide_args=(--empty-file "$sandbox_empty_file")
 for path in "${argc_hide[@]}"; do
-  path=$(expand_path "$path")
+  expand_path path
   [ -e "$path" ] || die "path does not exist: $path"
   hide_args+=(--hide "$path")
 done
