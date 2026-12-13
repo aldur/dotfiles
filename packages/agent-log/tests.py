@@ -646,9 +646,11 @@ else:
                     raise
                 if not chunk:
                     break
+                # fzf can send two cursor queries in one read or split a query across reads.
+                queries = (output[-3:] + chunk).count(b"\x1b[6n")
                 output += chunk
                 stream.feed(chunk)
-                if b"\x1b[6n" in chunk:
+                for _ in range(queries):
                     os.write(fd, b"\x1b[1;1R")
                 plain = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", output)
                 matched = bool(re.search(pattern, plain)) and (screen_check is None or screen_check(screen))
