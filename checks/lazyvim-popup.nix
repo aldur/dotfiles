@@ -30,12 +30,16 @@ let
   # flakiness for wall-clock.
   waitForPane = pattern: ''
     found=
-    for _ in $(seq 120); do
+    for attempt in {1..125}; do
       if tmux -S "$sock" capture-pane -t "$session" -p | grep -aq ${lib.escapeShellArg pattern}; then
         found=1
         break
       fi
-      sleep 1
+      if (( attempt <= 5 )); then
+        sleep 0.05
+      else
+        sleep 1
+      fi
     done
     if [ -z "$found" ]; then
       echo "pane never showed: ${pattern}"

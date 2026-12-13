@@ -28,12 +28,16 @@ let
   # fixed sleep would only trade flakiness for wall-clock.
   waitFor = what: cond: ''
     found=
-    for _ in $(seq 120); do
+    for attempt in {1..125}; do
       if ${cond}; then
         found=1
         break
       fi
-      sleep 1
+      if (( attempt <= 5 )); then
+        sleep 0.05
+      else
+        sleep 1
+      fi
     done
     if [ -z "$found" ]; then
       echo "timed out waiting for: ${what}"
