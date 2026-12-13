@@ -142,7 +142,7 @@ pkgs.runCommand "agent-sandbox-test"
     ];
   }
   ''
-    fixture=$PWD/fixture
+    fixture=$PWD/present
     user_state=$fixture/persist/home/tester
     mkdir -p "$fixture/home/.local/share/direnv"
     mkdir -p "$fixture/home" "$user_state/.ssh" "$user_state/Work" \
@@ -207,7 +207,12 @@ pkgs.runCommand "agent-sandbox-test"
     assert '--workspace' in bash.stdout and not bash.stderr, (bash.stdout, bash.stderr)
     PY
 
+    # Each run changes the home directory and the worktree.
+    cp -a "$fixture" "$PWD/absent"
+    pids=()
     for persistence in present absent; do
+      fixture=$PWD/$persistence
+      user_state=$fixture/persist/home/tester
       args=(
         --unshare-pid
         --tmpfs /
@@ -244,7 +249,11 @@ pkgs.runCommand "agent-sandbox-test"
       fi
       bwrap "''${args[@]}" -- dbus-run-session \
         --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
-        python3 ${fixtureRunner} ${lib.getExe wrapper}
+        python3 ${fixtureRunner} ${lib.getExe wrapper} &
+      pids+=("$!")
+    done
+    for pid in "''${pids[@]}"; do
+      wait "$pid"
     done
     touch "$out"
   ''

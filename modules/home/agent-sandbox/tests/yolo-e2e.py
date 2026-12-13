@@ -5,6 +5,7 @@ The cli mode drives the flake-pinned clients over a PTY, including Ctrl-G.
 Neither mode reads the caller's home, credentials, configuration or PATH.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import errno
 import fcntl
 from http.server import BaseHTTPRequestHandler
@@ -52,7 +53,7 @@ def run(command, **kwargs):
     return result
 
 
-def wrappers(config):
+def wrappers(config, group):
     journal_marker = Path('/var/log/journal/marker')
     journal_marker.parent.mkdir(parents=True)
     journal_marker.write_text('journal fixture')
@@ -69,8 +70,16 @@ def wrappers(config):
         def log_message(self, *_):
             pass
 
-    docker = UnixStreamServer(str(Path(os.environ['XDG_RUNTIME_DIR']) / 'docker.sock'), DockerHandler)
-    Thread(target=docker.serve_forever, daemon=True).start()
+    socket_path = Path(os.environ['XDG_RUNTIME_DIR']) / 'docker.sock'
+    with UnixStreamServer(str(socket_path), DockerHandler) as docker:
+        Thread(target=docker.serve_forever, daemon=True).start()
+        try:
+            check_wrappers(config, group)
+        finally:
+            docker.shutdown()
+
+
+def check_wrappers(config, group):
     probe = WORK / 'probe'
     executable(probe, '''import json, os, socket, sys, tomllib
 from pathlib import Path
@@ -149,8 +158,14 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
         records = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
         return result, records
 
+    if group == 'refresh':
+        check_refresh(config, invoke, env, stamp)
+        return
+
     for case in config['cases']:
         for kind, launcher in case['launchers'].items():
+            if kind != group:
+                continue
             stamp.write_text(f'fixture-1 {int(time.time())}\n')
             for bypass in (False, True):
                 result, records = invoke(launcher, (['--no-sandbox'] if bypass else []) + payload)
@@ -291,6 +306,9 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
             invoke(launcher, ['exit-23'], code=23)
             print(f'passed: {kind}-yolo arguments, environment, exit status, sandbox={case["sandbox"]}', flush=True)
 
+    if group != 'codex':
+        return
+
     launcher = config['cases'][3]['launchers']['codex']
     legacy = WORK / 'legacy-client'
     for older_client in (False, True):
@@ -397,6 +415,19 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
         config_path.chmod(0o600)
     print('passed: concurrent Codex launches preserve external config updates and accept a read-only user config', flush=True)
 
+    # The real Codex launcher must prefer either standalone layout to Nix.
+    link(BIN / 'codex', config['native']['codex'])
+    for relative in ('bin/codex', 'codex'):
+        standalone = HOME / '.codex/packages/standalone/current' / relative
+        link(standalone, probe)
+        _, records = invoke(config['cases'][3]['launchers']['codex'], ['standalone'])
+        assert records[-1]['argv'] == [FLAGS['codex'], '--no-daemon', 'standalone'], records
+        standalone.unlink()
+    print('passed: Codex standalone selection through codex-yolo', flush=True)
+
+
+def check_refresh(config, invoke, env, stamp):
+    stamp.write_text(f'fixture-1 {int(time.time())}\n')
     launcher = config['cases'][3]['launchers']['claude']
     _, records = invoke(launcher, ['--online', 'resume'],
                         environ=dict(env, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1'))
@@ -439,19 +470,6 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
     assert not stamp.with_name('yolo-refresh.next').exists()
     assert stamp.read_text() == previous_stamp, 'failed refresh replaced the cache stamp'
     print('passed: Claude online mode, model refresh, cached startup and failed-refresh fallback', flush=True)
-
-    docker.shutdown()
-    docker.server_close()
-
-    # The real Codex launcher must prefer either standalone layout to Nix.
-    link(BIN / 'codex', config['native']['codex'])
-    for relative in ('bin/codex', 'codex'):
-        standalone = HOME / '.codex/packages/standalone/current' / relative
-        link(standalone, probe)
-        _, records = invoke(config['cases'][3]['launchers']['codex'], ['standalone'])
-        assert records[-1]['argv'] == [FLAGS['codex'], '--no-daemon', 'standalone'], records
-        standalone.unlink()
-    print('passed: Codex standalone selection through codex-yolo', flush=True)
 
 
 class Terminal:
@@ -523,7 +541,7 @@ class Terminal:
         os.close(self.slave)
 
 
-def cli(config):
+def cli(config, group):
     for kind, binary in config['native'].items():
         link(BIN / kind, binary)
     editor = BIN / 'fixture-editor'
@@ -538,9 +556,12 @@ result.with_suffix('.tmp').write_text(json.dumps(record))
 result.with_suffix('.tmp').replace(result)
 ''', config['python'])
     launchers = config['cases'][3]['launchers']
-    version = run([str(BIN / 'claude'), '--version']).stdout.split()[0]
-    (HOME / '.claude/yolo-refresh').write_text(f'{version} {int(time.time())}\n')
+    if group == 'claude':
+        version = run([str(BIN / 'claude'), '--version']).stdout.split()[0]
+        (HOME / '.claude/yolo-refresh').write_text(f'{version} {int(time.time())}\n')
     for kind, launcher in launchers.items():
+        if kind != group:
+            continue
         version = run([launcher, '--version']).stdout.strip()
         print(f'testing real {kind}-yolo: {version}', flush=True)
         for variable in ('EDITOR', 'VISUAL'):
@@ -602,8 +623,18 @@ def main():
     manifest, mode, *inside = sys.argv[1:]
     config = json.loads(Path(manifest).read_text())
     if inside:
-        (cli if mode == 'cli' else wrappers)(config)
+        (cli if mode == 'cli' else wrappers)(config, inside[0])
         return
+
+    # Each group needs its own home, sockets and recording files.
+    groups = list(FLAGS)
+    if mode == 'wrappers':
+        groups.append('refresh')
+    with ThreadPoolExecutor(max_workers=len(groups)) as pool:
+        list(pool.map(lambda group: run_fixture(config, manifest, mode, group), groups))
+
+
+def run_fixture(config, manifest, mode, group):
     with tempfile.TemporaryDirectory(prefix='agent-yolo-e2e-') as directory:
         fixture = Path(directory)
         home = fixture / 'home'
@@ -647,7 +678,7 @@ def main():
                    '--setenv', 'PATH', f'{BIN}:{config["path"]}',
                    '--setenv', 'LANG', 'C.UTF-8',
                    '--', config['dbus'], f'--config-file={config["dbusConfig"]}', '--',
-                   config['python'], '/test.py', manifest, mode, 'inside']
+                   config['python'], '/test.py', manifest, mode, group]
         # Recording-client modes run hundreds of individually bounded launches,
         # including a refresh and a normal launch for each stale timestamp.
         # Allow the full matrix to finish on CI while keeping each call's
