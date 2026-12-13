@@ -18,6 +18,7 @@ let
       listenAddresses = [ { addr = "0.0.0.0"; } ];
       settings.AllowUsers = [ "aldur" ];
     };
+    networking.useDHCP = false;
     networking.firewall.enable = false;
     virtualisation = {
       vlans = [
@@ -54,6 +55,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "crostini-ssh";
+  defaults.nix.enable = false;
 
   globalTimeout = 1200;
   nodes = {

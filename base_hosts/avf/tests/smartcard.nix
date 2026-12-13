@@ -14,6 +14,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "avf-smartcard";
+  defaults.virtualisation.diskImage = null;
 
   nodes.machine =
     { lib, pkgs, ... }:

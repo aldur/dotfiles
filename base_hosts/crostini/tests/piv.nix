@@ -31,11 +31,14 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "crostini-piv";
+  defaults.virtualisation.diskImage = null;
+  defaults.nix.enable = false;
 
   nodes.machine =
     { lib, pkgs, ... }:
     {
       imports = [ ../pcscd.nix ];
+      networking.useDHCP = false;
       services.yubikey-agent.enable = true;
       programs.gnupg.agent.pinentryPackage = pinentry;
       services.openssh.enable = true;

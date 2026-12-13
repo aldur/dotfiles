@@ -10,10 +10,13 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "agent-sandbox-network";
+  defaults.virtualisation.diskImage = null;
+  defaults.nix.enable = false;
   # TCG also runs this check on builders without /dev/kvm or /dev/net/tun.
   requiredFeatures.kvm = false;
   globalTimeout = 1200;
   nodes.machine = { ... }: {
+    networking.useDHCP = false;
     networking.firewall.enable = false;
     networking.resolvconf.enable = false;
     services.resolved.enable = false;

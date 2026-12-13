@@ -6,6 +6,7 @@ let
     {
       imports = [ ../hardening.nix ];
       networking = {
+        useDHCP = false;
         nftables.enable = backend == "nftables";
         firewall = {
           allowedTCPPorts = [ 8080 ];
@@ -36,6 +37,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "network-hardening";
+  defaults.nix.enable = false;
   requiredFeatures.kvm = false;
   globalTimeout = 600;
   nodes = {
@@ -71,10 +73,11 @@ pkgs.testers.runNixOSTest {
         server.wait_until_succeeds("journalctl -k -g 'tcp-ip-options:' --no-pager | grep SRC=")
 
     start_all()
-    for server, client, suffix, unit in (
+    cases = (
         (iptables, nftables, "1", "firewall"),
         (nftables, iptables, "2", "nftables"),
-    ):
+    )
+    for server, client, suffix, unit in cases:
         with subtest(server.name + " packet filtering"):
             server.wait_for_unit(unit + ".service")
             client.wait_for_unit("network.target")
@@ -86,9 +89,13 @@ pkgs.testers.runNixOSTest {
         with subtest(server.name + " restart"):
             server.succeed("systemctl restart " + unit)
             check(server, client, suffix)
+
+    iptables.shutdown()
+    nftables.shutdown()
+    start_all()
+    for server, client, suffix, unit in cases:
         with subtest(server.name + " reboot"):
-            server.shutdown()
-            server.start()
+            client.wait_for_unit("network.target")
             server.wait_for_unit(unit + ".service")
             check(server, client, suffix)
   '';

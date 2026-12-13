@@ -4,6 +4,8 @@
 { pkgs }:
 pkgs.testers.runNixOSTest {
   name = "avf-agent";
+  defaults.virtualisation.diskImage = null;
+  defaults.nix.enable = false;
 
   nodes.machine =
     { lib, pkgs, ... }:
@@ -11,6 +13,7 @@ pkgs.testers.runNixOSTest {
       imports = [ ../agent.nix ];
       options.mainUser = lib.mkOption { default = "aldur"; };
       config = {
+        networking.useDHCP = false;
         users.users = {
           aldur.isNormalUser = true;
           other.isNormalUser = true;

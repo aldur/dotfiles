@@ -4,6 +4,8 @@
 { pkgs }:
 pkgs.testers.runNixOSTest {
   name = "avf-display";
+  defaults.virtualisation.diskImage = null;
+  defaults.networking.useDHCP = false;
 
   nodes.machine =
     { lib, pkgs, ... }:
@@ -72,12 +74,10 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(pactl.format("sinks") + " | grep -q alsa_output")
         machine.succeed(pactl.format("sources") + " | grep -q alsa_input")
         machine.succeed(
-            "su - aldur -c 'XDG_RUNTIME_DIR=/run/user/1000"
-            " timeout 2 pacat --raw /dev/zero; test $? = 124'"
-        )
-        machine.succeed(
-            "su - aldur -c 'XDG_RUNTIME_DIR=/run/user/1000"
-            " timeout 2 parec --raw > /dev/null; test $? = 124'"
+            "su - aldur -c 'export XDG_RUNTIME_DIR=/run/user/1000; "
+            "timeout 2 pacat --raw /dev/zero & play=$!; "
+            "timeout 2 parec --raw > /dev/null; record=$?; "
+            "wait $play; test $? = 124 && test $record = 124'"
         )
 
     machine.succeed("systemctl is-active weston")

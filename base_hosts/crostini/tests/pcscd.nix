@@ -5,11 +5,14 @@
 { pkgs }:
 pkgs.testers.runNixOSTest {
   name = "crostini-pcscd";
+  defaults.virtualisation.diskImage = null;
+  defaults.nix.enable = false;
 
   nodes.machine =
     { pkgs, ... }:
     {
       imports = [ ../pcscd.nix ];
+      networking.useDHCP = false;
       services.pcscd.enable = true;
       environment.systemPackages = [ pkgs.opensc ];
       virtualisation.qemu.options = [
