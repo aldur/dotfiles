@@ -20,6 +20,23 @@
 
 let
   inherit (pkgs.stdenv.hostPlatform) system;
+  vmTest =
+    file:
+    let
+      test = pkgs.callPackage file { };
+    in
+    if system == "x86_64-linux" && test.config.requiredFeatures.kvm then
+      test.extend {
+        modules = [
+          {
+            defaults.virtualisation.memorySize = pkgs.lib.mkDefault 512;
+            # The ACPI clock traps into QEMU on each time read.
+            defaults.boot.kernelParams = pkgs.lib.mkAfter [ "clocksource=kvm-clock" ];
+          }
+        ];
+      }
+    else
+      test;
   darwinPackages = pkgs.callPackage ./darwin-overlays.nix { inherit inputs; };
   defaults = pkgs.callPackage ./headless-defaults.nix {
     inherit self inputs system;
@@ -141,13 +158,13 @@ in
       touch "$out"
     '';
 
-  crostini-ssh = pkgs.callPackage ../base_hosts/crostini/tests/ssh.nix { };
-  crostini-pcscd = pkgs.callPackage ../base_hosts/crostini/tests/pcscd.nix { };
-  crostini-piv = pkgs.callPackage ../base_hosts/crostini/tests/piv.nix { };
-  avf-agent = pkgs.callPackage ../base_hosts/avf/tests/agent.nix { };
-  avf-display = pkgs.callPackage ../base_hosts/avf/tests/display.nix { };
-  avf-smartcard = pkgs.callPackage ../base_hosts/avf/tests/smartcard.nix { };
-  network-hardening = pkgs.callPackage ../modules/nixos/tests/network-hardening.nix { };
+  crostini-ssh = vmTest ../base_hosts/crostini/tests/ssh.nix;
+  crostini-pcscd = vmTest ../base_hosts/crostini/tests/pcscd.nix;
+  crostini-piv = vmTest ../base_hosts/crostini/tests/piv.nix;
+  avf-agent = vmTest ../base_hosts/avf/tests/agent.nix;
+  avf-display = vmTest ../base_hosts/avf/tests/display.nix;
+  avf-smartcard = vmTest ../base_hosts/avf/tests/smartcard.nix;
+  network-hardening = vmTest ../modules/nixos/tests/network-hardening.nix;
 
   codex-settings = pkgs.callPackage ../modules/home/codex/tests/codex-settings.nix {
     inherit self inputs system;
@@ -159,7 +176,7 @@ in
   };
 
   agent-sandbox = pkgs.callPackage ../modules/home/agent-sandbox/tests { };
-  agent-sandbox-network = pkgs.callPackage ../modules/home/agent-sandbox/tests/network.nix { };
+  agent-sandbox-network = vmTest ../modules/home/agent-sandbox/tests/network.nix;
   pi-model-relay = pkgs.callPackage ../base_hosts/pi-container/tests/relay.nix { };
   agent-sandbox-transport = pkgs.callPackage ../modules/home/agent-sandbox/tests/transport.nix {
     manifest = agentSandboxModules.transportManifest;

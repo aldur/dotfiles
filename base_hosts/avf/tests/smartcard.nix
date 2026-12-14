@@ -48,13 +48,6 @@ pkgs.testers.runNixOSTest {
         for unwanted in ["-gcc-", "-dev", "python3", "vsmartcard"]:
             assert unwanted not in closure, closure
 
-    with subtest("a card connects to vpcd"):
-        machine.wait_until_succeeds("ss -ltn | grep -q ':25963 '")
-        machine.succeed("systemd-run --unit=vicc vicc --type iso7816 --hostname 127.0.0.1 --port 25963")
-        # The columns are: number, card present, features, name.
-        machine.wait_until_succeeds("opensc-tool --list-readers | grep -E 'Yes.*Virtual PCD'")
-        machine.succeed("systemctl stop vicc")
-
     with subtest("root logs in with the PIV key"):
         # Slot 9a as `yubikey-agent -setup` fills it, with the default PIN
         # and management key of a new card.
@@ -83,5 +76,13 @@ pkgs.testers.runNixOSTest {
     with subtest("sshd has no network listener"):
         machine.fail("ss -ltn | grep -q ':22 '")
         machine.succeed("test -S /run/ssh-unix-local/socket")
+
+    # A disconnected virtual card can delay each subsequent OpenSC query.
+    with subtest("a card connects to vpcd"):
+        machine.wait_until_succeeds("ss -ltn | grep -q ':25963 '")
+        machine.succeed("systemd-run --unit=vicc vicc --type iso7816 --hostname 127.0.0.1 --port 25963")
+        # The columns are: number, card present, features, name.
+        machine.wait_until_succeeds("opensc-tool --list-readers | grep -E 'Yes.*Virtual PCD'")
+        machine.succeed("systemctl stop vicc")
   '';
 }

@@ -46,6 +46,7 @@ pkgs.testers.runNixOSTest {
   };
   testScript = ''
     import json
+    from concurrent.futures import ThreadPoolExecutor
 
     def drops(machine):
         if machine is iptables:
@@ -90,8 +91,8 @@ pkgs.testers.runNixOSTest {
             server.succeed("systemctl restart " + unit)
             check(server, client, suffix)
 
-    iptables.shutdown()
-    nftables.shutdown()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda guest: guest.shutdown(), (iptables, nftables)))
     start_all()
     for server, client, suffix, unit in cases:
         with subtest(server.name + " reboot"):

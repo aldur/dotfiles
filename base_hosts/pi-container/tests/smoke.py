@@ -1,7 +1,6 @@
 """Test the Pi OCI filesystem with bubblewrap, or runc in a root VM."""
 import hashlib
 import http.server
-import io
 import json
 import os
 import platform
@@ -43,26 +42,29 @@ def unpack(archive_path, root):
                 return archive.extractfile("./" + name)
 
         def blob(descriptor):
-            data = member("blobs/" + descriptor["digest"].replace(":", "/")).read()
-            assert len(data) == descriptor["size"]
-            assert "sha256:" + hashlib.sha256(data).hexdigest() == descriptor["digest"]
+            data = member("blobs/" + descriptor["digest"].replace(":", "/"))
+            assert "sha256:" + hashlib.file_digest(data, "sha256").hexdigest() == descriptor["digest"]
+            assert data.seek(0, os.SEEK_END) == descriptor["size"]
+            data.seek(0)
             return data
 
         index = json.load(member("index.json"))
-        manifest = json.loads(blob(index["manifests"][0]))
+        manifest = json.load(blob(index["manifests"][0]))
         assert manifest["mediaType"] == "application/vnd.oci.image.manifest.v1+json"
         assert manifest["config"]["mediaType"] == "application/vnd.oci.image.config.v1+json"
-        config = json.loads(blob(manifest["config"]))
+        config = json.load(blob(manifest["config"]))
         assert config["os"] == "linux"
         assert config["architecture"] == {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
         for layer, diff in zip(manifest["layers"], config["rootfs"]["diff_ids"], strict=True):
             assert layer["mediaType"] == "application/vnd.oci.image.layer.v1.tar+zstd"
             # Avoid keeping multiple copies of the uncompressed layer in RAM.
             with tempfile.TemporaryFile() as unpacked:
-                with zstandard.ZstdDecompressor().stream_reader(io.BytesIO(blob(layer))) as source:
-                    shutil.copyfileobj(source, unpacked)
-                unpacked.seek(0)
-                assert "sha256:" + hashlib.file_digest(unpacked, "sha256").hexdigest() == diff
+                digest = hashlib.sha256()
+                with zstandard.ZstdDecompressor().stream_reader(blob(layer)) as source:
+                    while chunk := source.read(1024 * 1024):
+                        digest.update(chunk)
+                        unpacked.write(chunk)
+                assert "sha256:" + digest.hexdigest() == diff
                 unpacked.seek(0)
                 with tarfile.open(fileobj=unpacked) as content:
                     for entry in content:
