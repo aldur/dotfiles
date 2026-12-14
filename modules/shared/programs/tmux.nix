@@ -14,6 +14,8 @@
   newSession = true;
 
   extraConfig = ''
+    set -g remain-on-exit failed
+
     # Forward OSC 52 to the terminal for clipboard access over SSH
     set -g set-clipboard on
 
