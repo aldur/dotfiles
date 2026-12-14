@@ -47,8 +47,6 @@ let
           done
           # Unlike full Chromium, nixpkgs' shell has no wrapper. Carry
           # over its font and certificate defaults for portable homes.
-          # ARM's Playwright bundle uses headless_shell; x86's Chrome
-          # for Testing bundle uses chrome-headless-shell.
           shell=$(find $out -type f \( -name chrome-headless-shell -o -name headless_shell \))
           test -x "$shell"
           # The two distributions also package their strings differently.
