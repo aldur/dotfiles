@@ -80,6 +80,7 @@ in
           "pdf"
           "pptx"
           "webapp-testing"
+          "writing-efficient-nixos-tests"
           "writing-well"
           "xlsx"
         ];
