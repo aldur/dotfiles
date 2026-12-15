@@ -327,6 +327,7 @@
         updatePins = {
           discover = import ./utils/discover-pins.nix;
           mkLegs = import ./utils/update-pin-legs.nix;
+          validate = import ./utils/validate-pins.nix;
         };
 
         # Build `specialArgs` for a descendant flake (e.g. those in

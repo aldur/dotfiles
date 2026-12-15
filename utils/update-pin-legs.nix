@@ -110,12 +110,12 @@ let
     #
     # `--inputs-from .` takes nix-update from the locked nixpkgs. The runner's
     # registry can resolve `nixpkgs` to a different revision.
-    bump = lib.concatStringsSep " " (
+    bump = e.pin.bump or (lib.concatStringsSep " " (
       [ "nix run --inputs-from . nixpkgs#nix-update -- --flake" ]
       ++ lib.optional ((e.drv.passthru.tests or { }) != { }) "--test"
       ++ lib.optional ((e.pin.args or "") != "") e.pin.args
       ++ [ e.path ]
-    );
+    ));
     # Building a passthru derivation on its own often proves little — a Neovim
     # plugin is just Lua copied into the store — so the default builds whatever
     # top-level package it reaches the tree through.

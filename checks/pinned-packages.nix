@@ -17,35 +17,7 @@
 # Pure evaluation, so the cheap `nix flake check --no-build` job catches it.
 
 let
-  knownKeys = [
-    "args"
-    "verify"
-    "exempt"
-    "cooldown"
-  ];
-
-  problems = lib.concatMap (
-    e:
-    if e.pin == null then
-      [
-        "`${e.path}` fetches a pinned source but has no `passthru.updatePin`, so nothing ever bumps it"
-      ]
-    else if !builtins.isAttrs e.pin then
-      [ "`${e.path}`: updatePin should be an attribute set" ]
-    else
-      map (k: "`${e.path}`: unknown updatePin key `${k}`") (
-        lib.subtractLists knownKeys (lib.attrNames e.pin)
-      )
-      ++ lib.optional (
-        e.pin ? exempt && (e.pin ? args || e.pin ? verify)
-      ) "`${e.path}`: updatePin is exempt, so `args`/`verify` do nothing"
-      ++ lib.optional (
-        e.pin ? exempt && !lib.isString e.pin.exempt
-      ) "`${e.path}`: updatePin.exempt should be the reason, as a string"
-      ++ lib.optional (
-        e.pin ? cooldown && e.pin.cooldown != false
-      ) "`${e.path}`: updatePin.cooldown can only be `false`"
-  ) discovered;
+  problems = import ../utils/validate-pins.nix { inherit lib; allowCooldown = true; } discovered;
 in
 
 # Concatenated rather than written as an indented string: interpolating newlines

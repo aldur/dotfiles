@@ -7,7 +7,7 @@ friends). It has three parts:
    that fetches a pinned source, and reads its optional
    `passthru.updatePin`.
 2. `lib.updatePins.mkLegs` turns the discovered pins into a list of legs.
-   Each leg carries a `bump` command (nix-update), a `verify` command, a
+   Each leg carries a `bump` command, a `verify` command, a
    `runner`, an `os`, and the `cooldown` data.
 3. This package, `update-pins`, runs the legs. It reads
    `nix eval --json .#updatePins` from the current directory, so it works
@@ -17,12 +17,17 @@ friends). It has three parts:
 
 - `args`: extra nix-update flags, as one string. Example:
   `"--version=branch"`.
+- `bump` replaces the full nix-update command. Do not combine it with
+  `args` or `exempt`. If a cooldown applies, the runner appends the
+  nix-update version argument.
 - `verify`: the shell command that proves the bump. The default builds the
   top-level package the pin belongs to.
-- `exempt`: set it (any value) to skip the package.
+- `exempt` gives the reason to skip a package. Omit `args`, `bump` and `verify`.
 - `cooldown`: set it to `false` to bump the package without a cooldown.
 
-A package without `passthru.updatePin` still gets a leg, with the defaults.
+Use `lib.updatePins.validate { inherit lib; } discovered` to list metadata
+errors. Set `allowCooldown = true` for a flake that uses cooldowns.
+The check requires a policy for each pin and nonempty command strings.
 
 ## Cooldown
 
