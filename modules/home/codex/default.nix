@@ -83,6 +83,15 @@ let
       if [ "''${1-}" = update ]; then
         exec codex "$@"
       fi
+      if [ "''${1-}" = remote-control ]; then
+        if [ "''${#sandbox[@]}" -eq 0 ]; then
+          echo "codex-yolo: remote-control requires the agent sandbox" >&2
+          exit 1
+        fi
+        # The foreground server rejects the CLI workspace profile.
+        shift
+        exec "''${sandbox[@]}" codex remote-control --no-daemon "$@"
+      fi
       # Keep execution inside this sandbox instead of the shared host daemon.
       # Its auto-install also needs writes to the read-only ~/.codex/packages.
       # Older (including Nix-pinned) clients do not have this option.

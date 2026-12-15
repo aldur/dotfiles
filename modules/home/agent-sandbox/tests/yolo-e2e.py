@@ -310,6 +310,17 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
         return
 
     launcher = config['cases'][3]['launchers']['codex']
+    _, records = invoke(launcher, ['remote-control'])
+    [remote] = records
+    assert remote['argv'] == ['remote-control', '--no-daemon'], remote
+    assert remote['profile_name'] is None, remote
+    assert remote['codex_state'] and not remote['host_visible'], remote
+    for case in config['cases']:
+        if 'codex' in case['launchers']:
+            flags = ['--no-sandbox'] if case['sandbox'] else []
+            result, records = invoke(case['launchers']['codex'], [*flags, 'remote-control'], code=1)
+            assert 'remote-control requires the agent sandbox' in result.stderr and not records, result
+
     legacy = WORK / 'legacy-client'
     for older_client in (False, True):
         if older_client:
