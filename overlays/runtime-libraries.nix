@@ -7,8 +7,11 @@ let
 
   repoint =
     drv: replacements:
-    (pkgs.replaceDirectDependencies { inherit drv replacements; }).overrideAttrs (_: {
+    (pkgs.replaceDirectDependencies { inherit drv replacements; }).overrideAttrs (old: {
       inherit (drv) meta;
+      buildCommand = old.buildCommand + lib.concatMapStringsSep "\n" (
+        r: ''grep -rqF ${r.newDependency} "$out"''
+      ) replacements;
       disallowedReferences = [ drv ] ++ map (r: r.oldDependency) replacements;
     });
 
@@ -121,6 +124,8 @@ let
   };
 in
 {
+  inherit repoint;
+
   # Headless Chromium needs these libraries, but not desktop services or tools.
   chromium = [
     systemdReplacement

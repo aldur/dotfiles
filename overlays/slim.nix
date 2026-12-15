@@ -46,14 +46,7 @@ let
     done
   '';
 
-  # remarks' pymupdf drags the full-language tesseract wrapper — 1G of
-  # OCR models — through the mupdf variant it links. Reconstructing that
-  # variant the way python-modules/pymupdf does lets both be repacked as
-  # same-name copies (equal store path length, byte-exact swaps), never
-  # rebuilt. If the reconstruction drifts from what pymupdf actually
-  # linked, the positive asserts below fail the build instead of letting
-  # the tessdata silently return; checks/slim-closures.nix guards the
-  # closure end, too.
+  # Match the MuPDF variant that PyMuPDF uses to keep the cached build.
   mupdfOcr = prev.lib.getLib (
     prev.mupdf.override {
       enableOcr = true;
@@ -63,36 +56,26 @@ let
       inherit (prev) python3;
     }
   );
-  mupdfLite = prev.runCommand mupdfOcr.name { disallowedReferences = [ prev.tesseract ]; } ''
-    cp -a ${mupdfOcr} $out
-    chmod -R u+w $out
-    find $out -type f -exec sed -i \
-      -e "s|${mupdfOcr}|$out|g" \
-      -e "s|${prev.tesseract}|${final.tesseract-lite}|g" {} +
-    grep -rq ${final.tesseract-lite} $out
-  '';
+  mupdfLite = runtimeLibraries.repoint mupdfOcr [
+    {
+      oldDependency = prev.tesseract;
+      newDependency = final.tesseract-lite;
+    }
+  ];
   pythonForRemarks = prev.python3.override {
     packageOverrides = pyself: pysuper: {
       pymupdf = pyself.toPythonModule (
-        prev.runCommand pysuper.pymupdf.name
+        (runtimeLibraries.repoint pysuper.pymupdf [
           {
-            disallowedReferences = [ mupdfOcr ];
-            # Python envs are assembled from eval-level propagation, and
-            # the raw copy would lose it: re-propagate the original
-            # inputs with the OCR mupdf swapped for the lite repack (it
-            # provides the `mupdf` bindings module).
-            propagatedBuildInputs = map (
-              d: if (d.outPath or null) == mupdfOcr.outPath then pyself.toPythonModule mupdfLite else d
-            ) pysuper.pymupdf.propagatedBuildInputs;
+            oldDependency = mupdfOcr;
+            newDependency = mupdfLite;
           }
-          ''
-            cp -a ${pysuper.pymupdf} $out
-            chmod -R u+w $out
-            find $out -type f -exec sed -i \
-              -e "s|${pysuper.pymupdf}|$out|g" \
-              -e "s|${mupdfOcr}|${mupdfLite}|g" {} +
-            grep -rq ${mupdfLite} $out
-          ''
+        ]).overrideAttrs {
+          # The Python environment also needs the replacement bindings.
+          propagatedBuildInputs = map (
+            d: if (d.outPath or null) == mupdfOcr.outPath then pyself.toPythonModule mupdfLite else d
+          ) pysuper.pymupdf.propagatedBuildInputs;
+        }
       );
     };
   };
