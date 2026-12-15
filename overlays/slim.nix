@@ -1,5 +1,6 @@
 # Strip packages to what's required at runtime to reduce disk space (without
 # rebuilding the world).
+# Use disallowedReferences for old store paths. Check the new paths separately.
 { self }:
 final: prev:
 let
@@ -62,20 +63,20 @@ let
       inherit (prev) python3;
     }
   );
-  mupdfLite = prev.runCommand mupdfOcr.name { } ''
+  mupdfLite = prev.runCommand mupdfOcr.name { disallowedReferences = [ prev.tesseract ]; } ''
     cp -a ${mupdfOcr} $out
     chmod -R u+w $out
     find $out -type f -exec sed -i \
       -e "s|${mupdfOcr}|$out|g" \
       -e "s|${prev.tesseract}|${final.tesseract-lite}|g" {} +
     grep -rq ${final.tesseract-lite} $out
-    ! grep -rq ${prev.tesseract} $out
   '';
   pythonForRemarks = prev.python3.override {
     packageOverrides = pyself: pysuper: {
       pymupdf = pyself.toPythonModule (
         prev.runCommand pysuper.pymupdf.name
           {
+            disallowedReferences = [ mupdfOcr ];
             # Python envs are assembled from eval-level propagation, and
             # the raw copy would lose it: re-propagate the original
             # inputs with the OCR mupdf swapped for the lite repack (it
@@ -91,7 +92,6 @@ let
               -e "s|${pysuper.pymupdf}|$out|g" \
               -e "s|${mupdfOcr}|${mupdfLite}|g" {} +
             grep -rq ${mupdfLite} $out
-            ! grep -rq ${mupdfOcr} $out
           ''
       );
     };
@@ -230,6 +230,7 @@ let
     in
     prev.runCommand runtime.name
       {
+        disallowedReferences = [ runtime ];
         nativeBuildInputs = [ prev.nodejs-slim ];
         inherit (runtime) meta version;
         passthru = runtime.passthru or { };
@@ -241,7 +242,6 @@ let
         find $out -type f \( -name '*.js.map' -o -name '*.mjs.map' -o -name '*.cjs.map' -o -name '*.ts.map' -o -name '*.mts.map' \) -delete
         find $out -xtype l -delete
         find $out -type f -exec sed -i "s|${runtime}|$out|g" {} +
-        ! grep -r ${runtime} $out
       '';
 
   pi = prev.pi.override {
@@ -342,16 +342,16 @@ let
     });
 
   # Keep the bundled language server and use the runtime Node.js.
-  basedpyright = prev.runCommand prev.basedpyright.name { inherit (prev.basedpyright) meta; } ''
+  basedpyright = prev.runCommand prev.basedpyright.name {
+    inherit (prev.basedpyright) meta;
+    disallowedReferences = [ prev.nodejs prev.basedpyright.pnpmDeps ];
+  } ''
     cp -a ${prev.basedpyright} $out
     chmod -R u+w $out
     rm -f $out/lib/node_modules/basedpyright/dist/*.map
     ${npmResidueSweep}
     ${nodeJoinRepoint}
     sed -i "s|${prev.basedpyright}|$out|g" $out/bin/*
-    # A leftover would silently keep the join or the pnpm FOD in the closure.
-    ! grep -r ${prev.nodejs} $out
-    ! grep -r ${prev.basedpyright.pnpmDeps} $out
   '';
 
   # The wrapper (overlays/packages.nix), re-called with a repack of the
@@ -362,13 +362,15 @@ let
       let
         cached = old.markdownlint-cli2-unwrapped;
       in
-      prev.runCommand cached.name { inherit (cached) meta; } ''
+      prev.runCommand cached.name {
+        inherit (cached) meta;
+        disallowedReferences = [ prev.nodejs ];
+      } ''
         cp -a ${cached} $out
         chmod -R u+w $out
         ${npmResidueSweep}
         ${nodeJoinRepoint}
         find $out -type f -exec sed -i "s|${cached}|$out|g" {} +
-        ! grep -r ${prev.nodejs} $out
       '';
   });
 
@@ -380,7 +382,10 @@ let
   # nodejs-slim_26; its scripts are text, so re-pointing them at the
   # runtime node keeps one node in the closure (attach + diagnostics
   # verified by the variants check).
-  vtsls = prev.runCommand prev.vtsls.name { inherit (prev.vtsls) meta; } ''
+  vtsls = prev.runCommand prev.vtsls.name {
+    inherit (prev.vtsls) meta;
+    disallowedReferences = [ prev.nodejs-slim_26 ];
+  } ''
     cp -a ${prev.vtsls} $out
     chmod -R u+w $out
     root=$out/lib/vtsls-language-server
@@ -398,7 +403,6 @@ let
       -e "s|${prev.nodejs-slim_26}|${final.nodejs-slim-runtime}|g" {} +
     # A no-op swap (input drift after a bump) would silently keep node 26.
     grep -rq ${final.nodejs-slim-runtime} $out
-    ! grep -rq ${prev.nodejs-slim_26} $out
   '';
 
   # Repack of the cached build. prettierd declares only core_d and
@@ -409,6 +413,7 @@ let
   prettierd =
     prev.runCommand prev.prettierd.name
       {
+        disallowedReferences = [ prev.nodejs ];
         nativeBuildInputs = [ prev.nodejs-slim ];
         inherit (prev.prettierd) meta;
       }
@@ -423,7 +428,6 @@ let
           -e "s|${prev.nodejs}|${final.nodejs-slim-runtime}|g" {} +
         # A no-op swap would silently keep the npm/corepack join.
         grep -rq ${final.nodejs-slim-runtime} $out
-        ! grep -rq ${prev.nodejs} $out
       '';
 
   # Repack of the cached build. Only jsonls is wired up (checked by the
@@ -434,7 +438,10 @@ let
   # store path length, so the sed is byte-exact even there.
   vscode-langservers-extracted =
     prev.runCommand prev.vscode-langservers-extracted.name
-      { inherit (prev.vscode-langservers-extracted) meta; }
+      {
+        inherit (prev.vscode-langservers-extracted) meta;
+        disallowedReferences = [ prev.nodejs-slim ];
+      }
       ''
         cp -a ${prev.vscode-langservers-extracted} $out
         chmod -R u+w $out
@@ -450,7 +457,6 @@ let
           -e "s|${prev.nodejs-slim}|${final.nodejs-slim-runtime}|g" {} +
         # A no-op swap would silently keep the unstripped node.
         grep -rq ${final.nodejs-slim-runtime} $out
-        ! grep -rq ${prev.nodejs-slim} $out
       '';
 
   # Repack of the cached build. lua_ls serves nvim configs here: the
@@ -591,6 +597,7 @@ let
   gitMinimal-runtime =
     prev.runCommand prev.gitMinimal.name
       {
+        disallowedReferences = [ prev.gitMinimal prev.gettext ];
         nativeBuildInputs = [ prev.removeReferencesTo ];
         inherit (prev.gitMinimal) meta;
       }
@@ -610,10 +617,6 @@ let
         # self-contained instead of chained to the original.
         find $out -type f -exec sed -i "s|${prev.gitMinimal}|$out|g" {} +
         find $out -type f -exec remove-references-to -t ${prev.gettext} {} +
-        # Leftovers would silently chain the copy back to the original
-        # (and with it gettext and contrib's bash-interactive).
-        ! grep -rq ${prev.gitMinimal} $out
-        ! grep -rq ${prev.gettext} $out
       '';
 
   # Repack the cached rga wrappers without their bundled media converter.
@@ -669,13 +672,12 @@ let
       browserConfig = prev.writeText "playwright-lazy.json" (builtins.toJSON {
         browser.launchOptions.timeout = 600000;
       });
-      playwright-core = prev.runCommand prev.playwright-driver.name { } ''
+      playwright-core = prev.runCommand prev.playwright-driver.name { disallowedReferences = [ prev.nodejs ]; } ''
         cp -a ${prev.playwright-driver} "$out"
         chmod -R u+w "$out"
         find "$out" -name '*.d.ts' -delete
         rm -rf "$out/lib/vite"
         ${nodeJoinRepoint}
-        ! grep -r ${prev.nodejs} "$out"
       '';
     in
     prev.runCommand "playwright-lazy-${prev.playwright-mcp.version}"
@@ -761,11 +763,9 @@ let
           find $out -type f -exec remove-references-to \
             ${prev.lib.concatMapStringsSep " " (p: "-t ${p}") buildOnlyReferences} {} +
         ''}
-        # A leftover would silently chain the copy to the original; a
-        # no-op strip would silently keep the symbol tables. The layout
+        # Check for symbol tables in each executable. The layout
         # shifts across versions (0.133 ships one binary, 0.144 three),
         # so sweep every ELF rather than naming one.
-        ! grep -r ${cached} $out
         find $out -type f -executable | while IFS= read -r f; do
           [ "$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')" = 7f454c46 ] || continue
           if readelf -SW "$f" | grep -qe '\.symtab'; then
