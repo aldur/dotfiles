@@ -90,6 +90,10 @@ local function get_force_create_key()
 	return vim.g.wiki_snacks_force_create_key or "<M-CR>"
 end
 
+function M.markdown_link(text, path)
+	return "[" .. escape_label(text) .. "](" .. M.link_path(path) .. ")"
+end
+
 function M.title_link(text)
 	if vim.fn["wiki#link#get_creator"]("link_type") ~= "md" then
 		return vim.fn["wiki#link#templates#word"](text)
@@ -104,8 +108,7 @@ function M.title_link(text)
 	if wiki.in_journal == 1 or wiki.in_journal == true then
 		root = wiki.root
 	end
-	local path = vim.fs.joinpath(root, slug .. ".md")
-	return "[" .. escape_label(text) .. "](" .. M.link_path(path) .. ")"
+	return M.markdown_link(text, vim.fs.joinpath(root, slug .. ".md"))
 end
 
 local function create_page(picker, root, on_ready)
@@ -275,6 +278,20 @@ local function search_help(picker)
 	})
 end
 
+function M.target_range()
+	-- wiki.vim also recognizes empty destinations, but omits their URL
+	-- positions. matchstrpos gives byte offsets for both empty and full URLs.
+	local link = vim.fn["wiki#link#get"]()
+	if link.type == "md" and link.pos_start[1] == link.pos_end[1] then
+		local definition = vim.g["wiki#link#definitions#md"]
+		local match = vim.fn.matchstrpos(link.content, definition.rx_url)
+		if match[2] >= 0 then
+			local offset = link.pos_start[2] - 1
+			return offset + match[2], offset + match[3]
+		end
+	end
+end
+
 ---@param mode? "visual" | "insert" | "target"
 function M.links(mode)
 	-- Keep the selection intact until a page is chosen; cancelling must not cut it.
@@ -295,18 +312,7 @@ function M.links(mode)
 	end
 	local insert_target
 	if mode == "target" then
-		-- wiki.vim also recognizes empty destinations, but omits their URL
-		-- positions. matchstrpos gives byte offsets for both empty and full URLs.
-		local link = vim.fn["wiki#link#get"]()
-		local start_col, end_col
-		if link.type == "md" and link.pos_start[1] == link.pos_end[1] then
-			local definition = vim.g["wiki#link#definitions#md"]
-			local match = vim.fn.matchstrpos(link.content, definition.rx_url)
-			if match[2] >= 0 then
-				start_col = link.pos_start[2] - 1 + match[2]
-				end_col = link.pos_start[2] - 1 + match[3]
-			end
-		end
+		local start_col, end_col = M.target_range()
 		local directory = vim.fn.expand("%:p:h")
 		local insert = require("util.insert").capture(start_col, end_col)
 		insert_target = function(path)
