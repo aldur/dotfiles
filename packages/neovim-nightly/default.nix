@@ -12,13 +12,13 @@
 # dependencies this stops building — the CI pin bump notices before a human.
 neovim-unwrapped.overrideAttrs (finalAttrs: old: {
   pname = "neovim-nightly";
-  version = "stable-unstable-2026-12-10";
+  version = "stable-unstable-2026-12-11";
 
   src = fetchFromGitHub {
     owner = "neovim";
     repo = "neovim";
-    rev = "8a7d6a827f5fa7c0c408d71d873000818019cd83";
-    hash = "sha256-sf7uRiZEAPffei7iupoTnKat3fFcLj3zS3Q4CL7tgqk=";
+    rev = "d7178fb4939f128d9d62b08e347a1c290277a64f";
+    hash = "sha256-asP9/Ce5FrSFMEgSgXT/C/RPZqq5oIrQpdZDvyFyYPE=";
   };
 
   # The tree inspector needs the info_string field from Markdown 0.5.4.
