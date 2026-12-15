@@ -5,25 +5,19 @@
   buildPythonPackage,
   fetchPypi,
   python,
-  # The CPython the wheel `wheelHash` was fetched for; supplied by the
-  # overlay, which derives it from this repo's own nixpkgs pin.
   wheelPythonVersion,
-  # Hash of the cp-specific mlx wheel for `wheelPythonVersion`. Defaults to
-  # the pin this repo maintains (bumped by nix-update); overridable together
-  # with `python`/`wheelPythonVersion` to run a newer CPython than we ship.
-  wheelHash ? "sha256-kCW9tp7dsmXmgdWyQuCkgqEIxudHEnbp1gyPaKHVJqE=",
+  wheelHash ? null,
 }:
 let
+  pinnedWheel = {
+    pythonVersion = "3.14";
+    hash = "sha256-kCW9tp7dsmXmgdWyQuCkgqEIxudHEnbp1gyPaKHVJqE=";
+  };
+
   version = "0.32.5";
   format = "wheel";
   platform = "macosx_15_0_arm64";
 
-  # The mlx wheel is CPython-specific; follow whatever interpreter this
-  # package set is built for, e.g. "313" -> "cp313". PyPI ships wheels for
-  # every current CPython, but each has its own hash — `wheelHash` matches
-  # exactly one of them, the one for wheelPythonVersion. The assert turns an
-  # interpreter/hash mismatch into a readable error instead of a failed
-  # fetch. (The mlx_metal wheel is py3-none: one hash fits all interpreters.)
   pyShort = lib.replaceStrings [ "." ] [ "" ] python.pythonVersion;
   cpTag = "cp${pyShort}";
 
@@ -57,6 +51,8 @@ in
 # The version shipped in `nixpkgs` does not do any acceleration.
 assert lib.assertMsg (python.pythonVersion == wheelPythonVersion)
   "mlx: the wheel hash is for CPython ${wheelPythonVersion}, but this package set uses ${python.pythonVersion}; use the `mlx-python` interpreter from the overlay, or build the overlay for another CPython via `lib.mkMlxOverlay`";
+assert lib.assertMsg (wheelHash != null || wheelPythonVersion == pinnedWheel.pythonVersion)
+  "mlx: the pinned wheel is for CPython ${pinnedWheel.pythonVersion}. Update pinnedWheel in packages/mlx/default.nix for CPython ${wheelPythonVersion} or pass wheelHash to lib.mkMlxOverlay.";
 buildPythonPackage rec {
   inherit version format;
   pname = "mlx";
@@ -68,7 +64,7 @@ buildPythonPackage rec {
       format
       platform
       ;
-    hash = wheelHash;
+    hash = if wheelHash == null then pinnedWheel.hash else wheelHash;
     python = cpTag;
     dist = cpTag;
     abi = cpTag;
