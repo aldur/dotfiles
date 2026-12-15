@@ -14,8 +14,6 @@
   newSession = true;
 
   extraConfig = ''
-    set -g remain-on-exit failed
-
     # Forward OSC 52 to the terminal for clipboard access over SSH
     set -g set-clipboard on
 
@@ -35,6 +33,9 @@
 
     # mouse support
     set -g mouse on
+
+    # Keep panels where a process fails
+    set -g remain-on-exit failed
 
     # required by nvim
     set-option -g focus-events on
