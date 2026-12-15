@@ -21,6 +21,7 @@ with tempfile.TemporaryDirectory() as temporary:
         if original is not None:
             target.write_text(original)
         subprocess.run([sys.executable, sys.argv[1], target], check=True)
+        assert target.stat().st_mode & 0o777 == 0o600
         actual = target.read_text()
         assert tomllib.loads(actual) == expected, actual
         if original and "# user comment" in original:

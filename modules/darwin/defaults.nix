@@ -1,4 +1,6 @@
 { config, ... }: {
+  power.sleep.display = 5;
+
   system.defaults = {
     dock.autohide = true;
     dock.autohide-delay = 0.0;
@@ -6,12 +8,14 @@
     dock.mru-spaces = false;
 
     finder.AppleShowAllExtensions = true;
-    # Do not warn on changing file extension
-    finder.FXEnableExtensionChangeWarning = false;
+    finder.FXEnableExtensionChangeWarning = true;
 
     finder.FXPreferredViewStyle = "clmv";
 
     screencapture.location = "${config.users.users.${config.mainUser}.home}/Documents/Screenshots";
+
+    loginwindow.GuestEnabled = false;
+    loginwindow.DisableConsoleAccess = true;
 
     screensaver.askForPassword = true;
     screensaver.askForPasswordDelay = 0;

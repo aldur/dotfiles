@@ -21,7 +21,7 @@
     enable = true;
     enableStealthMode = true;
     allowSigned = true;
-    allowSignedApp = true;
+    allowSignedApp = false;
   };
 
   users.users.${config.mainUser}.openssh.authorizedKeys.keys = config.identity.authorizedKeys;

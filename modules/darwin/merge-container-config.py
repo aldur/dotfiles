@@ -2,6 +2,7 @@
 # preserving every other key, comment, and formatting already in the file.
 # See modules/darwin/home.nix for why this runs at activation time instead of
 # being a `home.file` entry. Tested by tests/merge-container-config-test.nix.
+import os
 import sys
 
 import tomlkit
@@ -11,6 +12,7 @@ try:
     with open(path) as f:
         doc = tomlkit.parse(f.read())
 except FileNotFoundError:
+    os.umask(0o077)
     doc = tomlkit.document()
 
 doc.setdefault("machine", tomlkit.table())["homeMount"] = "none"
