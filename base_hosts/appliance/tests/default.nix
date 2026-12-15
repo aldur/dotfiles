@@ -13,7 +13,9 @@ in
   baguette-boot = inputs.nixos-crostini.lib.mkBaguetteSmokeTest (
     baguetteProbe
     // {
-      inherit configuration;
+      configuration = configuration.extendModules {
+        modules = [ { baguette.imageCompression.level = pkgs.lib.mkForce 3; } ];
+      };
       name = "${name}-baguette-smoke";
       probeFiles = (baguetteProbe.probeFiles or { }) // {
         "appliance-state.sh" = "${./state.sh}";

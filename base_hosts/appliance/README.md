@@ -130,7 +130,8 @@ nix build "./base_hosts/$guest#checks.x86_64-linux.qemu-boot" \
   --override-input aldur-dotfiles .
 ```
 
-The Baguette test boots the distributed image with crosvm and a Termina kernel.
+The Baguette test boots the x86-64 image with crosvm and a Termina kernel.
+It uses zstd level 3 to reduce build time. Release images use level 19.
 Its host services are test fixtures. Test ChromeOS registration and host display
 integration on the target Chromebook.
 The test uses x86-64 with the crosvm sandbox disabled. It does not check the
