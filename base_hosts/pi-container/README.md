@@ -76,10 +76,11 @@ env -u SSH_AUTH_SOCK container run -it --rm \
   --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT \
   --volume "$HOME/.local/state/sandboxed-ai/sockets/llama-server.sock:/var/host-services/llama.sock" \
   --volume "$PWD:/workspace" \
-  ghcr.io/aldur/aldur-pi-offline:latest --models 'llama.cpp/*'
+  ghcr.io/aldur/aldur-pi-offline:latest --models 'openai-compatible/*'
 ```
 
-The relay exposes inference at `127.0.0.1:8080` inside the container.
+The relay sets `PI_OPENAI_BASE_URL=http://127.0.0.1:8080/v1` inside the container.
+Pi reads the model list and the active context size (`meta.n_ctx`) from the server.
 The launch flags enforce network isolation; the image itself does not.
 
 To build locally, run these commands from the dotfiles root:

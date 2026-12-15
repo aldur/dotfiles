@@ -19,7 +19,7 @@ let
   home = home-manager.lib.homeManagerConfiguration {
     pkgs = tinyPkgs;
     extraSpecialArgs = {
-      inherit baseHome lazyvim-light dotfiles;
+      inherit baseHome lazyvim-light dotfiles offline;
       profile = "minimal";
       runtimePython = runtime.python;
     };

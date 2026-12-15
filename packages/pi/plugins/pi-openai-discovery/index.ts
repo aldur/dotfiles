@@ -12,6 +12,10 @@ function positive(...values: unknown[]): number | undefined {
 	return values.find((v): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0);
 }
 
+function contextLength(entry: Entry, known: Entry | undefined) {
+	return positive(entry.meta?.n_ctx, entry.context_length, entry.max_model_len, known?.limit?.context);
+}
+
 function modelFrom(entry: Entry, known: Entry | undefined) {
 	if (typeof entry.id !== "string" || !entry.id) return;
 	if (Array.isArray(entry.tasks) && !entry.tasks.includes("generate")) return;
@@ -19,7 +23,7 @@ function modelFrom(entry: Entry, known: Entry | undefined) {
 	const input = (Array.isArray(modalities) && modalities.includes("image")) ||
 		(Array.isArray(entry.tasks) && entry.tasks.includes("vision"))
 		? ["text", "image"] : ["text"];
-	const contextWindow = positive(entry.context_length, entry.max_model_len, known?.limit?.context) ?? 8192;
+	const contextWindow = contextLength(entry, known) ?? 8192;
 	const maxTokens = positive(entry.max_output_tokens, known?.limit?.output) ?? Math.min(contextWindow, 8192);
 	const efforts = Array.isArray(entry.reasoning_efforts) ? entry.reasoning_efforts
 		: Array.isArray(known?.reasoning_options)
@@ -71,7 +75,7 @@ export default async function (pi: ExtensionAPI) {
 				if (models.length === 0) throw new Error("no chat models found");
 				const unknown = (payload as Entry).data.filter((entry: Entry) => entry && typeof entry === "object" &&
 					typeof entry.id === "string" && (!Array.isArray(entry.tasks) || entry.tasks.includes("generate")) &&
-					!positive(entry.context_length, entry.max_model_len, knownModels[entry.id]?.limit?.context));
+					!contextLength(entry, knownModels[entry.id]));
 				if (unknown.length) console.warn(`[${PROVIDER}] context unknown for: ${unknown.map((entry: Entry) => entry.id).join(", ")}; using 8192 tokens`);
 				pi.registerProvider(PROVIDER, { baseUrl, apiKey, api: "openai-completions", models });
 			} catch (error) {

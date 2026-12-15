@@ -113,7 +113,7 @@ class Inference(http.server.BaseHTTPRequestHandler):
             self.reply(b"x" * (4 * 1024 * 1024), "text/plain")
             return
         if self.path in ("/models", "/v1/models"):
-            data = {"data": [{"id": "local", "status": {"value": "loaded"}, "meta": {"n_ctx": 65536}}]}
+            data = {"data": [{"id": "local", "meta": {"n_ctx": 65536}}]}
         elif self.path.startswith("/props"):
             data = {"chat_template": "{{ messages }}", "default_generation_settings": {"n_ctx": 65536}}
         else:
@@ -470,7 +470,7 @@ PY
         for path in ("/var/host-services/llama.sock", "/var/host-services/custom.sock"):
             missing_socket(path)
     else:
-        run("/bin/bash", "-c", 'test -z "${LLAMA_BASE_URL-}"',
+        run("/bin/bash", "-c", 'test -z "${PI_OPENAI_BASE_URL-}"',
             socket_path="/var/host-services/missing.sock")
     catalog = state / "models-store.json"
     catalog.write_text(LLAMA_CATALOG)
@@ -523,6 +523,7 @@ exec pi-yolo --models 'llama.cpp/*' -p --no-session --no-tools --no-skills --no-
             subprocess.run(["umount", str(home)], check=True)
         print("Online Pi: authenticated provider and Tavily requests, credential filtering and Git protection passed", flush=True)
         return
+    catalog.unlink(missing_ok=True)
     # A custom path must work without the default socket, including the root
     # ownership hand-off for a socket that only its owner can access.
     with Server(str(root / "var/host-services/custom.sock"), Inference) as server:
@@ -530,7 +531,7 @@ exec pi-yolo --models 'llama.cpp/*' -p --no-session --no-tools --no-skills --no-
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            result = run("/bin/bash", "-c", 'curl --fail --silent --show-error "$LLAMA_BASE_URL/models"',
+            result = run("/bin/bash", "-c", 'curl --fail --silent --show-error "$PI_OPENAI_BASE_URL/models"',
                          socket_path="/var/host-services/custom.sock")
             assert json.loads(result.stdout)["data"][0]["id"] == "local", result.stdout
             if privileged:
@@ -556,10 +557,10 @@ exec pi-yolo --models 'llama.cpp/*' -p --no-session --no-tools --no-skills --no-
             # An explicit missing path must not fall back to a live default.
             missing_socket("/var/host-services/custom.sock")
             # Empty values retain default-socket discovery.
-            result = run("/bin/bash", "-c", 'curl --fail --silent --show-error "$LLAMA_BASE_URL/models"',
+            result = run("/bin/bash", "-c", 'curl --fail --silent --show-error "$PI_OPENAI_BASE_URL/models"',
                          socket_path="")
             assert json.loads(result.stdout)["data"][0]["id"] == "local", result.stdout
-            scratch = run("--models", "llama.cpp/*", "-p", "--no-session", "--no-skills", "--no-extensions", "-e", "builtin:llama.cpp",
+            scratch = run("--models", "openai-compatible/*", "-p", "--no-session", "--no-skills", "--no-extensions",
                           "create a scratch workspace file", workspace=False)
             assert "inference works" in scratch.stdout, (scratch.stdout, scratch.stderr)
             assert (home / "workspace/agent.txt").read_text() == "sandboxed task complete\n"
@@ -583,12 +584,9 @@ if chmod u+w "$HOME/.pi-sessions"; then
   exit 1
 fi
 touch "$HOME/.config/fresh-home-writable"
-mkdir -p "$HOME/.pi/agent"
-printf '%s' "$LLAMA_CATALOG" > "$HOME/.pi/agent/models-store.json"
 exec pi-yolo --rw "$HOME/.pi-sessions" --session-dir "$HOME/.pi-sessions" \
-  --models 'llama.cpp/*' -p --no-tools --no-skills --no-extensions -e builtin:llama.cpp 'say hello'
-''', home_source=fresh_home, transcript_source=transcripts,
-                           environment={"LLAMA_CATALOG": LLAMA_CATALOG}),
+  --models 'openai-compatible/*' -p --no-tools --no-skills --no-extensions 'say hello'
+''', home_source=fresh_home, transcript_source=transcripts),
                     stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=180)
                 assert result.returncode == 0, (result.stdout, result.stderr)
                 assert "inference works" in result.stdout, (result.stdout, result.stderr)
@@ -600,12 +598,12 @@ exec pi-yolo --rw "$HOME/.pi-sessions" --session-dir "$HOME/.pi-sessions" \
 
             result = run("/bin/bash", "-c", r'''
 set -eu
-test "$LLAMA_BASE_URL" = http://127.0.0.1:8080/v1
-pi-yolo --models 'llama.cpp/*' -p --no-session --no-tools --no-skills --no-extensions -e builtin:llama.cpp 'say hello'
-pi-yolo --models 'llama.cpp/*' -p --no-skills --no-extensions -e builtin:llama.cpp 'create agent.txt'
-pi-yolo --ro /reference --rw /output --models 'llama.cpp/*' -p --no-session --no-skills --no-extensions -e builtin:llama.cpp 'check mounts'
+test "$PI_OPENAI_BASE_URL" = http://127.0.0.1:8080/v1
+pi-yolo --models 'openai-compatible/*' -p --no-session --no-tools --no-skills --no-extensions 'say hello'
+pi-yolo --models 'openai-compatible/*' -p --no-skills --no-extensions 'create agent.txt'
+pi-yolo --ro /reference --rw /output --models 'openai-compatible/*' -p --no-session --no-skills --no-extensions 'check mounts'
 # Pi sessions and the explicit shell share the container relay.
-test "$(curl -sS "$LLAMA_BASE_URL/large" | wc -c)" = 4194304
+test "$(curl -sS "$PI_OPENAI_BASE_URL/large" | wc -c)" = 4194304
 ''')
             assert "inference works" in result.stdout, (result.stdout, result.stderr)
             assert Inference.completion
@@ -713,7 +711,7 @@ test "$(curl -sS "$LLAMA_BASE_URL/large" | wc -c)" = 4194304
 
             interactive_test()
             prompt = "quoted 'argument'; $(touch /workspace/argument-injection)\nsecond line"
-            interactive_test("--models", "llama.cpp/*", prompt, initial_prompt=True)
+            interactive_test("--models", "openai-compatible/*", prompt, initial_prompt=True)
             assert not (root / "workspace/argument-injection").exists()
             interactive_test("--tui-mode", "invalid", failure=b"Invalid TUI mode")
         finally:

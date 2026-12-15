@@ -82,3 +82,12 @@ test("refresh updates models and keeps the last catalog after failure", async (t
   await h.emit("/model");
   assert.equal(h.registrations.length, 2);
 });
+
+test("llama.cpp discovery uses the active slot context", async (t) => {
+  const h = await setup(t, [{ id: "local", meta: { n_ctx: 6144, n_ctx_train: 8192 } }], "");
+  assert.equal(h.registrations[0].models[0].contextWindow, 6144);
+  assert.equal(console.warn.mock.callCount(), 0);
+  h.setResult([{ id: "local", meta: { n_ctx: 32768 } }]);
+  await h.emit("/model");
+  assert.equal(h.registrations[1].models[0].contextWindow, 32768);
+});

@@ -5,6 +5,7 @@
   lazyvim-light,
   dotfiles,
   runtimePython,
+  offline,
   ...
 }:
 let
@@ -31,7 +32,7 @@ let
             "~/.config"
           ];
           agentReadWritePaths = [ "~/.pi/agent" ];
-          extraEnvironmentAllowlist = [ "LLAMA_BASE_URL" ];
+          extraEnvironmentAllowlist = [ "LLAMA_BASE_URL" ] ++ lib.optional offline "PI_OPENAI_BASE_URL";
         };
       };
   pi-yolo =

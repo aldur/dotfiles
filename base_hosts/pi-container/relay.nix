@@ -22,7 +22,7 @@ pkgs.writeShellApplication {
     trap 'exit 143' TERM HUP
     socat -u /dev/null TCP4:127.0.0.1:8080,retry=50,interval=0.02
     kill -0 "$relay"
-    export LLAMA_BASE_URL=http://127.0.0.1:8080/v1
+    export PI_OPENAI_BASE_URL=http://127.0.0.1:8080/v1
     "$@" <&0 &
     child=$!
     status=0

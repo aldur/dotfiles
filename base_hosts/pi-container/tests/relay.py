@@ -26,7 +26,7 @@ class Model(BaseHTTPRequestHandler):
 
 
 def client():
-    assert urlopen(os.environ["LLAMA_BASE_URL"] + "/models", timeout=5).read() == b"fixture" * 600_000
+    assert urlopen(os.environ["PI_OPENAI_BASE_URL"] + "/models", timeout=5).read() == b"fixture" * 600_000
     print("ready", flush=True)
     assert sys.stdin.readline() == "fixture input\n"
     raise SystemExit(23)
