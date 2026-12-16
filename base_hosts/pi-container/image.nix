@@ -7,13 +7,21 @@
   uid,
   mkOciArchive,
   offline ? false,
+  skills ? null,
 }:
 let
   inherit (pkgs) lib;
   runtime = import ./runtime.nix { inherit pkgs dotfiles offline; };
+  availableSkills = runtime.pi.skills // {
+    reading-pdfs = ./reading-pdfs;
+  };
+  unknownSkills = lib.subtractLists (builtins.attrNames availableSkills) skills;
   tinyPkgs = pkgs.extend (
     _: prev: {
-      inherit (runtime) fish pi moreutils;
+      inherit (runtime) fish moreutils;
+      pi = runtime.pi // {
+        skills = if skills == null then availableSkills else lib.getAttrs skills availableSkills;
+      };
     }
   );
   home = home-manager.lib.homeManagerConfiguration {
@@ -111,7 +119,11 @@ let
   };
 
 in
+assert lib.assertMsg (
+  skills == null || unknownSkills == [ ]
+) "Unknown Pi container skills for ${variant}: ${lib.concatStringsSep ", " unknownSkills}";
 {
+  homeFiles = home.config.home.file;
   inherit
     image
     closure

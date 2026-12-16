@@ -189,6 +189,7 @@ jobs:
         run: |
           checks=(
             "./base_hosts/pi-container#checks.$NIX_SYSTEM.${PI_VARIANT}-size"
+            "./base_hosts/pi-container#checks.$NIX_SYSTEM.${PI_VARIANT}-skills"
             "./base_hosts/pi-container#checks.$NIX_SYSTEM.${PI_VARIANT}-image"
           )
           if [[ $NIX_SYSTEM == x86_64-linux ]]; then

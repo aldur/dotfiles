@@ -18,19 +18,19 @@
         targetSystem = apple-container.lib.linuxSystem system;
         base = apple-container.lib.mkConfiguration targetSystem;
         mkImage =
-          overrides:
-          import ./image.nix (
-            {
-              inherit (base) pkgs;
-              inherit home-manager;
-              inherit (base.config.virtualisation.appleContainer) uid;
-              inherit (base._module.args) mkOciArchive;
-              baseHome = base.config.home-manager.users.${base.config.mainUser};
-              lazyvim-light = aldur-dotfiles.packages.${targetSystem}.lazyvim-light;
-              dotfiles = aldur-dotfiles;
-            }
-            // overrides
-          );
+          {
+            offline ? false,
+            skills ? null,
+          }:
+          import ./image.nix {
+            inherit (base) pkgs;
+            inherit home-manager offline skills;
+            inherit (base.config.virtualisation.appleContainer) uid;
+            inherit (base._module.args) mkOciArchive;
+            baseHome = base.config.home-manager.users.${base.config.mainUser};
+            lazyvim-light = aldur-dotfiles.packages.${targetSystem}.lazyvim-light;
+            dotfiles = aldur-dotfiles;
+          };
         online = mkImage { };
         offline = mkImage { offline = true; };
         mkChecks =
@@ -43,7 +43,7 @@
             (
               (import ./tests {
                 inherit (base) pkgs;
-                inherit image;
+                inherit image mkImage;
                 dotfiles = aldur-dotfiles;
               })
               // {
@@ -55,6 +55,8 @@
             );
       in
       {
+        lib.mkImage = args: (mkImage args).image;
+
         packages = {
           container-image-online = online.image;
           container-image-offline = offline.image;

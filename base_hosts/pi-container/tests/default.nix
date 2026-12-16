@@ -1,6 +1,7 @@
 {
   pkgs,
   image,
+  mkImage,
   dotfiles,
 }:
 let
@@ -46,6 +47,37 @@ let
 in
 {
   inherit size;
+  skills =
+    let
+      inherit (pkgs) lib;
+      prefix = ".pi/agent/skills/";
+      installed =
+        candidate:
+        map (lib.removePrefix prefix) (
+          lib.filter (lib.hasPrefix prefix) (builtins.attrNames candidate.homeFiles)
+        );
+      defaults =
+        builtins.attrNames (import "${dotfiles}/skills")
+        ++ [ "reading-pdfs" ]
+        ++ lib.optional (!image.offline) "tavily-search";
+      restricted = [
+        "reading-pdfs"
+        "writing-well"
+      ];
+      select =
+        skills:
+        mkImage {
+          inherit (image) offline;
+          inherit skills;
+        };
+    in
+    assert installed image == lib.sort builtins.lessThan defaults;
+    assert installed (select restricted) == restricted;
+    assert installed (select [ ]) == [ ];
+    assert !(builtins.tryEval (select [ "unknown-skill" ])).success;
+    assert !image.offline || !(builtins.tryEval (select [ "tavily-search" ])).success;
+    pkgs.runCommand "pi-container-${image.variant}-skills-test" { } "touch $out";
+
   image =
     pkgs.runCommand "pi-container-${image.variant}-smoke-test"
       {

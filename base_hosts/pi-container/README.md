@@ -51,6 +51,30 @@ container image load --input result
 Use `aldur-pi:latest` to run the local build. The explicit build target
 is `./base_hosts/pi-container#container-image-online`.
 
+## Select image skills
+
+Use the Pi container flake as the input `piContainer`. The builder returns an
+OCI archive. For example, set this package in the consumer flake for a Linux
+`targetSystem` such as `aarch64-linux`.
+
+```nix
+packages.${targetSystem}.pi = piContainer.lib.${targetSystem}.mkImage {
+  offline = true;
+  skills = [
+    "reading-pdfs"
+    "writing-well"
+  ];
+};
+```
+
+By default, the builder makes the online image. Omit `skills` to include all
+[shared skills](../../skills/default.nix) and [reading-pdfs](./reading-pdfs/SKILL.md).
+The online image also includes `tavily-search`.
+
+An explicit list includes only the named skills, even when the defaults change.
+Use `skills = [ ];` to include none. Evaluation fails for unknown names and
+for `tavily-search` in an offline image. Pi still discovers project-local skills.
+
 ## Offline inference on macOS
 
 The offline image omits Tavily and adds a Unix-to-TCP inference relay. Start
