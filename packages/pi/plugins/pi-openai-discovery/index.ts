@@ -24,7 +24,7 @@ function modelFrom(entry: Entry, known: Entry | undefined) {
 		(Array.isArray(entry.tasks) && entry.tasks.includes("vision"))
 		? ["text", "image"] : ["text"];
 	const contextWindow = contextLength(entry, known) ?? 8192;
-	const maxTokens = positive(entry.max_output_tokens, known?.limit?.output) ?? Math.min(contextWindow, 8192);
+	const maxTokens = positive(entry.max_output_tokens, known?.limit?.output) ?? 32768;
 	const efforts = Array.isArray(entry.reasoning_efforts) ? entry.reasoning_efforts
 		: Array.isArray(known?.reasoning_options)
 			? known.reasoning_options.find((option: Entry) => option?.type === "effort")?.values : undefined;

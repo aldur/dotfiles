@@ -70,7 +70,23 @@ test("generic models use advertised data and conservative fallback", async (t) =
   assert.deepEqual(known.input, ["text", "image"]);
   assert.equal((await payload(known, "off")).reasoning_effort, "none");
   assert.equal(unknown.contextWindow, 8192);
+  assert.equal(unknown.maxTokens, 8192);
   assert.equal(unknown.reasoning, false);
+});
+
+test("generic output limits respect the context window", async (t) => {
+  const h = await setup(t, [
+    { id: "large", context_length: 262144 },
+    { id: "small-output", context_length: 262144, max_output_tokens: 4096 },
+    { id: "large-output", context_length: 262144, max_output_tokens: 65536 },
+    { id: "capped", context_length: 6144, max_output_tokens: 65536 },
+  ], "");
+  assert.deepEqual(h.registrations[0].models.map((model) => model.maxTokens), [32768, 4096, 65536, 6144]);
+});
+
+test("advertised output overrides the catalog limit", async (t) => {
+  const h = await setup(t, [{ id: "glm-5.3-flash", max_output_tokens: 4096 }]);
+  assert.equal(h.registrations[0].models[0].maxTokens, 4096);
 });
 
 test("refresh updates models and keeps the last catalog after failure", async (t) => {
@@ -86,8 +102,10 @@ test("refresh updates models and keeps the last catalog after failure", async (t
 test("llama.cpp discovery uses the active slot context", async (t) => {
   const h = await setup(t, [{ id: "local", meta: { n_ctx: 6144, n_ctx_train: 8192 } }], "");
   assert.equal(h.registrations[0].models[0].contextWindow, 6144);
+  assert.equal(h.registrations[0].models[0].maxTokens, 6144);
   assert.equal(console.warn.mock.callCount(), 0);
   h.setResult([{ id: "local", meta: { n_ctx: 32768 } }]);
   await h.emit("/model");
   assert.equal(h.registrations[1].models[0].contextWindow, 32768);
+  assert.equal(h.registrations[1].models[0].maxTokens, 32768);
 });
