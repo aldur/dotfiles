@@ -3,28 +3,35 @@
 # the Yubico version and serial commands. pcscd runs under ../pcscd.nix,
 # yubikey-agent under the NixOS module, as in the guest. yubico-piv-tool
 # provisions slot 9a the way `yubikey-agent -setup` does. An SSH login through
-# the agent signs with the card, and a scripted pinentry answers the PIN.
+# the agent signs with the card after PIN entry in the GCR dialog.
 # The test cannot cover the firmware of a real key.
 { pkgs }:
 let
-  # The Assuan protocol, reduced to what go-pinentry-minimal sends. Each
-  # PIN request leaves a line in the log.
-  pinentry = pkgs.writeShellScriptBin "pinentry" ''
-    echo "OK Pleased to meet you"
-    while IFS= read -r line; do
-      case "$line" in
-        GETPIN*)
-          echo "$line" >> /tmp/pinentry.log
-          echo "D 123456"
-          echo "OK"
-          ;;
-        BYE*)
-          echo "OK closing connection"
-          exit 0
-          ;;
-        *) echo "OK" ;;
-      esac
-    done
+  loginTest = pkgs.writeShellScript "piv-login" ''
+    set -eu
+    systemctl --user import-environment DISPLAY XAUTHORITY
+    systemctl --user restart yubikey-agent
+
+    start_login() {
+      timeout 15 ssh -o StrictHostKeyChecking=no -o BatchMode=yes localhost id -un &
+      pid=$!
+      timeout 10 xdotool search --sync --onlyvisible --class gcr-prompter windowfocus
+    }
+
+    sign_in() {
+      start_login
+      xdotool type 123456
+      xdotool key Return
+      wait "$pid"
+    }
+
+    start_login
+    xdotool key Escape
+    if wait "$pid"; then exit 1; fi
+
+    sign_in
+    systemctl --user restart yubikey-agent
+    sign_in
   '';
   managementKey = "010203040506070801020304050607080102030405060708";
   agentSock = "/run/user/1000/yubikey-agent/yubikey-agent.sock";
@@ -40,9 +47,11 @@ pkgs.testers.runNixOSTest {
       imports = [ ../pcscd.nix ];
       networking.useDHCP = false;
       services.yubikey-agent.enable = true;
-      programs.gnupg.agent.pinentryPackage = pinentry;
+      fonts.fontconfig.enable = true;
       services.openssh.enable = true;
       environment.systemPackages = [
+        pkgs.xvfb-run
+        pkgs.xdotool
         pkgs.opensc
         pkgs.yubico-piv-tool
       ];
@@ -68,7 +77,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("yubikey-agent.service", user="tester")
 
     def as_tester(command):
-        return machine.succeed(f"su - tester -c 'SSH_AUTH_SOCK=${agentSock} {command}'")
+        return machine.succeed(f"su - tester -c 'XDG_RUNTIME_DIR=/run/user/1000 SSH_AUTH_SOCK=${agentSock} {command}'")
 
     # The card is there, through pcscd.
     readers = machine.succeed("opensc-tool --list-readers")
@@ -93,15 +102,14 @@ pkgs.testers.runNixOSTest {
     assert pub.startswith("ecdsa-sha2-nistp256 "), pub
     assert "PIV Slot 9a" in pub, pub
 
-    # A login signs with the card. The scripted pinentry answers the PIN.
+    # Only the card can authenticate this login.
     machine.succeed(
         "install -d -m 700 -o tester -g users ~tester/.ssh",
         f"echo '{pub}' > ~tester/.ssh/authorized_keys",
         "chown tester:users ~tester/.ssh/authorized_keys",
     )
-    who = as_tester("ssh -o StrictHostKeyChecking=no -o BatchMode=yes localhost id -un")
-    assert who.strip() == "tester", who
-    machine.succeed("grep -q GETPIN /tmp/pinentry.log")
+    who = as_tester("xvfb-run ${loginTest}")
+    assert who.splitlines() == ["tester", "tester"], who
 
     # The hardened pcscd unit served all of it.
     show = machine.succeed("systemctl show pcscd.service -p User -p DevicePolicy -p RestrictAddressFamilies")

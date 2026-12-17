@@ -72,6 +72,10 @@ crostini.lib.mkBaguetteSmokeTest {
       fi
     }
 
+    # Without the GCR service, pinentry reports gnome3:curses.
+    expect_success in_session ${configuration.config.programs.gnupg.agent.pinentryPackage}/bin/pinentry <<< "GETINFO flavor"
+    echo "PROBE pinentry $(grep '^D ' <<< "$probe_output")"
+
     expect_success findmnt -n -o FSTYPE /home
     echo "PROBE home-fs $probe_output"
     expect_success systemctl is-active systemd-sysctl.service
@@ -241,6 +245,7 @@ crostini.lib.mkBaguetteSmokeTest {
   extraChecks = [
     "systemd-cmdline preserved-after-reexec$"
     "home-before-session ok$"
+    "pinentry D gnome3$"
     # The representative Termina kernel has no module support.
     "sysctl active modules_disabled=absent"
     "home-fs tmpfs$"

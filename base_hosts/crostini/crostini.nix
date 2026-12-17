@@ -103,9 +103,6 @@ in
         claude-code.sandbox.extraDbusTalk = [ "org.freedesktop.Notifications" ];
       };
 
-      # Use graphical pinentry through Sommelier.
-      gnupg.agent.pinentryPackage = pkgs.pinentry-gnome3;
-
       # This configures default SSH connections (including those initiated by
       # root when using a remote builder) to go through yubikey-agent.
       ssh.extraConfig = ''
@@ -114,7 +111,6 @@ in
       '';
     };
 
-    # NOTE: It will use gnupg.agent.pinentryPackage
     services.yubikey-agent.enable = true;
 
     # Make it possible to use remote builders under this username
