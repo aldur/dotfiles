@@ -12,6 +12,10 @@
 
   users.users.${config.mainUser}.crostini.enable = true;
 
+  services.udev.extraRules = ''
+    KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1050", MODE="0660", GROUP="users"
+  '';
+
   programs.git.package = pkgs.gitMinimal-runtime;
 
   virtualisation.buildMemorySize = 1024 * 8;
