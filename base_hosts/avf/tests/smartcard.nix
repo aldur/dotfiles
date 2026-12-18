@@ -31,6 +31,15 @@ pkgs.testers.runNixOSTest {
       ];
       users.users.aldur.isNormalUser = true;
 
+      # Start pcscd after udev gives it access to the CanoKey.
+      services.udev.extraRules = ''
+        SUBSYSTEM=="usb", ATTR{idVendor}=="20a0", ATTR{idProduct}=="42d4", SYMLINK+="canokey", TAG+="systemd"
+      '';
+      systemd.services.pcscd = {
+        requires = [ "dev-canokey.device" ];
+        after = [ "dev-canokey.device" ];
+      };
+
       virtualisation.qemu.package = lib.mkForce (pkgs.qemu_test.override { canokeySupport = true; });
       virtualisation.qemu.options = [
         "-device nec-usb-xhci,id=xhci"
@@ -52,6 +61,7 @@ pkgs.testers.runNixOSTest {
         # Slot 9a as `yubikey-agent -setup` fills it, with the default PIN
         # and management key of a new card.
         tool = "yubico-piv-tool --reader Canokey"
+        machine.wait_until_succeeds(f"{tool} -a version")
         machine.succeed(
             f"{tool} -a generate -s 9a -A ECCP256 --pin-policy=once --touch-policy=never"
             f" --key=${managementKey} -o /tmp/9a.pub",

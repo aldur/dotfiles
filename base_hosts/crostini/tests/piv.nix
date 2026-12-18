@@ -10,7 +10,10 @@ let
   loginTest = pkgs.writeShellScript "piv-login" ''
     set -eu
     systemctl --user import-environment DISPLAY XAUTHORITY
-    systemctl --user restart yubikey-agent
+    restart_agent() {
+      systemctl --user restart yubikey-agent
+      timeout 5 bash -c 'until test -S "$SSH_AUTH_SOCK"; do sleep 0.02; done'
+    }
 
     start_login() {
       timeout 15 ssh -o StrictHostKeyChecking=no -o BatchMode=yes localhost id -un &
@@ -25,12 +28,13 @@ let
       wait "$pid"
     }
 
+    restart_agent
     start_login
     xdotool key Escape
     if wait "$pid"; then exit 1; fi
 
     sign_in
-    systemctl --user restart yubikey-agent
+    restart_agent
     sign_in
   '';
   managementKey = "010203040506070801020304050607080102030405060708";
@@ -88,12 +92,13 @@ pkgs.testers.runNixOSTest {
 
     # Slot 9a as `yubikey-agent -setup` fills it: an EC P-256 key with the
     # PIN asked once per session and no touch, plus a self-signed
-    # certificate. The default PIN and management key of a new card.
+    # certificate. Use a short name to keep the certificate response
+    # off the CanoKey USB packet boundary.
     machine.succeed(
         f"{tool} -a generate -s 9a -A ECCP256 --pin-policy=once --touch-policy=never"
         f" --key=${managementKey} -o /tmp/9a.pub",
         f"{tool} -a verify-pin -P 123456 -a selfsign-certificate -s 9a"
-        f" -S /CN=crostini-piv/ -i /tmp/9a.pub -o /tmp/9a.crt",
+        f" -S /CN=piv/ -i /tmp/9a.pub -o /tmp/9a.crt",
         f"{tool} -a import-certificate -s 9a --key=${managementKey} -i /tmp/9a.crt",
     )
 
