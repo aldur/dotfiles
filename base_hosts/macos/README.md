@@ -17,7 +17,8 @@ On Apple Silicon, install [`nix`][1] and run this as user `aldur` (UID 501):
 
 ```bash
 sudo nix --extra-experimental-features 'nix-command flakes' \
-  run 'github:aldur/dotfiles?dir=base_hosts/macos#darwin-rebuild' -- switch \
+  run --no-write-lock-file 'github:aldur/dotfiles?dir=base_hosts/macos#darwin-rebuild' -- \
+  switch --no-write-lock-file \
   --flake 'github:aldur/dotfiles?dir=base_hosts/macos#macOS'
 ```
 
