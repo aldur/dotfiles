@@ -129,7 +129,7 @@
           //
             pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.isDarwin && pkgs.stdenv.hostPlatform.isAarch64)
               {
-                inherit (pkgs) llm-mlx;
+                inherit (pkgs) llm-mlx llm-apple-foundation;
                 mlx = pkgs.python3.pkgs.mlx;
               }
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

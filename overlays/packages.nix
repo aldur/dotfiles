@@ -53,6 +53,7 @@ in
   tavily-cli = final.callPackage ../packages/tavily-cli { };
 
   llm-mlx = prev.callPackage ../packages/llm-mlx { };
+  llm-apple-foundation = prev.callPackage ../packages/llm-apple-foundation.nix { };
   llmWithPlugins = (prev.python3.withPackages (
     ps:
     [
@@ -63,9 +64,12 @@ in
       ps.llm-docs
       ps.llm-llama-server
     ]
-    ++ prev.lib.optional (
+    ++ prev.lib.optionals (
       prev.stdenv.hostPlatform.isDarwin && prev.stdenv.hostPlatform.isAarch64
-    ) final.llm-mlx
+    ) [
+      final.llm-mlx
+      final.llm-apple-foundation
+    ]
   )).override {
     makeWrapperArgs = [ "--set HF_HUB_DISABLE_TELEMETRY 1" ];
   };

@@ -19,6 +19,8 @@ runCommand "llm-runtime" { } ''
   } <= plugins, plugins
   ${lib.optionalString (stdenv.hostPlatform.isDarwin && stdenv.hostPlatform.isAarch64) ''
   assert "llm-mlx" in plugins, plugins
+  assert "llm-apple-foundation" in plugins, plugins
+  assert "apple-foundation" in open("models.txt").read()
   import mlx.core
   ''}
 
