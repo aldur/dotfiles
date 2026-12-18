@@ -40,10 +40,12 @@ let
     dontUseSwiftpmBuild = true;
     dontUseSwiftpmCheck = true;
     dontUseSwiftpmInstall = true;
+    # Use the native SwiftPM backend for both commands. Swift Build requires tapi.
     postPatch = ''
       sed -i '/# Check macOS version/,/swiftPackageDir =/{ /swiftPackageDir =/!d; }' build_backend.py
       substituteInPlace build_backend.py \
-        --replace-fail 'sdk_major = _macos_sdk_major_version()' 'sdk_major = 26'
+        --replace-fail 'sdk_major = _macos_sdk_major_version()' 'sdk_major = 26' \
+        --replace-fail '"swift", "build", "-c"' '"swift", "build", "--build-system=native", "-c"'
     '';
 
     dependencies = [
