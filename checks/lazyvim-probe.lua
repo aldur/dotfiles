@@ -174,6 +174,31 @@ report(function()
 		end
 	end
 
+	-- Typed footnotes must wrap with four spaces for Kramdown.
+	do
+		local text = "Technically, we will need to wait for 162 because only even versions make it to stable in ChromeOS. "
+			.. "This will likely take a couple of months."
+		for _, label in ipairs({ "n", "note", "even_versions" }) do
+			open("footnote-" .. label .. ".md", "Text[^" .. label .. "].\n\n\n")
+			vim.bo.textwidth = 55
+			vim.api.nvim_win_set_cursor(0, { 3, 0 })
+			local definition = "[^" .. label .. "]: " .. text
+			vim.api.nvim_feedkeys(
+				vim.api.nvim_replace_termcodes("i" .. definition .. "<Esc>", true, false, true),
+				"nxt",
+				false
+			)
+			local lines = vim.api.nvim_buf_get_lines(0, 2, -1, false)
+			check("footnote wraps: " .. label, #lines > 1, vim.inspect(lines))
+			for i = 2, #lines do
+				check("footnote continuation indent: " .. label, lines[i]:match("^    %S") ~= nil, lines[i])
+			end
+			local got = table.concat(vim.tbl_map(vim.trim, lines), " ")
+			check("footnote text preserved: " .. label, got == definition, got)
+			vim.bo.modified = false
+		end
+	end
+
 	-- Formatting end to end. LazyVim's extras configure a superset of what the
 	-- editor ships and conform quietly skips whatever is missing, so asking
 	-- whether each formatter is `available` proves nothing: run them and compare
