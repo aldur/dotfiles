@@ -82,6 +82,11 @@ runCommand "crostini-ssh-configurations"
             key, _, value = line.partition(" ")
             settings.setdefault(key.lower(), []).append(value)
         assert settings["addressfamily"] == [family], output
+        assert set(settings["kexalgorithms"][0].split(",")) == {
+            "mlkem768x25519-sha256",
+            "sntrup761x25519-sha512",
+            "sntrup761x25519-sha512@openssh.com",
+        }, output
         assert settings["allowusers"] == ["root"], output
         assert settings["permitrootlogin"] in (["prohibit-password"], ["without-password"]), output
         assert settings["authenticationmethods"] == ["publickey"], output
