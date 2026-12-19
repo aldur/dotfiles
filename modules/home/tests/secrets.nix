@@ -54,6 +54,15 @@ let
       };
     };
   mkPassage = identities: builtins.head (mkModule identities).config.content.home.packages;
+  rejectsSecretKey =
+    prefix:
+    let
+      identity = builtins.toFile "test.identity" ''
+        # public key: age1test1qq2y9hht
+        ${prefix}FAKE
+      '';
+    in
+    !(builtins.tryEval (mkPassage [ identity ]).drvPath).success;
   passage = mkPassage identities;
   ghToken = builtins.elemAt (mkModule identities).config.content.home.packages 1;
   fallbackPassage = mkPassage (
@@ -63,6 +72,8 @@ let
     ]
   );
 in
+assert rejectsSecretKey "AGE-SECRET-KEY-1";
+assert rejectsSecretKey "AGE-SECRET-KEY-PQ-1";
 pkgs.runCommand "passage-yubikey-check"
   {
     nativeBuildInputs = [

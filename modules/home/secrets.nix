@@ -18,7 +18,7 @@ let
       text = builtins.readFile path;
       recipient = lib.findFirst builtins.isList null (builtins.split "(age1[a-z0-9]+)" text);
     in
-    if lib.hasInfix "AGE-SECRET-KEY-1" text then
+    if lib.hasInfix "AGE-SECRET-KEY-" text then
       throw "secrets.nix: identities must contain public identity stubs, never plaintext age secret keys"
     else if recipient == null then
       throw "secrets.nix: no 'age1...' recipient found in identity: ${toString path}"
