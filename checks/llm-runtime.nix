@@ -9,6 +9,10 @@ runCommand "llm-runtime" { } ''
   ${llmWithPlugins}/bin/llm models list > models.txt
   ${llmWithPlugins}/bin/python3 <<'PY'
   import json
+  import os
+  from unittest.mock import patch
+
+  import llm
   import numpy as np
   from numpy.testing import assert_allclose
   from llama_cpp import llama_cpp
@@ -17,6 +21,19 @@ runCommand "llm-runtime" { } ''
   assert {
       "llm-ollama", "llm-gguf", "llm-openrouter", "llm-docs", "llm-llama-server"
   } <= plugins, plugins
+
+  with patch.dict(os.environ, OPENAI_API_KEY="openai-env"), patch(
+      "llm.load_keys", return_value={"openai": "openai-stored", "local": "local-stored"}
+  ):
+      for name in ("llama-server", "llama-server-vision", "llama-server-tools"):
+          for model in (llm.get_model(name), llm.get_async_model(name)):
+              assert model.get_key() == "sk-llama-server", name
+              with patch.dict(os.environ, LLAMA_API_KEY="openai"):
+                  assert model.get_key() == "openai", name
+                  assert model.get_key(model.get_key()) == "openai", name
+                  assert model.get_key("explicit-key") == "explicit-key", name
+                  assert model.get_key("local") == "local-stored", name
+
   ${lib.optionalString (stdenv.hostPlatform.isDarwin && stdenv.hostPlatform.isAarch64) ''
   assert "llm-mlx" in plugins, plugins
   assert "llm-apple-foundation" in plugins, plugins

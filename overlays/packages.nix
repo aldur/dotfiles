@@ -62,7 +62,31 @@ in
       ps.llm-gguf
       ps.llm-openrouter
       ps.llm-docs
-      ps.llm-llama-server
+      # https://github.com/simonw/llm-llama-server/issues/7
+      (ps.llm-llama-server.overridePythonAttrs (old: {
+        postPatch = (old.postPatch or "") + ''
+          substituteInPlace llm_llama_server.py \
+            --replace-fail '    key = "sk-llama-server"' "" \
+            --replace-fail 'class LlamaServer(Chat):' 'class _ResolvedKey(str):
+              pass
+
+
+          class _ServerAuth:
+              needs_key = "llama-server"
+              key_env_var = "LLAMA_API_KEY"
+
+              def get_key(self, explicit_key=None):
+                  # Chat.get_client calls get_key again. Resolve aliases only once.
+                  if isinstance(explicit_key, _ResolvedKey):
+                      return explicit_key
+                  key = llm.get_key(explicit_key, env_var=self.key_env_var)
+                  return _ResolvedKey(key or "sk-llama-server")
+
+
+          class LlamaServer(_ServerAuth, Chat):' \
+            --replace-fail 'AsyncLlamaServer(AsyncChat)' 'AsyncLlamaServer(_ServerAuth, AsyncChat)'
+        '';
+      }))
     ]
     ++ prev.lib.optionals (
       prev.stdenv.hostPlatform.isDarwin && prev.stdenv.hostPlatform.isAarch64
