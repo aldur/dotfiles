@@ -252,11 +252,32 @@ denied(lambda: Path({str(repo / '.git/config')!r}).write_text('changed'))
             raise AssertionError("changed grant was accepted")
     print("passed: entries removed during the metadata scan", flush=True)
 
+    # Private mounts share the host temporary filesystem, but no files.
+    registry = Path(f"/tmp/agent-sandbox-reservations-{os.getuid()}")
+    stale = registry / "scratch-stale"
+    (stale / "tmp").mkdir(parents=True)
+    (stale / "tmp/old").touch()
+    (stale / "tmp").chmod(0o500)
+    sandbox(empty, f"""
+home = Path.home()
+assert home.stat().st_dev != {registry.stat().st_dev}
+assert any(line.split()[4] == str(home) and ' - tmpfs ' in line
+           for line in Path('/proc/self/mountinfo').read_text().splitlines())
+for root in (home / '.cache', Path('/tmp'), Path('/var/tmp')):
+    assert root.stat().st_dev == {registry.stat().st_dev}, root
+    (root / 'private').mkdir()
+    (root / 'private/link').symlink_to('/etc/passwd')
+    (root / 'private').chmod(0o500)
+""")
+    assert not list(registry.glob("scratch-*"))
+
     # Missing paths are reserved only while an owner is alive. Parallel launches
     # do not remove each other's placeholders or share private config files.
     hold = '''
 import time
 from pathlib import Path
+(Path.home() / 'private').touch()
+(Path.home() / '.cache/private').touch()
 print('ready', flush=True)
 while not Path('release').exists():
     time.sleep(0.02)
@@ -264,7 +285,15 @@ while not Path('release').exists():
     first = subprocess.Popen([wrapper, "--workspace", str(empty), "--", sys.executable, "-c", hold], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         assert first.stdout.readline().strip() == "ready"
-        sandbox(empty, "assert not Path('.lazygit.yml').exists(); denied(lambda: (Path('.git') / 'config').write_text('changed'))")
+        active, = registry.glob("scratch-*")
+        sandbox(empty, """
+assert not (Path.home() / 'private').exists()
+assert not (Path.home() / '.cache/private').exists()
+assert not Path('.lazygit.yml').exists()
+denied(lambda: (Path('.git') / 'config').write_text('changed'))
+""")
+        assert (active / "cache/private").is_file()
+        assert list(active.rglob("private")) == [active / "cache/private"]
         assert (empty / ".git").is_dir()
         assert not (empty / ".lazygit.yml").exists()
         (empty / "release").touch()

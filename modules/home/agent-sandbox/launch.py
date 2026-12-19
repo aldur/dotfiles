@@ -2,7 +2,7 @@
 
 import argparse
 import ctypes
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import http.client
 import json
@@ -53,11 +53,21 @@ def directory(path):
     return path
 
 
+@contextmanager
+def lock_directory(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
 class Reservations:
     """Short registry locks, shared ownership, inode-checked empty-only cleanup.
 
     SIGKILL cannot run cleanup; a subsequent launch reaps dead owners. A host
-    edit/replacement is left alone. No lock is held for the command's lifetime.
+    edit/replacement is left alone.
     """
 
     def __init__(self):
@@ -106,6 +116,25 @@ class Reservations:
                 # Nonempty entries, renamed parents and host edits are retained.
                 pass
             del records[name]
+
+    def scratch(self, resources):
+        # Take the list and lock the new directory in one registry operation.
+        # Both tmpfiles and other launchers skip locked directories.
+        with self.locked():
+            previous = list(self.root.glob("scratch-*"))
+            temp = tempfile.TemporaryDirectory(dir=self.root, prefix="scratch-")
+            resources.enter_context(lock_directory(temp.name))
+            root = Path(resources.enter_context(temp))
+
+        # Let TemporaryDirectory remove read-only trees outside the registry lock.
+        with tempfile.TemporaryDirectory(dir=root) as trash:
+            for path in previous:
+                try:
+                    with lock_directory(path):
+                        path.rename(Path(trash) / path.name)
+                except (BlockingIOError, FileNotFoundError):
+                    continue
+        return root
 
     def prepare(self, paths):
         with self.locked() as records:
@@ -424,7 +453,7 @@ class Policy:
             os.close(fd)
 
 
-def main():
+def main(resources):
     parent = os.getppid()
     parser = argparse.ArgumentParser()
     parser.add_argument("--home", required=True, type=Path)
@@ -448,8 +477,6 @@ def main():
         print("agent-sandbox: WARNING: --git-write permits repository metadata, hooks and configuration writes.", file=sys.stderr)
     policy = Policy(options.home, options.git_write == "1")
     process = None
-    store = None
-    accounts = None
 
     def interrupted(signum, _frame):
         if process is not None and process.poll() is None:
@@ -465,21 +492,30 @@ def main():
             raise OSError(ctypes.get_errno(), "cannot set parent death signal")
         if os.getppid() != parent:
             interrupted(signal.SIGTERM, None)
-        if "--sandbox-account-file" in mounts:
-            # Host activation replaces account files. Keep named copies until
-            # exit so nested sandboxes can still bind them after a rebuild.
-            accounts = tempfile.TemporaryDirectory(prefix="agent-sandbox-accounts-")
-            while "--sandbox-account-file" in mounts:
-                index = mounts.index("--sandbox-account-file")
-                source, destination = mounts[index + 1:index + 3]
-                snapshot = Path(accounts.name) / Path(destination).name
-                snapshot.write_bytes(Path(source).read_bytes())
-                mounts[index:index + 3] = ["--ro-bind", str(snapshot), destination]
+        scratch = policy.reservations.scratch(resources)
+
+        def private(name, target):
+            return policy.bind(directory(scratch / name), target, readonly=False)
+
+        # The home can be under /tmp. Mount it after the temporary directories.
+        index = mounts.index("--sandbox-scratch")
+        mounts[index:index + 1] = [
+            *private("tmp", "/tmp"),
+            *private("var-tmp", "/var/tmp"),
+            "--perms", "0700", "--tmpfs", str(options.home),
+            *private("cache", options.home / ".cache"),
+        ]
+        # Keep account snapshots available to nested mounts across host rebuilds.
+        while "--sandbox-account-file" in mounts:
+            index = mounts.index("--sandbox-account-file")
+            source, destination = mounts[index + 1:index + 3]
+            snapshot = scratch / Path(destination).name
+            snapshot.write_bytes(Path(source).read_bytes())
+            mounts[index:index + 3] = ["--ro-bind", str(snapshot), destination]
         if options.store_seed is not None:
             if not options.store_shell:
                 fail("--store-shell is required with --store-seed")
-            store = tempfile.TemporaryDirectory(prefix="evals-store-")
-            root = Path(store.name)
+            root = directory(scratch / "nix")
             seed = options.store_seed.resolve(strict=True)
             overlays = []
             for name, target in (("store", "/nix/store"), ("state", "/nix/var/nix")):
@@ -543,15 +579,12 @@ def main():
                 process.kill()
                 process.wait()
         policy.close()
-        if store is not None:
-            store.cleanup()
-        if accounts is not None:
-            accounts.cleanup()
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        with ExitStack() as resources:
+            sys.exit(main(resources))
     except (OSError, ValueError, RuntimeError, http.client.HTTPException) as error:
         print(f"agent-sandbox: {error}", file=sys.stderr)
         sys.exit(1)

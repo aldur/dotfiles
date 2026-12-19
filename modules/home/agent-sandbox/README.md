@@ -97,9 +97,10 @@ processes. Each extra grant and `--git-write` makes the protection weaker.
 
 ## What the command sees
 
-- **Filesystem.** A temporary root with `/nix/store`, `/dev`, `/proc`,
-  `/tmp`, `/var/tmp`, an empty home directory and an empty runtime
-  directory. `/tmp` and the home directory are new for each launch.
+- **Filesystem.** The private root and home use tmpfs. Each launch uses
+  separate directories on the host `/tmp` filesystem for `/tmp`, `/var/tmp`
+  and `~/.cache`. The launcher removes them on exit or at the next launch
+  after a forced stop.
 - **Read-only.** The Nix profiles, `~/.local/bin`, some `/etc` files (users,
   hosts, DNS, TLS, Nix), and the Git, fish and direnv configuration.
   `/etc/passwd` and `/etc/group` are private copies that survive host rebuilds.

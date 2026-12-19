@@ -256,9 +256,7 @@ fi
 filesystem_args=(
   --tmpfs /
   --dev /dev
-  --tmpfs /tmp
-  --tmpfs /var/tmp
-  --dir "$home_dir"
+  --sandbox-scratch
   --perms 0700 --dir "$home_dir/.gnupg"
   --dir "$runtime"
   --symlink "$sandbox_shell" /bin/sh

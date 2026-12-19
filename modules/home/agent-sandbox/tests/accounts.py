@@ -11,7 +11,8 @@ contents = {
     "passwd": Path("/etc/passwd").read_bytes(),
     "group": f"tester:x:{os.getgid()}:\n".encode(),
 }
-snapshots = set(Path("/tmp").glob("agent-sandbox-accounts-*"))
+registry = Path(f"/tmp/agent-sandbox-reservations-{os.getuid()}")
+snapshots = set(registry.glob("scratch-*"))
 with tempfile.TemporaryDirectory(prefix="account-fixture-") as temporary:
     directory = Path(temporary)
     for name, data in contents.items():
@@ -62,5 +63,5 @@ subprocess.run([
         if process.poll() is None:
             process.kill()
         process.communicate(timeout=5)
-assert set(Path("/tmp").glob("agent-sandbox-accounts-*")) == snapshots
+assert set(registry.glob("scratch-*")) == snapshots
 print("passed: read-only account snapshots survive host replacement and nested mounts", flush=True)
