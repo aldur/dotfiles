@@ -47,8 +47,15 @@ agent-sandbox -- bash -euc '
 grep -qxF sandbox-ok sandbox-result
 git init signed-commit
 cd signed-commit
-# Keep the real signing configuration; only the agent contains a test identity.
-git commit --allow-empty -m 'Test signing after SSH reconnect'
+# Use the disposable login key with the managed signing command.
+export GIT_CONFIG_GLOBAL="$PWD/test.gitconfig"
+git config --global include.path "$HOME/.config/git/config"
+: >allowed-signers
+git config --global gpg.ssh.allowedSignersFile "$PWD/allowed-signers"
+if git commit --allow-empty -m 'Unlisted key'; then
+  exit 1
+fi
 ssh-add -L | sed 's/^/test@example.invalid namespaces="git" /' >allowed-signers
-git -c gpg.ssh.allowedSignersFile="$PWD/allowed-signers" verify-commit HEAD
+git commit --allow-empty -m 'Test signing after SSH reconnect'
+git verify-commit HEAD
 test -z "$(systemctl --user --failed --no-legend)"

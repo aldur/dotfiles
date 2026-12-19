@@ -128,7 +128,7 @@
     "gh-signing-keys": {
       "flake": false,
       "locked": {
-        "narHash": "sha256-YbBiJjl0CkHEKnWYKw8SdFlpg4JKontJKETv1KjaeDg=",
+        "narHash": "sha256-KUITiGcuTFtEzJ3aBZFWoQzGuQr4sDtJrAJXWqvf6ik=",
         "type": "file",
         "url": "https://api.github.com/users/aldur/ssh_signing_keys"
       },

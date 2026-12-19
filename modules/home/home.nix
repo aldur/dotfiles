@@ -23,6 +23,14 @@ let
     )
   );
 
+  gitSshKey = pkgs.writeShellScript "git-ssh-key" ''
+    signers=$(git config --global --includes --path --get gpg.ssh.allowedSignersFile) || exit 1
+    ssh-add -L | awk '
+      FILENAME != "-" { keys[$3, $4] = 1; next }
+      ($1, $2) in keys { print "key::" $1, $2; exit }
+    ' "$signers" -
+  '';
+
   # ../shared/programs/tmux.nix binds a key to each of these tools in all
   # profiles.
   tmuxTools = with pkgs; [
@@ -401,8 +409,7 @@ in
             format = "ssh";
             ssh.allowedSignersFile = "${allowedSigners}";
 
-            # NOTE: This will default to the _second_ key offered by the agent.
-            ssh.defaultKeyCommand = lib.mkDefault "sh -c 'echo key::$(ssh-add -L | tail -n 1)'";
+            ssh.defaultKeyCommand = lib.mkDefault "${gitSshKey}";
           };
         }
         // lib.optionalAttrs workstation {
