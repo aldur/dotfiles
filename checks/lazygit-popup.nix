@@ -10,6 +10,8 @@
 #    summon reattaches to that session instead of creating another;
 #  * `Q` still quits lazygit, which ends the session.
 {
+  lib,
+  writeText,
   runCommand,
   tmux,
   git,
@@ -17,6 +19,9 @@
 }:
 
 let
+  config =
+    writeText "tmux.conf"
+      (import ../modules/shared/programs/tmux.nix { inherit lib; }).extraConfig;
   popup = callPackage ../packages/lazygit-popup {
     settings = {
       disableStartupPopups = true;
@@ -73,7 +78,7 @@ runCommand "lazygit-popup-check"
     # A session standing in for the window the popup covers, with its pane
     # in the repo. On a fresh server it gets id $0 — which is what the faked
     # $TMUX names below.
-    tmux -S "$sock" new-session -d -s outer -x 120 -y 40 -c "$repo" sleep 600
+    tmux -S "$sock" -f ${config} new-session -d -s outer -x 120 -y 40 -c "$repo" sleep 600
 
     # The pane process starts after new-session returns. Until it has
     # changed into the repo, #{pane_current_path} reports the directory of
@@ -122,6 +127,19 @@ runCommand "lazygit-popup-check"
     tmux -S "$sock" send-keys -t "$session" Q
     ${waitFor "Q to quit lazygit" ''! tmux -S "$sock" has-session -t "=$session" 2>/dev/null''}
 
+    lazygit-popup || true
+    test "$(tmux -S "$sock" display -p -t "$session" '#{remain-on-exit}')" = off
+    test "$(tmux -S "$sock" display -p -t outer '#{remain-on-exit}')" = failed
+    kill -TERM "$(tmux -S "$sock" display -p -t "$session" '#{pane_pid}')"
+    ${waitFor "terminated popup to disappear" ''! tmux -S "$sock" has-session -t "=$session" 2>/dev/null''}
+
+    lazygit-popup || true
+    tmux -S "$sock" new-session -ds other sleep 600
+    tmux -S "$sock" link-window -s outer -t other:3
+    tmux -S "$sock" unlink-window -t other:3
+    tmux -S "$sock" has-session -t "=$session"
+    tmux -S "$sock" kill-session -t outer
+    ${waitFor "last window link to close the popup" ''! tmux -S "$sock" has-session -t "=$session" 2>/dev/null''}
     tmux -S "$sock" kill-server || true
     touch $out
   ''

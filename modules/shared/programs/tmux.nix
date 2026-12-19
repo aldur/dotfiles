@@ -86,6 +86,12 @@
 
     # Lazygit in a big popup, persistent the same way: `q` backgrounds it,
     # `Q` quits. The wrapper opens at the current pane's path.
+    # A linked window can still exist in another session.
+    set-hook -g window-unlinked {
+      if-shell -F '#{N/s:_lazygit_#{s/^@//:hook_window}}' {
+        run-shell -b 'tmux has-session -t #{hook_window} 2>/dev/null || tmux kill-session -t =_lazygit_#{s/^@//:hook_window}'
+      }
+    }
     bind-key g display-popup -E -w 95% -h 95% lazygit-popup
     # A plain lazygit at the current pane's path. It is not persistent, so
     # `q` quits.
