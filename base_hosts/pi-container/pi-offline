@@ -9,6 +9,7 @@ fi
 #   pi-offline -s /tmp/llama.sock sqlite -- -p "List the tables in data.db"
 # @option -s --socket <PATH> Inference socket (default ~/.local/state/sandboxed-ai/sockets/llama-server.sock)
 # @option -e --endpoint <URL> OpenAI-compatible HTTPS endpoint, including /v1
+# @flag --rw Allow writes to the current directory (default read-only)
 # @arg package* Nixpkgs attributes to add to the image
 
 # Keep Pi options and prompts out of the launcher parser.
@@ -23,6 +24,7 @@ while (( $# )); do
 done
 
 declare argc_socket argc_endpoint
+argc_rw=0
 argc_package=()
 parsed=$(argc --argc-eval "$0" "${launcher[@]}")
 eval "$parsed"
@@ -106,6 +108,11 @@ EOF
   done
 fi
 
+workspace="$PWD:/workspace"
+if (( ! argc_rw )); then
+  workspace+=:ro
+fi
+
 env -u SSH_AUTH_SOCK container run -it --rm \
   --network none --no-dns \
   --read-only \
@@ -115,5 +122,5 @@ env -u SSH_AUTH_SOCK container run -it --rm \
   --cap-drop ALL \
   --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT \
   --volume "$argc_socket:/var/host-services/llama.sock" \
-  --volume "$PWD:/workspace" \
+  --volume "$workspace" \
   "$name:latest" --models 'openai-compatible/*' "$@"

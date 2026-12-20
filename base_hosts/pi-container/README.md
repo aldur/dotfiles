@@ -101,8 +101,9 @@ pi-offline --socket /tmp/llama.sock sqlite -- -p "List the tables in data.db"
 
 For a single run, use `nix run /path/to/dotfiles#pi-offline -- sqlite`.
 
-The launcher mounts the current directory at `/workspace` and disables
-networking. It reuses the loaded image for the same source and package list.
+The launcher mounts the current directory read-only at `/workspace` and
+disables networking. To allow edits, use `pi-offline --rw sqlite`.
+The launcher reuses the loaded image for the same source and package list.
 The first build can require network access and a Linux builder.
 
 Omit the package names for the default tools. Use `-s` or `--socket` to select
