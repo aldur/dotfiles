@@ -123,7 +123,10 @@
             pi = pkgs.callPackage ./packages/pi/standalone.nix { };
             pi-offline = pkgs.writeArgcApplication {
               name = "pi-offline";
-              runtimeInputs = [ pkgs.coreutils ];
+              runtimeInputs = [
+                pkgs.caddy
+                pkgs.coreutils
+              ];
               text = ''
                 dotfiles=${self}
               '' + builtins.readFile ./base_hosts/pi-container/pi-offline;

@@ -82,8 +82,9 @@ for `tavily-search` in an offline image. Pi still discovers project-local skills
 
 ## Offline inference on macOS
 
-The offline image omits Tavily and adds a Unix-to-TCP inference relay. Start
-[sandboxed inference][0] on macOS. The default socket path is
+The offline image omits Tavily and adds a Unix-to-TCP inference relay.
+Use an HTTPS endpoint or start [sandboxed inference][0] on macOS.
+The default socket path is
 `~/.local/state/sandboxed-ai/sockets/llama-server.sock`.
 
 ### Run with extra packages
@@ -106,6 +107,21 @@ The first build can require network access and a Linux builder.
 
 Omit the package names for the default tools. Use `-s` or `--socket` to select
 an existing inference socket. Put Pi arguments after `--`.
+
+### Use an HTTPS model
+
+Use `-e` or `--endpoint` instead of `--socket`. Include `/v1` in the URL.
+For example, run this command from the wiki root.
+
+```bash
+pi-offline --endpoint https://llm.example.com/v1 lychee libwebp imagemagick pandoc
+```
+
+The launcher uses the bundled Caddy server on the Mac. It forwards model
+discovery and chat completions through a temporary Unix socket. When Pi
+exits, the launcher stops Caddy and removes the socket.
+The container has no general network access. If the server requires a bearer
+token, set `PI_OPENAI_API_KEY` on the Mac before you run the command.
 
 ### Run the published image
 

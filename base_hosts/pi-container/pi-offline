@@ -8,6 +8,7 @@ fi
 # Put Pi arguments after --. For example, run
 #   pi-offline -s /tmp/llama.sock sqlite -- -p "List the tables in data.db"
 # @option -s --socket <PATH> Inference socket (default ~/.local/state/sandboxed-ai/sockets/llama-server.sock)
+# @option -e --endpoint <URL> OpenAI-compatible HTTPS endpoint, including /v1
 # @arg package* Nixpkgs attributes to add to the image
 
 # Keep Pi options and prompts out of the launcher parser.
@@ -21,16 +22,27 @@ while (( $# )); do
   shift
 done
 
-argc_socket="$HOME/.local/state/sandboxed-ai/sockets/llama-server.sock"
+declare argc_socket argc_endpoint
 argc_package=()
 parsed=$(argc --argc-eval "$0" "${launcher[@]}")
 eval "$parsed"
 
-if [[ ! -S $argc_socket ]]; then
-  echo "pi-offline: no inference socket at $argc_socket" >&2
-  exit 1
+if [[ -v argc_endpoint ]]; then
+  endpoint_pattern='^(https://[a-zA-Z0-9._-]+(:[0-9]+)?)((/[a-zA-Z0-9._~-]+)*)/v1/?$'
+  if [[ -v argc_socket || ! $argc_endpoint =~ $endpoint_pattern ]]; then
+    echo "pi-offline: use --endpoint https://HOST[:PORT]/v1 or --socket PATH" >&2
+    exit 2
+  fi
+  origin=${BASH_REMATCH[1]}
+  prefix=${BASH_REMATCH[3]}
+else
+  argc_socket=${argc_socket-"$HOME/.local/state/sandboxed-ai/sockets/llama-server.sock"}
+  if [[ ! -S $argc_socket ]]; then
+    echo "pi-offline: no inference socket at $argc_socket" >&2
+    exit 1
+  fi
+  [[ $argc_socket == /* ]] || argc_socket="$PWD/$argc_socket"
 fi
-[[ $argc_socket == /* ]] || argc_socket="$PWD/$argc_socket"
 
 for package in "${argc_package[@]}"; do
   if [[ -z $package || $package == *[[:space:]]* ]]; then
@@ -51,7 +63,50 @@ if ! container image inspect "$name:latest" >/dev/null 2>&1; then
   container image load --input "$archive"
 fi
 
-exec env -u SSH_AUTH_SOCK container run -it --rm \
+if [[ -v argc_endpoint ]]; then
+  directory=$(mktemp -d /tmp/pi-offline.XXXXXXXX)
+  argc_socket="$directory/model.sock"
+  auth=-Authorization
+  if [[ -n ${PI_OPENAI_API_KEY:-} ]]; then
+    auth='Authorization "Bearer {env.PI_OPENAI_API_KEY}"'
+  fi
+  XDG_DATA_HOME="$directory" caddy run --config - --adapter caddyfile <<EOF &
+{
+  admin off
+  persist_config off
+  grace_period 1s
+  log {
+    level ERROR
+  }
+}
+:80 {
+  bind unix/$argc_socket|0600
+  @model expression ({method} == 'GET' && {uri} == '/v1/models') || ({method} == 'POST' && {uri} == '/v1/chat/completions')
+  handle @model {
+    rewrite * $prefix{uri}
+    reverse_proxy $origin {
+      header_up $auth
+    }
+  }
+  handle {
+    respond 404
+  }
+}
+EOF
+  proxy=$!
+  cleanup() {
+    kill "$proxy" 2>/dev/null || true
+    wait "$proxy" 2>/dev/null || true
+    rm -rf "$directory"
+  }
+  trap cleanup EXIT
+  until [[ -S $argc_socket ]]; do
+    kill -0 "$proxy" || exit 1
+    sleep 0.05
+  done
+fi
+
+env -u SSH_AUTH_SOCK container run -it --rm \
   --network none --no-dns \
   --read-only \
   --tmpfs /tmp:mode=1777 \
