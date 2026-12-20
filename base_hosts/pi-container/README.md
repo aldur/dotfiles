@@ -51,7 +51,7 @@ container image load --input result
 Use `aldur-pi:latest` to run the local build. The explicit build target
 is `./base_hosts/pi-container#container-image-online`.
 
-## Select image skills
+## Select packages and skills
 
 Use the Pi container flake as the input `piContainer`. The builder returns an
 OCI archive. For example, set this package in the consumer flake for a Linux
@@ -60,6 +60,7 @@ OCI archive. For example, set this package in the consumer flake for a Linux
 ```nix
 packages.${targetSystem}.pi = piContainer.lib.${targetSystem}.mkImage {
   offline = true;
+  extraPackages = pkgs: [ pkgs.sqlite ];
   skills = [
     "reading-pdfs"
     "writing-well"
@@ -67,7 +68,11 @@ packages.${targetSystem}.pi = piContainer.lib.${targetSystem}.mkImage {
 };
 ```
 
-By default, the builder makes the online image. Omit `skills` to include all
+The builder uses the online image by default. The `extraPackages` function
+receives the Linux package set for the image. Pi and the shell can use the
+extra commands in `/bin`. Omit `extraPackages` to keep the default tools.
+
+Omit `skills` to include all
 [shared skills](../../skills/default.nix) and [reading-pdfs](./reading-pdfs/SKILL.md).
 The online image also includes `tavily-search`.
 
@@ -114,6 +119,24 @@ nix build --override-input aldur-dotfiles . ./base_hosts/pi-container#container-
 container image load --input result
 ```
 
-Use `aldur-pi-offline:latest` to run the local build.
+To add tools for one task, use this build command instead. For example, to
+work with SQLite databases, run these commands from the dotfiles root.
+
+```bash
+nix build --impure --expr '
+  let
+    pi = (import ./base_hosts/pi-container/flake.nix).outputs {
+      aldur-dotfiles = builtins.getFlake (toString ./.);
+    };
+  in pi.lib.${builtins.currentSystem}.mkImage {
+    offline = true;
+    extraPackages = pkgs: [ pkgs.sqlite ];
+  }
+'
+container image load --input result
+```
+
+Both local builds use the same tag. In the offline run command, replace
+`ghcr.io/aldur/aldur-pi-offline:latest` with `aldur-pi-offline:latest`.
 
 [0]: https://github.com/aldur/sandboxed-ai

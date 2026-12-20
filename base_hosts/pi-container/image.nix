@@ -8,6 +8,7 @@
   mkOciArchive,
   offline ? false,
   skills ? null,
+  extraPackages,
 }:
 let
   inherit (pkgs) lib;
@@ -27,11 +28,19 @@ let
   home = home-manager.lib.homeManagerConfiguration {
     pkgs = tinyPkgs;
     extraSpecialArgs = {
-      inherit baseHome lazyvim-light dotfiles offline;
+      inherit
+        baseHome
+        lazyvim-light
+        dotfiles
+        offline
+        ;
       profile = "minimal";
       runtimePython = runtime.python;
     };
-    modules = [ ./home.nix ];
+    modules = [
+      ./home.nix
+      { home.packages = extraPackages pkgs; }
+    ];
   };
   inherit (home.config.home) username homeDirectory;
   homePath = lib.removePrefix "/" homeDirectory;
@@ -127,6 +136,7 @@ assert lib.assertMsg (
   inherit
     image
     closure
+    root
     name
     variant
     offline

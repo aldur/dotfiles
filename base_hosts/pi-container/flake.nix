@@ -21,10 +21,16 @@
           {
             offline ? false,
             skills ? null,
+            extraPackages ? _: [ ],
           }:
           import ./image.nix {
             inherit (base) pkgs;
-            inherit home-manager offline skills;
+            inherit
+              home-manager
+              offline
+              skills
+              extraPackages
+              ;
             inherit (base.config.virtualisation.appleContainer) uid;
             inherit (base._module.args) mkOciArchive;
             baseHome = base.config.home-manager.users.${base.config.mainUser};

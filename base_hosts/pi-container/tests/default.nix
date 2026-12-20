@@ -78,6 +78,18 @@ in
     assert !image.offline || !(builtins.tryEval (select [ "tavily-search" ])).success;
     pkgs.runCommand "pi-container-${image.variant}-skills-test" { } "touch $out";
 
+  packages =
+    let
+      custom = mkImage {
+        inherit (image) offline;
+        extraPackages = p: [ p.hello ];
+      };
+    in
+    pkgs.runCommand "pi-container-${image.variant}-packages-test" { } ''
+      test -x ${custom.root}/bin/hello
+      touch "$out"
+    '';
+
   image =
     pkgs.runCommand "pi-container-${image.variant}-smoke-test"
       {
