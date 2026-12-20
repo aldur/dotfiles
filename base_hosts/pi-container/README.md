@@ -83,8 +83,31 @@ for `tavily-search` in an offline image. Pi still discovers project-local skills
 ## Offline inference on macOS
 
 The offline image omits Tavily and adds a Unix-to-TCP inference relay. Start
-[sandboxed inference][0] on macOS, with its socket at
+[sandboxed inference][0] on macOS. The default socket path is
 `~/.local/state/sandboxed-ai/sockets/llama-server.sock`.
+
+### Run with extra packages
+
+Install [pi-offline](./pi-offline) from the dotfiles root. The package
+includes `argc` and shell completions. It requires Nix and Apple `container`.
+
+```bash
+nix profile install .#pi-offline
+cd /path/to/project
+pi-offline sqlite ffmpeg
+pi-offline --socket /tmp/llama.sock sqlite -- -p "List the tables in data.db"
+```
+
+For a single run, use `nix run /path/to/dotfiles#pi-offline -- sqlite`.
+
+The launcher mounts the current directory at `/workspace` and disables
+networking. It reuses the loaded image for the same source and package list.
+The first build can require network access and a Linux builder.
+
+Omit the package names for the default tools. Use `-s` or `--socket` to select
+an existing inference socket. Put Pi arguments after `--`.
+
+### Run the published image
 
 Pull the image before you go offline:
 
@@ -119,24 +142,7 @@ nix build --override-input aldur-dotfiles . ./base_hosts/pi-container#container-
 container image load --input result
 ```
 
-To add tools for one task, use this build command instead. For example, to
-work with SQLite databases, run these commands from the dotfiles root.
-
-```bash
-nix build --impure --expr '
-  let
-    pi = (import ./base_hosts/pi-container/flake.nix).outputs {
-      aldur-dotfiles = builtins.getFlake (toString ./.);
-    };
-  in pi.lib.${builtins.currentSystem}.mkImage {
-    offline = true;
-    extraPackages = pkgs: [ pkgs.sqlite ];
-  }
-'
-container image load --input result
-```
-
-Both local builds use the same tag. In the offline run command, replace
-`ghcr.io/aldur/aldur-pi-offline:latest` with `aldur-pi-offline:latest`.
+In the offline run command, replace `ghcr.io/aldur/aldur-pi-offline:latest`
+with `aldur-pi-offline:latest` to use the local build.
 
 [0]: https://github.com/aldur/sandboxed-ai

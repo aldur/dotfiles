@@ -121,6 +121,13 @@
               ;
             llm = pkgs.llmWithPlugins;
             pi = pkgs.callPackage ./packages/pi/standalone.nix { };
+            pi-offline = pkgs.writeArgcApplication {
+              name = "pi-offline";
+              runtimeInputs = [ pkgs.coreutils ];
+              text = ''
+                dotfiles=${self}
+              '' + builtins.readFile ./base_hosts/pi-container/pi-offline;
+            };
             pi-yolo = import ./packages/pi/yolo.nix { inherit pkgs; inherit (packages) pi; };
           }
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {

@@ -22,6 +22,7 @@
             offline ? false,
             skills ? null,
             extraPackages ? _: [ ],
+            localName ? null,
           }:
           import ./image.nix {
             inherit (base) pkgs;
@@ -30,6 +31,7 @@
               offline
               skills
               extraPackages
+              localName
               ;
             inherit (base.config.virtualisation.appleContainer) uid;
             inherit (base._module.args) mkOciArchive;

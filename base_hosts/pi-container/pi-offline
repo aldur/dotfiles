@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+if [[ -z ${dotfiles:-} ]]; then
+  exec nix run "$(dirname "$0")/../..#pi-offline" -- "$@"
+fi
+
+# @describe Run Pi offline in the current directory.
+#
+# Put Pi arguments after --. For example, run
+#   pi-offline -s /tmp/llama.sock sqlite -- -p "List the tables in data.db"
+# @option -s --socket <PATH> Inference socket (default ~/.local/state/sandboxed-ai/sockets/llama-server.sock)
+# @arg package* Nixpkgs attributes to add to the image
+
+# Keep Pi options and prompts out of the launcher parser.
+launcher=()
+while (( $# )); do
+  if [[ $1 == -- ]]; then
+    shift
+    break
+  fi
+  launcher+=("$1")
+  shift
+done
+
+argc_socket="$HOME/.local/state/sandboxed-ai/sockets/llama-server.sock"
+argc_package=()
+parsed=$(argc --argc-eval "$0" "${launcher[@]}")
+eval "$parsed"
+
+if [[ ! -S $argc_socket ]]; then
+  echo "pi-offline: no inference socket at $argc_socket" >&2
+  exit 1
+fi
+[[ $argc_socket == /* ]] || argc_socket="$PWD/$argc_socket"
+
+for package in "${argc_package[@]}"; do
+  if [[ -z $package || $package == *[[:space:]]* ]]; then
+    echo "pi-offline: invalid package name '$package'" >&2
+    exit 2
+  fi
+done
+
+# The store path identifies the source and its pinned inputs.
+key=$(printf '%s\0' "$dotfiles" "${argc_package[@]}" | sha256sum)
+name="aldur-pi-offline-${key%% *}"
+if ! container image inspect "$name:latest" >/dev/null 2>&1; then
+  archive=$(
+    nix build --no-link --print-out-paths --impure \
+      --file "$dotfiles/base_hosts/pi-container/offline.nix" \
+      --argstr localName "$name" --argstr packages "${argc_package[*]}"
+  )
+  container image load --input "$archive"
+fi
+
+exec env -u SSH_AUTH_SOCK container run -it --rm \
+  --network none --no-dns \
+  --read-only \
+  --tmpfs /tmp:mode=1777 \
+  --tmpfs /var/tmp:mode=1777 \
+  --tmpfs /home/aldur:uid=501,gid=100,mode=0700 \
+  --cap-drop ALL \
+  --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT \
+  --volume "$argc_socket:/var/host-services/llama.sock" \
+  --volume "$PWD:/workspace" \
+  "$name:latest" --models 'openai-compatible/*' "$@"

@@ -9,6 +9,7 @@
   offline ? false,
   skills ? null,
   extraPackages,
+  localName ? null,
 }:
 let
   inherit (pkgs) lib;
@@ -45,7 +46,7 @@ let
   inherit (home.config.home) username homeDirectory;
   homePath = lib.removePrefix "/" homeDirectory;
   variant = if offline then "offline" else "online";
-  name = "aldur-pi${lib.optionalString offline "-offline"}";
+  name = if localName != null then localName else "aldur-pi${lib.optionalString offline "-offline"}";
   entrypoint = pkgs.callPackage ./pi-container.nix {
     inherit offline;
     homeFiles = home.config.home-files;
@@ -122,10 +123,9 @@ let
       ];
     };
   };
-  image = mkOciArchive {
-    inherit name stream;
-    compressionLevel = 22;
-  };
+  image = mkOciArchive (
+    { inherit name stream; } // lib.optionalAttrs (localName == null) { compressionLevel = 22; }
+  );
 
 in
 assert lib.assertMsg (
