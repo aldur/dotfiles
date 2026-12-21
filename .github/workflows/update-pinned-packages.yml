@@ -42,8 +42,8 @@ jobs:
         run: |
           legs=$(nix eval --json .#updatePins)
           {
-            echo "legs=$(jq -c 'map({package, runner})' <<< "$legs")"
-            echo "packages=$(jq -c 'map(.package)' <<< "$legs")"
+            echo "legs=$(jq -c 'map({package, runner, repoRef})' <<< "$legs")"
+            echo "packages=$(jq -c 'map({package, repoUrl})' <<< "$legs")"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -63,7 +63,7 @@ jobs:
 
       - name: Bump and verify ${{ matrix.package }}
         # Read the commands from the checked-out flake through the same app
-        # used locally. Only the package name crosses the job boundary.
+        # used locally.
         run: nix run .#update-pins -- "$PACKAGE"
         env:
           PACKAGE: ${{ matrix.package }}
@@ -73,10 +73,21 @@ jobs:
 
       - name: Capture changes
         id: diff
+        env:
+          PACKAGE: ${{ matrix.package }}
+          OLD_REF: ${{ matrix.repoRef }}
         run: |
           git diff > update.patch
-          if [ -s update.patch ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+          if [ ! -s update.patch ]; then
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          if [ -n "$OLD_REF" ]; then
+            nix eval --json .#updatePins | jq -r --arg package "$PACKAGE" --arg old "$OLD_REF" '
+              .[] | select(.package == $package) | .repoRef
+              | select(. and . != $old)
+              | "\($old | @uri)...\(. | @uri)"
+            ' > compare.txt
           fi
 
       - name: Upload the patch
@@ -84,7 +95,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: patch-${{ matrix.package }}
-          path: update.patch
+          path: |
+            update.patch
+            compare.txt
 
   # Only this job has the write token. It opens the pull request and starts
   # the CI on it.
@@ -105,7 +118,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: ${{ fromJSON(needs.discover.outputs.packages) }}
+        include: ${{ fromJSON(needs.discover.outputs.packages) }}
     steps:
       - *checkout
 
@@ -135,7 +148,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git switch --create "$branch"
-          git add --all
+          git add --update
           git commit --message "$title"
 
           if git fetch --quiet origin "$branch" 2>/dev/null &&
@@ -145,9 +158,25 @@ jobs:
           fi
           git push --force origin "HEAD:refs/heads/$branch"
 
-          open_prs=$(gh pr list --head "$branch" --state open --json number --jq length)
-          if [ "$open_prs" -eq 0 ]; then
-            body=$(printf "Automated \`%s\` bump via \`nix-update\`.\n\nUpdates the pinned version/rev and source hashes, verified to build on the runner before opening this PR." "$PACKAGE")
+          pr=$(gh pr list --head "$branch" --state open --json number,body --jq '.[0] // {}')
+          number=$(jq -r '.number // empty' <<< "$pr")
+          if [ -n "$number" ]; then
+            # Keep reviewer notes when the update branch changes.
+            body=$(jq -r '.body' <<< "$pr" | sed '/^\[Compare upstream changes\](/d')
+          else
+            label="\`$PACKAGE\`"
+            if [ -n "$REPO_URL" ]; then
+              label="[$label]($REPO_URL)"
+            fi
+            body=$(printf "Automated %s bump via \`nix-update\`.\n\nUpdates the pinned version/rev and source hashes, verified to build on the runner before opening this PR." "$label")
+          fi
+          if [ -s compare.txt ]; then
+            body+=$'\n\n'"[Compare upstream changes]($REPO_URL/compare/$(cat compare.txt))"
+          fi
+
+          if [ -n "$number" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -f body="$body" --silent
+          else
             gh pr create --base "$GITHUB_REF_NAME" --head "$branch" --title "$title" --body "$body"
           fi
 
@@ -155,3 +184,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PACKAGE: ${{ matrix.package }}
+          REPO_URL: ${{ matrix.repoUrl }}
