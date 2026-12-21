@@ -5,7 +5,7 @@
   # The SRI hash of `https://github.com/<username>.keys`. For another
   # account, or after a key change, Nix reports the new hash in the
   # mismatch error; copy it from there.
-  sha256 ? if username == "aldur" then "sha256-opgFMNsZtsHAlZKybfJDo5LXel5ZInLfd7gE13Qh23s=" else "",
+  sha256 ? if username == "aldur" then "sha256-iJBlCoa8QRsm4Z69TCMl2HcqgLj6HzxM/eiOtsPsP/8=" else "",
 }:
 let
   keysFile = builtins.fetchurl {
