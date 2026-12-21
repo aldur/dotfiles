@@ -11,10 +11,10 @@
 let
   pinnedWheel = {
     pythonVersion = "3.14";
-    hash = "sha256-kCW9tp7dsmXmgdWyQuCkgqEIxudHEnbp1gyPaKHVJqE=";
+    hash = "sha256-DFdQ4R0iASbuEv65HVkjJsOzdnWWbfmwBtp+TtnQOPQ=";
   };
 
-  version = "0.32.5";
+  version = "0.33.0";
   format = "wheel";
   platform = "macosx_15_0_arm64";
 
@@ -32,7 +32,7 @@ let
         format
         platform
         ;
-      hash = "sha256-TRgDCD0dBAkuuw/bweIEu8bEwd3ONzKiQJsz/zsE4mw=";
+      hash = "sha256-+iP+2R8xSrVYKq/Drvcx0WtPCsMRMiNj+mBIF826oZM=";
       python = "py3";
       dist = "py3";
     };
