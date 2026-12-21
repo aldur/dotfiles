@@ -8,14 +8,14 @@
 }:
 
 let
-  version = "sdk-v0.0.5-unstable-2026-12-12";
+  version = "sdk-v0.0.5-unstable-2026-12-18";
   src =
     (fetchFromGitHub {
       name = "models-dev-source-${version}";
       owner = "anomalyco";
       repo = "models.dev";
-      rev = "c76148796af42f01a338d410b0a1cb68ca0422bb";
-      hash = "sha256-CJsnIFTv5TtstYLsCXOSgO0NKMDkerwWhxCUfpxaBJI=";
+      rev = "413525586d6ae3ce930e2408f477bc2e5dd971ec";
+      hash = "sha256-Vq06cjQbiDacDmQr3EDd3IpcchGqoZYt2HA4SG42tgU=";
       nativeBuildInputs = [ python3 ];
     }).overrideAttrs
       {
