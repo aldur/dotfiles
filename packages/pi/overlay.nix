@@ -20,6 +20,7 @@ in
     pi-keep-model = final.callPackage ./plugins/pi-keep-model { };
     pi-llama-effort = final.callPackage ./plugins/pi-llama-effort { };
     pi-no-docs = final.callPackage ./plugins/pi-no-docs { };
+    pi-notify = prev.callPackage ./plugins/pi-notify { };
     pi-startup-header = prev.callPackage ./plugins/pi-startup-header { };
     pi-openai-discovery = final.callPackage ./plugins/pi-openai-discovery {
       modelsCatalog = piModelsCatalog;

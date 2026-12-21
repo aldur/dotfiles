@@ -178,6 +178,8 @@ cover case differences and model aliases.
 - [pi-llama-effort](plugins/pi-llama-effort): Qwen reasoning effort levels for llama.cpp models.
 - [pi-openai-discovery](plugins/pi-openai-discovery): OpenAI-compatible model discovery.
 - [pi-no-docs](plugins/pi-no-docs): removes the Pi documentation section from the default prompt.
+- [pi-notify](plugins/pi-notify) sends a terminal notification when Pi finishes work
+  in regular mode while the terminal is out of focus. In tmux, it rings the bell.
 - [pi-startup-header](plugins/pi-startup-header): hides the default startup header.
 - [pi-statusline](plugins/pi-statusline): displays session status in the footer.
 - [pi-throughput](plugins/pi-throughput): displays response and prompt processing rates.
