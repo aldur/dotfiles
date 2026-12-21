@@ -6,7 +6,6 @@ use std::path::Path;
 
 use serde::de::Visitor;
 use serde::{Deserialize, Deserializer};
-use serde_json::Value;
 use sonic_rs::LazyValue;
 use std::fmt;
 
@@ -95,6 +94,10 @@ pub struct Record<'a> {
     id: Text<'a>,
     #[serde(rename = "aiTitle")]
     title: Text<'a>,
+    #[serde(rename = "isMeta")]
+    is_meta: bool,
+    #[serde(rename = "isCompactSummary")]
+    is_compact_summary: bool,
     provider: Text<'a>,
     #[serde(rename = "modelId")]
     model_id: Text<'a>,
@@ -106,12 +109,12 @@ fn text<'a>(raw: &'a Text<'_>) -> Option<&'a str> {
     raw.0.as_deref()
 }
 
-fn content_text<'a>(raw: &'a Option<LazyValue<'_>>) -> Option<Cow<'a, str>> {
-    let raw = raw.as_ref()?.as_raw_str();
-    serde_json::from_str::<&str>(raw)
-        .map(Cow::Borrowed)
-        .or_else(|_| serde_json::from_str::<String>(raw).map(Cow::Owned))
-        .ok()
+fn user_title(body: &Body<'_>) -> Option<String> {
+    let Some(content) = &body.content else {
+        return Some(String::new());
+    };
+    let value = serde_json::from_str(content.as_raw_str()).ok()?;
+    Some(adapters::user_title(&value))
 }
 
 impl Record<'_> {
@@ -209,12 +212,11 @@ pub fn summarize(
         return None;
     }
     let session = summary?.finish(mtime);
-    matches.finish(&session).then_some(session)
+    matches.finish(session)
 }
 
 struct Summary {
     result: Session,
-    first_user: String,
     agent: Agent,
 }
 
@@ -236,15 +238,15 @@ impl Summary {
                 last_activity: 0,
                 model: String::new(),
                 title: String::new(),
+                generated_title: String::new(),
+                excerpt: String::new(),
             },
-            first_user: String::new(),
             agent,
         }
     }
 
     fn update(&mut self, record: Record<'_>) -> Option<()> {
         let result = &mut self.result;
-        let first_user = &mut self.first_user;
         let agent = self.agent;
         if let Some(stamp) = text(&record.timestamp).and_then(|s| adapters::parse_timestamp(&s)) {
             result.last_activity = result.last_activity.max(stamp);
@@ -259,7 +261,7 @@ impl Summary {
                 }
                 if kind == "ai-title" {
                     if let Some(title) = text(&record.title) {
-                        result.title = title.to_owned();
+                        result.generated_title = flatten(title);
                     }
                 }
                 if matches!(kind, "user" | "assistant") {
@@ -269,10 +271,12 @@ impl Summary {
                                 result.model = model.to_owned();
                             }
                         }
-                        if kind == "user" && first_user.is_empty() {
-                            if let Some(content) = content_text(&message.content) {
-                                *first_user = flatten(&content);
-                            }
+                        if kind == "user"
+                            && !record.is_meta
+                            && !record.is_compact_summary
+                            && result.title.is_empty()
+                        {
+                            result.title = user_title(&message)?;
                         }
                     }
                 }
@@ -293,18 +297,10 @@ impl Summary {
                         text(&record.model_id).as_deref().unwrap_or("?")
                     );
                 }
-                "message" if first_user.is_empty() => {
+                "message" if result.title.is_empty() => {
                     if let Some(message) = record.message {
-                        if text(&message.role).as_deref() == Some("user") {
-                            if let Some(content) = message.content {
-                                // Reuse the adapter for uncommon mixed content blocks.
-                                let content: Value =
-                                    serde_json::from_str(content.as_raw_str()).ok()?;
-                                let message = serde_json::json!({"type":"message", "message":{"role":"user", "content":content}});
-                                if let Some(turn) = adapters::pi::turns(&[message], false).first() {
-                                    *first_user = turn.text.clone();
-                                }
-                            }
+                        if text(&message.role) == Some("user") {
+                            result.title = user_title(&message)?;
                         }
                     }
                 }
@@ -325,14 +321,11 @@ impl Summary {
                     if let Some(model) = text(&payload.model) {
                         result.model = model.to_owned();
                     }
-                    if first_user.is_empty()
+                    if result.title.is_empty()
                         && text(&payload.kind).as_deref() == Some("message")
                         && text(&payload.role).as_deref() == Some("user")
                     {
-                        if let Some(content) = payload.content {
-                            let content: Value = serde_json::from_str(content.as_raw_str()).ok()?;
-                            *first_user = adapters::codex::user_title(&content);
-                        }
+                        result.title = user_title(&payload)?;
                     }
                 }
             }
@@ -341,15 +334,6 @@ impl Summary {
     }
 
     fn finish(mut self, mtime: i64) -> Session {
-        self.result.title = if self.result.title.is_empty() {
-            if self.agent == Agent::Codex {
-                adapters::codex::session_title(self.first_user)
-            } else {
-                self.first_user
-            }
-        } else {
-            flatten(&self.result.title)
-        };
         if self.result.last_activity <= 0 {
             self.result.last_activity = mtime;
         }
@@ -365,5 +349,5 @@ fn fallback(path: &Path, mtime: i64, query: &crate::search::Query<'_>) -> Option
     for record in &records {
         matches.text(&adapters::text(agent, record));
     }
-    matches.finish(&session).then_some(session)
+    matches.finish(session)
 }

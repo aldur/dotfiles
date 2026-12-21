@@ -37,7 +37,7 @@ class AgentLogTests(unittest.TestCase):
         self.env = dict(os.environ, HOME=str(self.root), XDG_CACHE_HOME=str(self.root / "cache"),
                         PI_CODING_AGENT_DIR=str(self.root / ".pi/agent"), NO_COLOR="1",
                         XDG_RUNTIME_DIR=str(self.runtime))
-        self.env.pop("FZF_PROMPT", None)
+        self.env.pop("FZF_INPUT_LABEL", None)
         self.env.pop("FZF_DEFAULT_OPTS", None)
         self.env.pop("FZF_DEFAULT_OPTS_FILE", None)
         renderers = self.root / "renderers"
@@ -78,6 +78,32 @@ class AgentLogTests(unittest.TestCase):
 
     def ids(self, *args, **kwargs):
         return [line.split("\t")[3] for line in self.run_log("--all", "--list", *args, **kwargs).splitlines() if line]
+
+    def test_last_activity_range(self):
+        self.assertEqual(self.ids("--since", "2026-08-10 11:00",
+                                  "--until", "2026-08-10 11:00"), ["pi"])
+        self.assertEqual(self.ids("-S", "2026-08-11"), [])
+        self.assertIn("First pi prompt", self.run_log("--newest", "-U", "2026-08-10 11:30"))
+        now = time.time()
+        for path, days in zip(self.files, [4, 2, 0.5]):
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - days * 86400))
+            path.write_text(re.sub(r"2026-08-10T..:00:00.000Z", stamp, path.read_text()))
+        self.assertEqual(self.ids("--since", "-3d"), ["codex", "pi"])
+        self.assertEqual(self.ids("--since", "-3d", "--until", "-24h"), ["pi"])
+        self.assertEqual(self.ids("-S", "-3d", "--agent", "codex"), ["codex"])
+        for args in [("-3d",), ("--since", "-3x"), ("--since", "2026-02-29"), ("-S", "-1h", "-U", "-2h")]:
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.ids(*args)
+
+    def test_picker_cycles_agents_with_time_limit(self):
+        with self.terminal_picker("--agent", "claude", "--until", "2026-08-10 11:00") as (fd, until):
+            until(rb"1/1", screen_check=lambda screen: "First claude prompt" in str(screen.display))
+            os.write(fd, b"\x1bf")
+            until(rb"0/0")
+            os.write(fd, b"\x1bf")
+            until(rb"1/1", screen_check=lambda screen: "First pi prompt" in str(screen.display))
+            os.write(fd, b"\x1bf")
+            until(rb"2/2")
 
     def test_newest_first_and_complete_full_text_search(self):
         self.assertEqual(self.ids(), ["codex", "pi", "claude"])
@@ -168,10 +194,67 @@ class AgentLogTests(unittest.TestCase):
         path.unlink()
         self.assertEqual(self.ids(), ["codex", "pi"])
 
+    def test_pi_and_claude_picker_titles(self):
+        setup = "# AGENTS.md instructions\n\n<INSTRUCTIONS>SetupNeedle</INSTRUCTIONS>"
+        for agent, path in zip(["claude", "pi"], self.files):
+            records = [json.loads(line) for line in path.read_text().splitlines()]
+            user = records.pop()
+
+            def message(content):
+                return dict(user, message={"role": "user", "content": content})
+
+            if agent == "claude":
+                records.append(dict(message("Internal note"), isMeta=True))
+                records.append(dict(message("Summary"), isCompactSummary=True))
+                records.append(message("This session is being continued from a previous conversation "
+                                       "that ran out of context. Summary of previous work."))
+                records.append(message([{"type": "tool_result", "content": "Tool output"}]))
+            else:
+                records.append({"type": "message", "message": {"role": "system",
+                                "sections": {"project_context": "System instructions"}}})
+            records.append(message("<task-notification>Job done</task-notification>"))
+            records.append(message(setup))
+            records.append(message([{"type": "text", "text": "<system-reminder>Note</system-reminder>"},
+                                    {"type": "image", "data": "example"},
+                                    {"type": "text", "text": setup + "\nFirst request"}]))
+            records.append(message("Later request"))
+            if agent == "claude":
+                records.append({"type": "ai-title", "aiTitle": "Generated title"})
+            for fallback in [False, True]:
+                with self.subTest(agent=agent, fallback=fallback):
+                    data = ([42] if fallback else []) + records
+                    path.write_text("\n".join(map(json.dumps, data)) + "\n")
+                    _, _, rows = self.capture_picker(["--agent", agent])
+                    self.assertEqual(rows[0].split("\t")[2], "First request")
+                    self.assertEqual(self.ids("--agent", agent, "--query", "SetupNeedle"), [agent])
+                    self.assertIn("SetupNeedle", self.run_log("--full", path))
+
+    def test_claude_local_commands_do_not_set_the_title(self):
+        path = self.files[0]
+        user = json.loads(path.read_text())
+        clear = ("<command-name>/clear</command-name> <command-message>clear</command-message> "
+                 "<command-args></command-args>")
+        for fallback in [False, True]:
+            with self.subTest(fallback=fallback):
+                records = [42] if fallback else []
+                for content in [clear, "<local-command-caveat>Note</local-command-caveat>",
+                                "<local-command-stdout>Cleared</local-command-stdout>"]:
+                    records.append(dict(user, message={"content": content}))
+                path.write_text("\n".join(map(json.dumps, records)) + "\n")
+                self.assertEqual(self.ids("--agent", "claude"), [])
+                self.assertIn("(no user request yet)", self.run_log("--list", "--include-empty", "--agent", "claude"))
+                with path.open("a") as out:
+                    content = [{"type": "text", "text": clear + "\nTest the Android app"}]
+                    out.write(json.dumps(dict(user, message={"content": content})) + "\n")
+                _, _, rows = self.capture_picker(["--agent", "claude", "--query", "/clear"])
+                self.assertEqual(rows[0].split("\t")[2], "Test the Android app")
+                self.assertIn(clear, self.run_log("--full", path))
+
     def test_codex_titles_use_requests_not_injected_setup(self):
         path = self.files[2]
         meta = json.loads(path.read_text().splitlines()[0])
         agents = "# AGENTS.md instructions for /tmp/project\n\n<INSTRUCTIONS>\nSetupOnlyNeedle\n</INSTRUCTIONS>"
+        no_path = agents.replace(" for /tmp/project", "")
         context = "<environment_context>\n<cwd>/tmp/project</cwd>\n</environment_context>"
         instructions = "<user_instructions>\nMoreSetupOnly\n</user_instructions>"
 
@@ -183,6 +266,9 @@ class AgentLogTests(unittest.TestCase):
             return [{"type": "input_text", "text": text} for text in texts]
 
         cases = [
+            ([blocks(no_path, context), "First prompt", "Later prompt"], "First prompt"),
+            ([no_path + context + "\nActual request"], "Actual request"),
+            (["# AGENTS.md instructions\nWrite these"], "# AGENTS.md instructions Write these"),
             ([agents, context, instructions, "Fix preview scrolling", "A later request"],
              "Fix preview scrolling"),
             ([blocks(agents, context), blocks("Search", "Café bodies")], "Search Café bodies"),
@@ -210,18 +296,19 @@ class AgentLogTests(unittest.TestCase):
                 with self.subTest(expected=expected, fallback=fallback):
                     records = ([42] if fallback else []) + [meta, *map(message, contents)]
                     path.write_text("\n".join(map(json.dumps, records)) + "\n")
-                    rows = self.run_log("--all", "--agent", "codex", "--list").splitlines()
+                    rows = self.run_log("--all", "--include-empty", "--agent", "codex", "--list").splitlines()
                     self.assertEqual(len(rows), 1)
                     self.assertTrue(rows[0].split("\t")[0].endswith(expected), rows[0])
                     self.assertIn(f"# {expected}\n", self.run_log("--full", path))
 
         # Filtering title candidates must not remove setup from search, turns
-        # or exported text, nor skip a setup-only conversation altogether.
+        # or exported text. Users can include setup-only conversations.
         path.write_text("\n".join(map(json.dumps, [meta, message(agents), message(context)])) + "\n")
-        self.assertEqual(self.ids("--query", "SetupOnlyNeedle"), ["codex"])
+        self.assertEqual(self.ids("--query", "SetupOnlyNeedle"), [])
+        self.assertEqual(self.ids("--include-empty", "--query", "SetupOnlyNeedle"), ["codex"])
         self.assertIn("SetupOnlyNeedle", self.run_log("--full", path))
         self.assertIn("SetupOnlyNeedle", self.run_log("--turn", "1", path))
-        self.assertIn("(no user request yet)", self.run_log("--all", "--list"))
+        self.assertIn("(no user request yet)", self.run_log("--all", "--include-empty", "--list"))
         with path.open("a") as out:
             out.write(json.dumps(message("A newly arrived request")) + "\n")
         self.assertIn("A newly arrived request", self.run_log("--all", "--list"))
@@ -249,7 +336,7 @@ class AgentLogTests(unittest.TestCase):
         fake = bindir / "fzf"
         fake.write_text(f"#!{sys.executable}\n" + '''import os, subprocess, sys
 from pathlib import Path
-rows = sys.stdin.read().splitlines()
+rows = sys.stdin.read().replace("\\0", "\\n").splitlines()
 assert not list(Path(os.environ["XDG_RUNTIME_DIR"]).iterdir())
 path = os.environ["TEST_TRANSCRIPT"]
 binary = os.environ["TEST_BINARY"]
@@ -268,7 +355,7 @@ assert run("_sessions", "--all", "--query", "freshanswer")
 assert not run("_sessions", "--all", "--query", "finalanswer")
 assert not Path(os.environ["XDG_CACHE_HOME"]).exists()
 assert not list(Path(os.environ["XDG_RUNTIME_DIR"]).iterdir())
-print("\\nid\\nall projects>\\n" + rows[0])
+print("\\nid\\nall projects\\n" + rows[0])
 ''')
         fake.chmod(0o700)
         env = dict(self.env, PATH=str(bindir) + os.pathsep + self.env["PATH"],
@@ -290,9 +377,11 @@ print("\\nid\\nall projects>\\n" + rows[0])
         ]
         path.write_text("\n".join(map(json.dumps, records)) + "\n{unfinished")
         rows = self.run_log("--all", "--list").splitlines()
-        self.assertIn("Middle title Café", rows[0])
+        self.assertIn("First claude prompt", rows[0])
+        self.assertEqual(self.ids("--query", "Middle title Café"), ["claude"])
         self.assertIn("2026-08-15", rows[0])
         header = self.run_log("--turn", "1", path)
+        self.assertIn("Middle title Café", header)
         self.assertIn("first-model", header)
         self.assertNotIn("later-model", header)
         self.assertNotIn("Superseded title", header)
@@ -341,12 +430,12 @@ print("\\nid\\nall projects>\\n" + rows[0])
         fake = bindir / "fzf"
         fake.write_text(f"#!{sys.executable}\n" + '''import json, os, sys
 from pathlib import Path
-rows = sys.stdin.read().splitlines()
+rows = sys.stdin.read().replace("\\0", "\\n").splitlines()
 Path(os.environ["CAPTURE"]).write_text(json.dumps([sys.argv[1:], rows]))
 if os.environ["PICKER_MODE"] == "session":
-    print("\\nid\\nthis project>\\n" + rows[0])
+    print("\\nid\\nthis project\\n" + rows[0])
 else:
-    print("\\nenter\\nturns>\\n" + "\\n".join(reversed(rows[:2])))
+    print("\\nenter\\nturns\\n" + "\\n".join(reversed(rows[:2])))
 ''')
         fake.chmod(0o700)
         capture = self.root / "capture.json"
@@ -363,13 +452,13 @@ else:
         command = binding[len("--bind=change:reload("):-1]
         for query in ["toolonly", "$(touch pwned)", "it's absent", "no-match"]:
             result = subprocess.run(["sh", "-c", command.replace("{q}", shlex.quote(query))],
-                                    env=dict(self.env, FZF_PROMPT="this project> "), cwd=self.root,
+                                    env=dict(self.env, FZF_INPUT_LABEL="this project · codex "), cwd=self.root,
                                     capture_output=True, text=True, check=True)
             self.assertEqual(bool(result.stdout.strip()), query == "toolonly")
         self.assertFalse((self.root / "pwned").exists())
         # Widening the scope must persist over subsequent query changes.
-        self.assertEqual(len(self.run_log("_sessions", "--query", "first", self.root,
-                                         env=dict(self.env, FZF_PROMPT="all projects> ")).splitlines()), 3)
+        self.assertEqual(self.run_log("_sessions", "--query", "first", self.root,
+                                         env=dict(self.env, FZF_INPUT_LABEL="all projects ")).count("\0"), 3)
 
     def test_session_titles_use_the_available_width(self):
         path = self.files[2]
@@ -517,32 +606,32 @@ else:
         self.assertFalse((self.root / "cache").exists())
         self.assertEqual(list(self.runtime.iterdir()), [])
 
-    def test_toggles_keep_state_in_the_prompt_and_quote_paths(self):
+    def test_toggles_keep_state_in_the_label_and_quote_paths(self):
         path = self.project / "literal$(touch pwned) ' transcript.jsonl"
         path.write_text(self.files[2].read_text())
-        toggle = lambda word, prompt: self.run_log("_toggle", word, env=dict(self.env, FZF_PROMPT=prompt))
-        self.assertEqual(toggle("dialogue", "turns> "), "change-prompt(turns · dialogue> )")
-        self.assertEqual(toggle("dialogue", "turns · dialogue> "), "change-prompt(turns> )")
-        self.assertEqual(toggle("all", "this project · fuzzy> "), "change-prompt(all projects · fuzzy> )")
-        self.assertEqual(toggle("fuzzy", "turns> "),
-                         "change-prompt(turns · fuzzy> )+unbind(change)+enable-search")
-        self.assertEqual(toggle("fuzzy", "turns · fuzzy> "),
-                         "change-prompt(turns> )+rebind(change)+disable-search")
-        accept = self.run_log("_accept", "enter", env=dict(self.env, FZF_PROMPT="turns · details> "))
-        self.assertEqual(accept, "print(enter)+print(turns · details>)+accept")
+        toggle = lambda word, prompt: self.run_log("_toggle", word, env=dict(self.env, FZF_INPUT_LABEL=prompt))
+        self.assertEqual(toggle("dialogue", "turns "), "change-input-label( turns · dialogue )")
+        self.assertEqual(toggle("dialogue", "turns · dialogue "), "change-input-label( turns )")
+        self.assertEqual(toggle("all", "this project · fuzzy "), "change-input-label( all projects · all agents · fuzzy )")
+        self.assertEqual(toggle("fuzzy", "turns "),
+                         "change-input-label( turns · fuzzy )+unbind(change)+enable-search")
+        self.assertEqual(toggle("fuzzy", "turns · fuzzy "),
+                         "change-input-label( turns )+rebind(change)+disable-search")
+        accept = self.run_log("_accept", "enter", env=dict(self.env, FZF_INPUT_LABEL="turns · details "))
+        self.assertEqual(accept, "print(enter)+print(turns · details)+accept")
         _, args, _ = self.capture_picker([path], mode="turn")
         self.assertIn("--bind=alt-g:last,alt-G:first", args)
         binding = next(a for a in args if a.startswith("--bind=change:reload("))
         command = binding[len("--bind=change:reload("):-1]
-        for prompt, query, tools in [("turns> ", "", True), ("turns · dialogue> ", "", False),
-                                     ("turns> ", "finalanswer", False),
-                                     ("turns · fuzzy> ", "finalanswer", True)]:
+        for prompt, query, tools in [("turns ", "", True), ("turns · dialogue ", "", False),
+                                     ("turns ", "finalanswer", False),
+                                     ("turns · fuzzy ", "finalanswer", True)]:
             with self.subTest(prompt=prompt, query=query):
                 rows = subprocess.check_output(["sh", "-c", command.replace("{q}", shlex.quote(query))],
-                                               env=dict(self.env, FZF_PROMPT=prompt), cwd=self.project, text=True)
+                                               env=dict(self.env, FZF_INPUT_LABEL=prompt), cwd=self.project, text=True)
                 self.assertEqual("ToolOnly" in rows, tools)
                 self.assertEqual(rows.splitlines()[0].split("\t")[0], "5")
-        paged = self.run_log("_page", path, env=dict(self.env, FZF_PROMPT="turns · dialogue> "))
+        paged = self.run_log("_page", path, env=dict(self.env, FZF_INPUT_LABEL="turns · dialogue "))
         self.assertNotIn("ToolOnly", paged)
         self.assertFalse((self.project / "pwned").exists())
 
@@ -611,7 +700,7 @@ else:
         rows = self.run_log("--list", run).splitlines()
         self.assertEqual(len(rows), 2)
         self.assertTrue(all(str(run) in row for row in rows))
-        self.assertEqual(len(self.run_log("_sessions", run, "--query", "pi prompt").splitlines()), 1)
+        self.assertEqual(self.run_log("_sessions", run, "--query", "pi prompt").count("\0"), 1)
         self.assertEqual(self.run_log("_sessions", run, "--query", "First").splitlines(), [])
         # A project directory keeps its scope.
         self.assertEqual(len(self.run_log("--list", self.project).splitlines()), 3)
@@ -730,6 +819,66 @@ else:
             os.write(fd, b"\x1bi")  # Alt-I returns the same session
             until(rb"codex\r\n$")
 
+    def test_session_search_shows_matching_passage(self):
+        path = self.files[2]
+        with path.open("a") as out:
+            out.write(json.dumps({"type": "response_item", "payload": {
+                "type": "message", "role": "assistant", "content":
+                "İ" * 300 + " A useful Café reply " + "x" * 5000}}) + "\n")
+        for fallback in [False, True]:
+            if fallback:
+                path.write_text("42\n" + path.read_text())
+            row = self.run_log("_sessions", "--query", "needle useful", "--color=never")
+            self.assertIn("First codex prompt", row)
+            self.assertIn("A useful Café reply", row)
+            self.assertLess(len(row), 600)
+        with self.terminal_picker("--query", "needle", width=80) as (fd, until):
+            initial = until(rb"buried in the middle")
+            self.assertIn(b"First codex prompt", initial)
+            os.write(fd, b"\x1bm")
+            until(rb"buried in the middle")
+            os.write(fd, b"\x15")
+            until(rb"3/3", screen_check=lambda screen: "ToolOnly" not in str(screen.display))
+            os.write(fd, b"finalanswer")
+            until(rb"FinalAnswer")
+            os.write(fd, b"\x1bi")
+            until(rb"codex\r\n$")
+
+    def test_reset_empty_session_picker(self):
+        with self.terminal_picker("--agent", "pi", "--since", "2099-01-01",
+                                  "--query", "absent", width=80) as (fd, until):
+            initial = until(rb"No matching conversations")
+            self.assertIn(b"alt-r reset filters", initial)
+            os.write(fd, b"\x1br")
+            until(rb"3/3", screen_check=lambda screen:
+                  "all projects · all agents · all time" in str(screen.display)
+                  and "2099" not in str(screen.display))
+            os.write(fd, b"blankquery")
+            until(rb"No matching conversations")
+            os.write(fd, b"\x15")
+            until(rb"3/3")
+
+    def test_session_layout_and_search_hint(self):
+        with self.terminal_picker("--since", "2026-08-10", width=80, height=24) as (fd, until):
+            initial = until(rb"3/3")
+            self.assertIn(b"Conversations", initial)
+            self.assertIn(b"since 2026-08-10 00:00 UTC", initial)
+            self.assertIn(b"Search full transcripts", initial)
+            self.assertIn(b"alt-f agent", initial)
+            self.assertNotIn(b"2026-08-10 12:00", initial)
+            os.write(fd, b"\x1bm")
+            until(rb"2026-08-10 12:00", screen_check=lambda screen: any(
+                "First codex prompt" in line and "2026-08-10 12:00" in screen.display[i + 1]
+                for i, line in enumerate(screen.display[:-1])))
+            os.write(fd, b"\x13")
+            until(rb"Search titles")
+            os.write(fd, b"2026")
+            until(rb"0/3")
+            os.write(fd, b"\x15pi")
+            until(rb"1/3")
+            os.write(fd, b"\x1bi")
+            until(rb"pi\r\n$")
+
     def test_real_terminal_model_toggle_help_and_search(self):
         with self.files[2].open("a") as out:
             out.write(json.dumps({"type": "turn_context", "payload": {
@@ -776,12 +925,12 @@ else:
             until(rb"2/2")
             os.write(fd, b"\x01First codex ")  # Ctrl-A inserts at the start.
             edited = until(rb"1/1")
-            self.assertNotIn(b"all projects> ", edited)
+            self.assertNotIn(b"all projects ", edited)
             os.write(fd, b"\x05\x15prompt")  # Ctrl-E, then Ctrl-U.
             until(rb"2/2")
             os.write(fd, b"\x1bs")  # Alt-S includes the other project.
             broadened = until(rb"3/3")
-            self.assertIn(b"all projects> ", broadened)
+            self.assertIn(b"all projects ", broadened)
             os.write(fd, b"\x15claude")
             until(rb"1/1")
             os.write(fd, b"\x1bi")

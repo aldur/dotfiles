@@ -100,8 +100,13 @@ pub fn header(path: &Path) -> String {
 /// output goes to a file, a pager or glow, and all of them need markdown.
 fn header_from(session: &crate::model::Session) -> String {
     let when = scan::format_when(session.last_activity);
+    let title = if session.generated_title.is_empty() {
+        session.display_title()
+    } else {
+        &session.generated_title
+    };
     if !style::enabled() {
-        let mut md = format!("# {}\n\n", session.title);
+        let mut md = format!("# {}\n\n", title);
         md.push_str(&format!("- session: {}\n", session.id));
         if !session.model.is_empty() {
             md.push_str(&format!("- model: {}\n", session.model));
@@ -115,11 +120,11 @@ fn header_from(session: &crate::model::Session) -> String {
     }
     let label = |name: &str| style::dim(name);
     let mut out = format!("{} {}\n", label("session:"), session.id);
-    if !session.title.is_empty() {
+    if !title.is_empty() {
         out.push_str(&format!(
             "{} {}\n",
             label("title:  "),
-            style::bold(&crate::model::truncate(&session.title, 100))
+            style::bold(&crate::model::truncate(title, 100))
         ));
     }
     if !session.model.is_empty() {

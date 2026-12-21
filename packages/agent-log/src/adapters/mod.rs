@@ -5,11 +5,70 @@
 
 use serde_json::Value;
 
-use crate::model::{Block, Session, Turn};
+use crate::model::{flatten, Block, Session, Turn};
 
 pub mod claude;
 pub mod codex;
 pub mod pi;
+
+/// Check each block separately. Setup and the request can share a message.
+pub fn user_title(content: &Value) -> String {
+    match content {
+        Value::String(text) => flatten(request_text(text)),
+        Value::Array(parts) => parts
+            .iter()
+            .filter(|part| {
+                matches!(
+                    part.get("type").and_then(Value::as_str),
+                    None | Some("text" | "input_text")
+                )
+            })
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .map(request_text)
+            .map(flatten)
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    }
+}
+
+fn request_text(mut text: &str) -> &str {
+    loop {
+        text = text.trim();
+        match crate::context::prefix(text) {
+            Some(block) if crate::context::is_setup(block.tag) => text = block.rest,
+            // Claude records local commands and their output as user messages.
+            Some(block)
+                if block.complete
+                    && matches!(
+                        block.tag,
+                        "task-notification"
+                            | "scheduled-task"
+                            | "command-name"
+                            | "command-message"
+                            | "command-args"
+                            | "local-command-caveat"
+                            | "local-command-stdout"
+                            | "local-command-stderr"
+                    ) =>
+            {
+                text = block.rest;
+            }
+            _ => {
+                if text.starts_with("This session is being continued from a previous conversation that ran out of context.") {
+                    return "";
+                }
+                if text.starts_with("# Context from my IDE setup:") {
+                    return text
+                        .split_once("## My request for Codex:")
+                        .map_or(text, |(_, request)| request.trim());
+                }
+                return text;
+            }
+        }
+    }
+}
 
 fn content_text(content: &Value) -> String {
     match content {

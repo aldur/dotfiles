@@ -75,7 +75,7 @@ pub fn summarize(path: &str, records: &[Value], mtime: i64) -> Session {
                 if first_user.is_empty()
                     && message.get("role").and_then(Value::as_str) == Some("user")
                 {
-                    first_user = flatten(&message_text(message, false));
+                    first_user = super::user_title(&message["content"]);
                 }
             }
             _ => {}
@@ -94,6 +94,8 @@ pub fn summarize(path: &str, records: &[Value], mtime: i64) -> Session {
         },
         model,
         title: first_user,
+        excerpt: String::new(),
+        generated_title: String::new(),
     }
 }
 

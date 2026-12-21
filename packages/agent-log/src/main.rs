@@ -3,7 +3,7 @@
 //!
 //! This program reads the files, summarizes them and shows the text. fzf makes
 //! the selection. The key commands of fzf start this program again with the
-//! hidden subcommands that have a name with the prefix `_`. The prompt of fzf
+//! hidden subcommands that have a name with the prefix `_`. The input label of fzf
 //! holds the state of the picker. Thus no state files are necessary.
 
 use std::io::{IsTerminal, Write};
@@ -34,10 +34,13 @@ conversations of the current directory.
 
 Options:
   --all             Every project, not just the current directory
+  --include-empty   Include conversations without a user request
   --agent <name>    Only claude, pi or codex
+  -S, --since TIME  Last activity at or after TIME
+  -U, --until TIME  Last activity at or before TIME
   --query <text>    Start with this search
   --no-tools        Hide tool calls and results
-  --show-model      Show the model in conversation rows
+  --show-model      Show model (in the picker, use two lines per row)
   --newest          Take the most recent conversation and print it (no picker)
   --full            Print the whole conversation
   --turn <n>        Print turn n as numbered by --list (negative counts from the end)
@@ -46,13 +49,18 @@ Options:
   --color <when>    always, never or auto (default: auto; NO_COLOR is honoured)
   -h, --help        Show this help
 
+TIME is relative to launch (-30m, -6h, -3d, -2w) or UTC (YYYY-MM-DD or
+'YYYY-MM-DD HH:MM'). A date means midnight. Filters select conversations
+and keep all their turns. Example: agent-log --agent codex --since -3d
+
 Output: on a terminal, agent-log renders markdown with glow or bat, and
 --full uses a pager. In a pipe, the output is plain markdown.
 
 Search: exact by default. Each space-separated word must occur, in any case.
 A conversation matches on its title and all its text, including thinking and
-tool traffic. A turn matches on its own text. ctrl-s switches to the fuzzy
-search of fzf on the title or the turn text. The prompt shows the state.
+tool traffic. The picker shows a matching passage below the title.
+A turn matches on its own text. ctrl-s switches to the fuzzy
+search of fzf on the title or the turn text. The input label shows the filters.
 
 Rows are newest first. Printed turns and --full are in chronological order.
 No caches or indexes: every request reads the original transcripts.
@@ -60,7 +68,9 @@ No caches or indexes: every request reads the original transcripts.
 
 const SESSION_HELP: &str = "enter             open conversation
 alt-s             this project / all projects
-alt-m             show/hide model";
+alt-f             cycle agents (claude, codex, pi, all)
+alt-r             clear search and show all projects, agents and times
+alt-m             show/hide model and details below titles";
 const TURN_HELP: &str = "enter             print selected turns (or the focused turn)
 tab / shift-tab   mark/unmark turns";
 const COMMON_HELP: &str = "ctrl-o            print whole conversation and exit
@@ -88,8 +98,11 @@ fn usage() -> String {
 
 #[derive(Default)]
 struct Options {
+    include_empty: bool,
     all: bool,
     agent: Option<Agent>,
+    since: Option<i64>,
+    until: Option<i64>,
     newest: bool,
     full: bool,
     list: bool,
@@ -102,11 +115,11 @@ struct Options {
     target: Option<PathBuf>,
 }
 
-/// The state of a picker. The prompt shows it, for example
-/// `all projects · dialogue · fuzzy> `, and the key commands read it from
-/// `FZF_PROMPT`.
+/// The input label keeps the filter state between fzf commands.
 #[derive(Clone, Copy, Default)]
 struct State {
+    all_time: bool,
+    agent: Option<Agent>,
     turns: bool,
     all: bool,
     dialogue: bool,
@@ -115,12 +128,18 @@ struct State {
 }
 
 impl State {
-    fn prompt(self) -> String {
+    fn label(self) -> String {
         let mut words = vec![match (self.turns, self.all) {
             (true, _) => "turns",
             (false, true) => "all projects",
             (false, false) => "this project",
         }];
+        if !self.turns {
+            words.push(self.agent.map_or("all agents", Agent::name));
+            if self.all_time {
+                words.push("all time");
+            }
+        }
         for (on, word) in [
             (self.dialogue, "dialogue"),
             (self.fuzzy, "fuzzy"),
@@ -130,14 +149,15 @@ impl State {
                 words.push(word);
             }
         }
-        format!("{}> ", words.join(" · "))
+        format!(" {} ", words.join(" · "))
     }
 
-    fn parse(prompt: &str) -> Self {
-        let prompt = prompt.trim_end().trim_end_matches('>');
-        let words: Vec<&str> = prompt.split(" · ").map(str::trim).collect();
+    fn parse(label: &str) -> Self {
+        let words: Vec<&str> = label.split(" · ").map(str::trim).collect();
         let has = |word| words.contains(&word);
         State {
+            all_time: has("all time"),
+            agent: words.iter().find_map(|word| Agent::parse(word)),
             turns: has("turns"),
             all: has("all projects"),
             dialogue: has("dialogue"),
@@ -147,8 +167,8 @@ impl State {
     }
 
     fn current() -> Self {
-        std::env::var("FZF_PROMPT")
-            .map(|prompt| Self::parse(&prompt))
+        std::env::var("FZF_INPUT_LABEL")
+            .map(|label| Self::parse(&label))
             .unwrap_or_default()
     }
 }
@@ -178,7 +198,45 @@ fn fail(message: &str) -> ! {
     std::process::exit(2);
 }
 
+fn time_bound(value: &str, now: i64) -> Option<i64> {
+    if let Some(seconds) = value.strip_prefix('@') {
+        return seconds.parse().ok();
+    }
+    if let Some(offset) = value.strip_prefix('-') {
+        let scale = match offset.as_bytes().last()? {
+            b'm' => 60,
+            b'h' => 3600,
+            b'd' => 86400,
+            b'w' => 604_800,
+            _ => return None,
+        };
+        let count = &offset[..offset.len() - 1];
+        if !count.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        return now.checked_sub(count.parse::<i64>().ok()?.checked_mul(scale)?);
+    }
+    let date = match value.len() {
+        10 => format!("{value} 00:00"),
+        16 => value.to_string(),
+        _ => return None,
+    };
+    let seconds = adapters::parse_timestamp(&format!("{date}:00"))?;
+    (scan::format_when(seconds) == date).then_some(seconds)
+}
+
+fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
 fn parse_args(args: &[String]) -> Options {
+    let now = now_seconds();
+    let bound = |value: &str| {
+        time_bound(value, now).unwrap_or_else(|| fail(&format!("invalid time: {value}")))
+    };
     let mut opts = Options::default();
     let mut index = 0;
     while index < args.len() {
@@ -194,6 +252,7 @@ fn parse_args(args: &[String]) -> Options {
                 emit(&usage());
                 std::process::exit(0);
             }
+            "--include-empty" => opts.include_empty = true,
             "--all" => opts.all = true,
             "--newest" => opts.newest = true,
             "--full" => opts.full = true,
@@ -206,6 +265,8 @@ fn parse_args(args: &[String]) -> Options {
             other if other.starts_with("--color=") => {
                 opts.color = Some(other.trim_start_matches("--color=").to_string())
             }
+            "-S" | "--since" => opts.since = Some(bound(&next())),
+            "-U" | "--until" => opts.until = Some(bound(&next())),
             "--agent" => {
                 let name = next();
                 opts.agent = Some(
@@ -228,6 +289,13 @@ fn parse_args(args: &[String]) -> Options {
             }
         }
         index += 1;
+    }
+    if opts
+        .since
+        .zip(opts.until)
+        .is_some_and(|(start, end)| start > end)
+    {
+        fail("--since must not be later than --until");
     }
     opts
 }
@@ -284,26 +352,44 @@ fn collect_sessions(
         scan::find_jsonl_filtered(&root, candidates.as_deref(), &mut paths);
     }
     let here = cwd.to_string_lossy();
-    scan::summarize_all(
+    let mut sessions = scan::summarize_all(
         &paths,
         opts.agent,
         &scan::search_terms(&opts.query),
         (!all).then_some(here.as_ref()),
-    )
+    );
+    sessions.retain(|s| {
+        (opts.include_empty || !s.title.is_empty())
+            && opts.since.is_none_or(|start| s.last_activity >= start)
+            && opts.until.is_none_or(|end| s.last_activity <= end)
+    });
+    sessions
 }
 
 #[derive(Clone, Copy)]
-enum SessionLayout {
-    Picker,
+enum SessionLayout<'a> {
+    Picker(&'a [String]),
     List { show_model: bool },
+}
+
+fn activity_age(seconds: i64) -> String {
+    match seconds {
+        ..=59 => "now".into(),
+        60..=3599 => format!("{}m ago", seconds / 60),
+        3600..=86_399 => format!("{}h ago", seconds / 3600),
+        86_400..=604_799 => format!("{}d ago", seconds / 86_400),
+        604_800..=31_535_999 => format!("{}w ago", seconds / 604_800),
+        _ => format!("{}y ago", seconds / 31_536_000),
+    }
 }
 
 /// Search full text on demand. Keep paths and IDs in fields 2 and 4.
 fn session_rows(
     sessions: &[model::Session],
     show_project: bool,
-    layout: SessionLayout,
+    layout: SessionLayout<'_>,
 ) -> Vec<String> {
+    let now = now_seconds();
     let model_width = sessions
         .iter()
         .map(|s| model::flatten(&s.model).chars().count())
@@ -316,34 +402,58 @@ fn session_rows(
             let project = if show_project {
                 let name = Path::new(&s.cwd)
                     .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                format!("{} ", style::dim(&format!("[{name}]")))
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let name =
+                    if matches!(layout, SessionLayout::Picker(_)) && name.chars().count() > 18 {
+                        format!("{}…", model::truncate(&name, 17))
+                    } else {
+                        name.into_owned()
+                    };
+                style::dim(&format!("[{name}] "))
             } else {
                 String::new()
             };
-            let prefix = format!(
-                "{}  {} {}",
-                style::dim(&scan::format_when(s.last_activity)),
-                style::dim(&format!("{:<6}", s.agent)),
-                project
-            );
             let name = model::flatten(&s.model);
-            let name = if name.is_empty() { "?" } else { &name };
-            let model_label = format!("[{name}]");
-            let model = style::dim(&format!("{model_label:<width$} ", width = model_width + 2));
+            let when = scan::format_when(s.last_activity);
+            let agent = style::dim(&format!("{:<6}", s.agent));
             match layout {
-                SessionLayout::Picker => {
-                    // Separate fields let fzf hide the model without a reload.
-                    format!("{prefix}\t{}\t{}\t{}\t{model}", s.path, s.title, s.id)
+                SessionLayout::Picker(terms) => {
+                    let mut title = s.display_title().to_owned();
+                    let mut snippet = String::new();
+                    if !s.excerpt.is_empty() {
+                        let hit = excerpt(&s.excerpt, terms);
+                        if s.excerpt == title {
+                            title = hit;
+                        } else {
+                            snippet = format!("\n {} {hit}", style::dim("↳"));
+                        }
+                    }
+                    let age = style::dim(&format!("{:<7}", activity_age(now - s.last_activity)));
+                    let model = if name.is_empty() {
+                        String::new()
+                    } else {
+                        style::dim(&format!("[{name}] "))
+                    };
+                    let details = format!("{}  {agent} {model}{project}", style::dim(&when));
+                    format!(
+                        "{age}  {agent} {project}\t{}\t{title}\t{}\t{details}\t{snippet}",
+                        s.path, s.id
+                    )
                 }
-                SessionLayout::List { show_model } => format!(
-                    "{prefix}{}{}\t{}\t\t{}",
-                    if show_model { &model } else { "" },
-                    s.title,
-                    s.path,
-                    s.id
-                ),
+                SessionLayout::List { show_model } => {
+                    let name = if name.is_empty() { "?" } else { &name };
+                    let label = format!("[{name}]");
+                    let model = style::dim(&format!("{label:<width$} ", width = model_width + 2));
+                    format!(
+                        "{}  {agent} {project}{}{}\t{}\t\t{}",
+                        style::dim(&when),
+                        if show_model { &model } else { "" },
+                        s.display_title(),
+                        s.path,
+                        s.id
+                    )
+                }
             }
         })
         .collect()
@@ -528,7 +638,7 @@ enum Picker {
 }
 
 /// The commands that a picker gives to fzf. `rows` gets the query and reads
-/// the state from the prompt. `conversation` is the transcript, as a path or
+/// the state from the input label. `conversation` is the transcript, as a path or
 /// as a field of the focused row.
 struct Commands {
     rows: String,
@@ -560,16 +670,27 @@ fn run_fzf(
     let (help, footer, hidden, tools) = match picker {
         Picker::Sessions => (
             SESSION_HELP,
-            "enter open",
+            "enter open   alt-f agent   alt-s scope   alt-m layout",
             ",hidden",
             "refresh-preview".to_string(),
         ),
         Picker::Turns => (
             TURN_HELP,
-            "enter print",
+            "enter print   tab mark   ctrl-t tools   alt-e details",
             "",
             format!("reload({})+first", commands.rows),
         ),
+    };
+    let footer = format!("{footer}\nalt-p preview   ctrl-s mode   ctrl-/ help   esc close");
+    let empty = match picker {
+        Picker::Sessions => "No matching conversations\nctrl-u clear query   alt-r reset filters",
+        Picker::Turns => "No matching turns.  ctrl-u clear query",
+    };
+    // fzf cancels the previous reload when a new character arrives.
+    let delay = if picker == Picker::Sessions {
+        "sleep 0.06; exec "
+    } else {
+        ""
     };
     let mut child = Command::new("fzf")
         .args([
@@ -579,20 +700,19 @@ fn run_fzf(
             "--delimiter=\t",
             "--no-sort",
             "-i",
-            "--nth=-1",
             "--no-wrap",
             "--no-hscroll",
             "--info=inline-right",
             "--no-separator",
-            "--padding=1,2",
+            "--border=top",
+            "--border-label-pos=2",
+            "--padding=1,1,0",
             "--gap=0",
-            "--tabstop=2",
-            "--pointer=›",
+            "--pointer=▌",
             "--marker=●",
-            "--color=fg+:-1,bg+:-1,prompt:-1,header:dim,footer:dim",
-            "--ghost=Search · newest first",
+            "--color=fg+:cyan:bold,bg+:-1,pointer:cyan,prompt:-1,header:dim,label:bold,footer:dim",
             "--header-first",
-            "--footer-border=none",
+            "--footer-border=top",
             "--print-query",
             "--bind=start:hide-header+first",
             "--bind=f1:toggle-header",
@@ -610,19 +730,24 @@ fn run_fzf(
             "--wrap-sign=↳ ",
             "--ellipsis=…",
         ])
-        .arg(format!("--prompt={}", state.prompt()))
+        .arg("--prompt=› ")
+        .arg("--input-border=top")
+        .arg("--input-label-pos=2")
+        .arg(format!("--input-label={}", state.label()))
+        .arg("--bind=ctrl-u:clear-query")
         .arg(format!("--query={query}"))
         .args(state.fuzzy.then_some("--bind=start:+unbind(change)"))
         .args((!state.fuzzy).then_some("--disabled"))
         .arg(format!("--header={help}\n{COMMON_HELP}"))
+        .arg(format!("--footer={footer}"))
         .arg(format!(
-            "--footer={footer} · ctrl-o print all · alt-a page · ctrl-s fuzzy · ctrl-/ help"
+            "--bind=result-final:transform-footer:if [ \"$FZF_MATCH_COUNT\" = 0 ]; then echo '{empty}'; else echo '{footer}'; fi"
         ))
         .arg(format!("--preview={}", commands.preview))
         .arg(format!(
-            "--preview-window=right,55%,wrap,border-left{hidden},<60(down,50%,border-top{hidden})"
+            "--preview-window=right,55%,wrap,border-left{hidden},<74(down,50%,border-top{hidden})"
         ))
-        .arg(format!("--bind=change:reload({})", commands.rows))
+        .arg(format!("--bind=change:reload({delay}{})", commands.rows))
         .arg(format!(
             "--bind=ctrl-s:transform({exe} _toggle fuzzy)+reload({})",
             commands.rows
@@ -651,8 +776,13 @@ fn run_fzf(
         .unwrap_or_else(|e| fail(&format!("cannot run fzf: {e}")));
     {
         let stdin = child.stdin.as_mut().expect("piped");
+        let end = if picker == Picker::Sessions {
+            '\0'
+        } else {
+            '\n'
+        };
         for row in rows {
-            if writeln!(stdin, "{row}").is_err() {
+            if write!(stdin, "{row}{end}").is_err() {
                 break;
             }
         }
@@ -662,7 +792,7 @@ fn run_fzf(
         return None;
     }
     // `--print-query` writes the query first. `_accept` adds the key and the
-    // prompt. The selected rows follow.
+    // input label. The selected rows follow.
     let text = String::from_utf8_lossy(&output.stdout);
     let mut lines = text.lines().map(str::to_string);
     let query = lines.next()?;
@@ -677,7 +807,7 @@ fn run_fzf(
     })
 }
 
-/// The key commands of fzf. They read the state from `FZF_PROMPT`.
+/// The key commands of fzf. They read the state from `FZF_INPUT_LABEL`.
 fn hidden_command(argv: &[String]) {
     let arg = |index: usize, name: &str| -> String {
         argv.get(index)
@@ -689,6 +819,11 @@ fn hidden_command(argv: &[String]) {
         "_sessions" => {
             let mut opts = parse_args(&argv[1..]);
             opts.all |= state.all;
+            if state.all_time {
+                opts.since = None;
+                opts.until = None;
+            }
+            opts.agent = state.agent.or(opts.agent);
             if state.fuzzy {
                 // fzf filters the titles itself.
                 opts.query.clear();
@@ -699,7 +834,10 @@ fn hidden_command(argv: &[String]) {
                 .clone()
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
             let (sessions, all) = find_sessions(&opts, &cwd);
-            emit_rows(&session_rows(&sessions, all, SessionLayout::Picker));
+            let terms = scan::search_terms(&opts.query);
+            for row in session_rows(&sessions, all, SessionLayout::Picker(&terms)) {
+                emit(&format!("{row}\0"));
+            }
         }
         "_turns" => {
             let opts = parse_args(&argv[1..]);
@@ -746,6 +884,21 @@ fn hidden_command(argv: &[String]) {
         "_toggle" => {
             let mut next = state;
             let extra = match arg(1, "state").as_str() {
+                "reset" => {
+                    next.agent = None;
+                    next.all = true;
+                    next.all_time = true;
+                    "+change-border-label( Conversations )"
+                }
+                "agent" => {
+                    next.agent = match state.agent {
+                        None => Some(Agent::Claude),
+                        Some(Agent::Claude) => Some(Agent::Codex),
+                        Some(Agent::Codex) => Some(Agent::Pi),
+                        Some(Agent::Pi) => None,
+                    };
+                    ""
+                }
                 "all" => {
                     next.all = !next.all;
                     ""
@@ -770,15 +923,21 @@ fn hidden_command(argv: &[String]) {
                 }
                 other => fail(&format!("unknown state: {other}")),
             };
-            emit(&format!("change-prompt({}){extra}", next.prompt()));
+            emit(&format!("change-input-label({}){extra}", next.label()));
+            if next.fuzzy != state.fuzzy && !next.turns {
+                emit(if next.fuzzy {
+                    "+change-ghost(Search titles)"
+                } else {
+                    "+change-ghost(Search full transcripts)"
+                });
+            }
         }
         "_accept" => {
             // fzf writes these lines after the query and before the rows.
-            let prompt = std::env::var("FZF_PROMPT").unwrap_or_default();
             emit(&format!(
                 "print({})+print({})+accept",
                 arg(1, "key"),
-                prompt.trim_end()
+                state.label().trim()
             ));
         }
         other => fail(&format!("unknown command: {other}")),
@@ -816,6 +975,8 @@ fn main() {
     // The turn picker continues the state and the query of the conversation
     // picker.
     let mut state = State {
+        all_time: opts.since.is_none() && opts.until.is_none(),
+        agent: opts.agent,
         all: opts.all,
         dialogue: opts.no_tools,
         ..State::default()
@@ -840,9 +1001,9 @@ fn main() {
                 ));
                 return;
             }
-            if sessions.is_empty() {
+            if sessions.is_empty() && opts.newest {
                 eprintln!(
-                    "agent-log: no conversations recorded for {} (try --all)",
+                    "agent-log: no matching conversations for {} (check filters or try --all)",
                     cwd.display()
                 );
                 std::process::exit(1);
@@ -851,24 +1012,36 @@ fn main() {
                 PathBuf::from(&sessions[0].path)
             } else {
                 state.all = all;
-                let rows = session_rows(&sessions, all, SessionLayout::Picker);
-                // fzf applies --nth to the output of the template. The tab
-                // makes the title the last field, thus the fuzzy search
-                // ignores the date, the agent and the model.
+                let rows = session_rows(&sessions, all, SessionLayout::Picker(&terms));
+                // NUL separates records so fzf can show multiple lines.
+                // Field 2 of each layout is the title for fuzzy search.
+                let compact = "{1}\t{3}{6}";
+                let details = "\t{3}\t\n {5}{6}";
                 let (fields, alternate_fields) = if opts.show_model {
-                    ("{1}{5}\t{3}", "{1}\t{3}")
+                    (details, compact)
                 } else {
-                    ("{1}\t{3}", "{1}{5}\t{3}")
+                    (compact, details)
                 };
+                // Keep the same time limits when fzf reloads the rows.
+                let mut rows_command = format!(
+                    "{} _sessions {}",
+                    shell_quote(&exe),
+                    shell_quote(&cwd.to_string_lossy())
+                );
+                if opts.include_empty {
+                    rows_command.push_str(" --include-empty");
+                }
+                let mut label = String::from("Conversations");
+                if let Some(start) = opts.since {
+                    label.push_str(&format!("  ·  since {} UTC", scan::format_when(start)));
+                    rows_command.push_str(&format!(" --since @{start}"));
+                }
+                if let Some(end) = opts.until {
+                    label.push_str(&format!("  ·  until {} UTC", scan::format_when(end)));
+                    rows_command.push_str(&format!(" --until @{end}"));
+                }
                 let commands = Commands {
-                    rows: format!(
-                        "{} _sessions {}{} --query {{q}}",
-                        shell_quote(&exe),
-                        shell_quote(&cwd.to_string_lossy()),
-                        opts.agent
-                            .map(|a| format!(" --agent {}", a.name()))
-                            .unwrap_or_default()
-                    ),
+                    rows: format!("{rows_command} --query {{q}}"),
                     preview: format!("{} _preview {{2}} --color=always", shell_quote(&exe)),
                     conversation: "{2}".into(),
                 };
@@ -880,8 +1053,24 @@ fn main() {
                     &opts.query,
                     &commands,
                     &[
+                        format!("--border-label= {label} "),
+                        "--ghost=Search full transcripts".into(),
+                        "--tabstop=1".into(),
+                        "--nth=2".into(),
+                        "--read0".into(),
+                        "--accept-nth=1..4".into(),
+                        format!(
+                            "--bind=alt-r:transform({} _toggle reset)+clear-query+reload({})",
+                            shell_quote(&exe),
+                            commands.rows
+                        ),
                         format!("--with-nth={fields}"),
                         format!("--bind=alt-m:change-with-nth({alternate_fields}|{fields})"),
+                        format!(
+                            "--bind=alt-f:transform({} _toggle agent)+reload({})",
+                            shell_quote(&exe),
+                            commands.rows
+                        ),
                         format!(
                             "--bind=alt-s:transform({} _toggle all)+reload({})",
                             shell_quote(&exe),
@@ -993,9 +1182,13 @@ fn main() {
         &query,
         &commands,
         &[
+            "--border-label= Turns ".into(),
+            "--ghost=Search turns".into(),
+            "--tabstop=2".into(),
+            "--nth=-1".into(),
+            "--multi".into(),
             // Hide the internal record key, not the searchable body.
             "--with-nth=2,3,4".into(),
-            "--multi".into(),
             // Select a row above the cursor. This is the opposite of tab.
             "--bind=shift-tab:toggle+up".into(),
         ],

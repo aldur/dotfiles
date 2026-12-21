@@ -32,8 +32,13 @@ pub fn is_setup(tag: &str) -> bool {
 pub fn prefix(text: &str) -> Option<Context<'_>> {
     let mut text = text.trim_start();
     let mut heading = None;
-    if text.starts_with("# AGENTS.md instructions for ") {
+    if text.starts_with("# AGENTS.md instructions") {
         let (title, body) = text.split_once('\n')?;
+        if title.trim_end() != "# AGENTS.md instructions"
+            && !title.starts_with("# AGENTS.md instructions for ")
+        {
+            return None;
+        }
         heading = Some(title);
         text = body.trim_start();
         if !text.starts_with("<INSTRUCTIONS>") {

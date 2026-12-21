@@ -18,49 +18,6 @@ use crate::model::{flatten, Block, Session, Turn};
 
 use super::{clock, content_text, message_blocks, parse_timestamp};
 
-/// A display title, not a filter on the transcript. Codex injects setup as
-/// user-role text, sometimes in the same content array as the real request.
-/// Inspect blocks separately so setup cannot swallow the following request.
-pub fn user_title(content: &Value) -> String {
-    match content {
-        Value::String(text) => flatten(request_text(text)),
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|part| part.get("text").and_then(Value::as_str))
-            .map(request_text)
-            .map(flatten)
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(" "),
-        _ => String::new(),
-    }
-}
-
-fn request_text(mut text: &str) -> &str {
-    loop {
-        text = text.trim();
-        match crate::context::prefix(text) {
-            Some(block) if crate::context::is_setup(block.tag) => text = block.rest,
-            _ => {
-                if text.starts_with("# Context from my IDE setup:") {
-                    return text
-                        .split_once("## My request for Codex:")
-                        .map_or(text, |(_, request)| request.trim());
-                }
-                return text;
-            }
-        }
-    }
-}
-
-pub fn session_title(first_user: String) -> String {
-    if first_user.is_empty() {
-        "(no user request yet)".to_owned()
-    } else {
-        first_user
-    }
-}
-
 /// The type and the text of one payload. The result is None if the payload
 /// has no text.
 pub(super) fn payload_parts(payload: &Value) -> Option<(String, String)> {
@@ -144,7 +101,7 @@ pub fn summarize(path: &str, records: &[Value], mtime: i64) -> Session {
             && payload.get("type").and_then(Value::as_str) == Some("message")
             && payload.get("role").and_then(Value::as_str) == Some("user")
         {
-            first_user = user_title(&payload["content"]);
+            first_user = super::user_title(&payload["content"]);
         }
     }
 
@@ -159,7 +116,9 @@ pub fn summarize(path: &str, records: &[Value], mtime: i64) -> Session {
             mtime
         },
         model,
-        title: session_title(first_user),
+        title: first_user,
+        excerpt: String::new(),
+        generated_title: String::new(),
     }
 }
 

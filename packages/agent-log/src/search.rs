@@ -39,9 +39,10 @@ impl<'a> Query<'a> {
         // sides of a word.
         // These are the only non-ASCII scalars whose lowercase introduces an
         // ASCII character. The exhaustive test below guards Unicode updates.
+        // C1 controls start with byte 0xc2 in UTF-8.
         line.contains('\u{212a}')
             || line.contains('\u{0130}')
-            || line.contains(|c| matches!(c, '\u{7f}'..='\u{9f}'))
+            || memchr::memchr2(0x7f, 0xc2, line.as_bytes()).is_some()
             || memchr::memmem::find(line.as_bytes(), b"\\u").is_some()
             || memchr::memmem::find(line.as_bytes(), b"\\b").is_some()
             || memchr::memmem::find(line.as_bytes(), b"\\f").is_some()
@@ -65,6 +66,7 @@ pub struct Matches<'a, 'q> {
     query: &'q Query<'a>,
     found: Vec<bool>,
     remaining: usize,
+    excerpt: String,
 }
 
 impl<'a, 'q> Matches<'a, 'q> {
@@ -73,6 +75,7 @@ impl<'a, 'q> Matches<'a, 'q> {
             query,
             found: vec![false; query.terms.len()],
             remaining: query.terms.len(),
+            excerpt: String::new(),
         }
     }
 
@@ -81,11 +84,20 @@ impl<'a, 'q> Matches<'a, 'q> {
             return;
         }
         let lower = text.to_lowercase();
+        let mut first = usize::MAX;
         for (term, found) in self.query.terms.iter().zip(&mut self.found) {
-            if !*found && lower.contains(term) {
+            if *found {
+                continue;
+            }
+            if let Some(at) = lower.find(term) {
+                first = first.min(at);
                 *found = true;
                 self.remaining -= 1;
             }
+        }
+        if self.remaining == 0 {
+            // Keep the passage that contributes the last missing search term.
+            self.excerpt = passage(text, first);
         }
     }
 
@@ -102,10 +114,40 @@ impl<'a, 'q> Matches<'a, 'q> {
     /// The title can come from metadata, such as an AI title. The other
     /// metadata does not match: the agent, the cwd or the date agree with
     /// most sessions of a project, and the rows then seem unrelated.
-    pub fn finish(mut self, session: &Session) -> bool {
+    pub fn finish(mut self, mut session: Session) -> Option<Session> {
         self.text(&session.title);
-        self.remaining == 0
+        self.text(&session.generated_title);
+        if self.remaining != 0 {
+            return None;
+        }
+        session.excerpt = self.excerpt;
+        Some(session)
     }
+}
+
+/// Keep a short part of large tool results. The offset is in lowercase text.
+fn passage(text: &str, offset: usize) -> String {
+    let mut lower = 0;
+    let at = text
+        .char_indices()
+        .find(|(_, ch)| {
+            lower += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+            lower > offset
+        })
+        .map_or(0, |(index, _)| index);
+    let start = text[..at]
+        .char_indices()
+        .rev()
+        .nth(23)
+        .map_or(0, |(i, _)| i);
+    let mut result = crate::model::truncate(&text[start..], 200);
+    if start + result.len() < text.len() {
+        result.push('…');
+    }
+    if start > 0 {
+        result.insert(0, '…');
+    }
+    result
 }
 
 /// The byte ranges in `text` that match a term, sorted and merged. The

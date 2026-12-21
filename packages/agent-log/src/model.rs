@@ -55,9 +55,21 @@ pub struct Session {
     /// sorts on it. If the format records no time, use the file time.
     pub last_activity: i64,
     pub model: String,
-    /// The recorded title. If the format records no title, use the first
-    /// message of the user.
+    /// The first user request for the picker.
     pub title: String,
+    /// The latest ai-title from Claude, if available.
+    pub generated_title: String,
+    pub excerpt: String,
+}
+
+impl Session {
+    pub fn display_title(&self) -> &str {
+        if self.title.is_empty() {
+            "(no user request yet)"
+        } else {
+            &self.title
+        }
+    }
 }
 
 /// Put a multi-line text on one line and remove the control sequences.
