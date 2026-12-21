@@ -47,11 +47,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1794088965,
-        "narHash": "sha256-/OBeXGKsBiMXTBza4AQUZhAZjoiwP7wOS96TKl37SzY=",
+        "lastModified": 1797861394,
+        "narHash": "sha256-HJBGo+0cuI1MhlTF9ZDwRzIsO9FKojzcaTp1LPcLOzM=",
         "owner": "aldur",
         "repo": "clipshare",
-        "rev": "f48c77d8b6e310be16976723de5a5e549a001d7e",
+        "rev": "b75367725ec5cf80e6d3694990760942fd3b43f5",
         "type": "github"
       },
       "original": {
