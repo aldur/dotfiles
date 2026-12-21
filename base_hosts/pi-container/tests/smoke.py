@@ -18,6 +18,7 @@ import tarfile
 import tempfile
 import threading
 import time
+from urllib.parse import urlparse
 
 import zstandard
 
@@ -89,6 +90,25 @@ LLAMA_CATALOG = json.dumps({"llama.cpp": {"checkedAt": 0, "models": [{
     "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
     "contextWindow": 65536, "maxTokens": 65536,
 }]}})
+
+
+def contains_expected_example_url(messages):
+    def iter_strings(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for nested in value.values():
+                yield from iter_strings(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                yield from iter_strings(nested)
+
+    for text in iter_strings(messages):
+        for token in text.split():
+            parsed = urlparse(token.strip(".,;:()[]{}<>\"'"))
+            if parsed.scheme == "https" and parsed.hostname == "example.invalid" and parsed.path == "/":
+                return True
+    return False
 
 
 class Inference(http.server.BaseHTTPRequestHandler):
@@ -186,7 +206,7 @@ test -z "${UNRELATED_API_KEY+x}"
                                            "arguments": '{"query":"sandbox smoke","provider":"tavily"}'}})
         else:
             if web_tools:
-                assert "https://example.invalid/" in json.dumps(request["messages"]), request["messages"]
+                assert contains_expected_example_url(request["messages"]), request["messages"]
             answer = "inference works"
             if "second interactive smoke" in json.dumps(request["messages"]):
                 answer += " again"
