@@ -101,6 +101,6 @@ in
       playwright-lazy = null;
       pi-coding-agent = piRuntime;
     }
-    // lib.optionalAttrs offline { tavily-cli = null; }
+    // lib.optionalAttrs offline { plugins = removeAttrs pkgs.pi.plugins [ "pi-web-access" ]; }
   );
 }

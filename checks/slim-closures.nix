@@ -45,7 +45,7 @@ let
     remarks = 700;
     llm = 510; # the flake alias of llmWithPlugins
     llmWithPlugins = 510;
-    # Pi includes Tavily and the lazy browser launcher, without Chromium.
+    # Pi includes pi-web-access and the lazy browser launcher, without Chromium.
     # Keep the ARM allowance until a native measurement is available.
     pi = if stdenv.hostPlatform.isAarch64 then 1400 else 750;
     pi-coding-agent = 365;

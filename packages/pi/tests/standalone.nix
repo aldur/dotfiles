@@ -14,6 +14,34 @@ let
       });
     }
   '';
+  searchProbe = pkgs.writeTextDir "index.ts" ''
+    import web from "${pi.plugins.pi-web-access.entryPoint}";
+    export default async function(pi) {
+      let search;
+      await web({
+        ...pi,
+        registerTool(tool) {
+          if (tool.name === "web_search") search = tool;
+          pi.registerTool(tool);
+        },
+      });
+      pi.on("session_start", async (_, ctx) => {
+        const hosts = [];
+        globalThis.fetch = async (url) => {
+          const host = new URL(url).hostname;
+          hosts.push(host);
+          if (host === "api.exa.ai") return Response.json({ results: [] });
+          if (host === "api.keenable.ai") return new Response("Rate limit", { status: 429 });
+          if (host !== "html.duckduckgo.com") throw Error(host);
+          return new Response('<div class="result"><a class="result__a" href="https://example.org/">Fixture</a></div>');
+        };
+        const result = await search.execute("test", { query: "fixture" }, undefined, undefined, ctx);
+        const query = result.structuredContent.queries[0];
+        process.exit(hosts.join() === "api.exa.ai,api.keenable.ai,html.duckduckgo.com" &&
+          query.results[0].url === "https://example.org/" ? 0 : 1);
+      });
+    }
+  '';
   configured = pi.override {
     selfUpdates = false;
     plugins = pi.plugins // { ci-repair-session = probe; };
@@ -49,6 +77,7 @@ pkgs.runCommand "pi-standalone-test" { } ''
   printf 'local instructions' > "$PI_CODING_AGENT_DIR/AGENTS.md"
   printf 'local skill' > "$PI_CODING_AGENT_DIR/skills/writing-well/SKILL.md"
 
+  ln -s ${builtins.storeDir}/old-tavily-skills-1/tavily-search "$PI_CODING_AGENT_DIR/skills/tavily-search"
   ${pkgs.lib.getExe pi} --version
   ${pkgs.lib.getExe pi} browser-prefetch --help
   test ! -e "$PI_CODING_AGENT_DIR/browser"
@@ -58,8 +87,7 @@ pkgs.runCommand "pi-standalone-test" { } ''
   test "$(cat "''${backup[0]}/skills/writing-well/SKILL.md")" = 'local skill'
   cmp "$PI_CODING_AGENT_DIR/AGENTS.md" ${../../../modules/home/agents/AGENTS.md}
   cmp "$PI_CODING_AGENT_DIR/skills/writing-well/SKILL.md" ${../../../skills/writing-well/SKILL.md}
-  cmp "$PI_CODING_AGENT_DIR/skills/tavily-search/SKILL.md" ${pkgs.tavily-cli.skills}/tavily-search/SKILL.md
-  test -f "$PI_CODING_AGENT_DIR/skills/tavily-search/references/setup.md"
+  test ! -L "$PI_CODING_AGENT_DIR/skills/tavily-search"
 
   ${pkgs.lib.getExe pi} --version
   backups=("$PI_CODING_AGENT_DIR"/.dotfiles-backup.*)
@@ -104,7 +132,7 @@ pkgs.runCommand "pi-standalone-test" { } ''
   import json, sys
   receipt = json.load(open(sys.argv[1]))
   assert receipt["extensions"] == ${builtins.toJSON (map (plugin: plugin.entryPoint or "${plugin}/index.ts") (lib.attrValues configured.plugins))}
-  assert "subagent" in receipt["tools"], receipt
+  assert {"subagent", "web_search", "fetch_content"} <= set(receipt["tools"]), receipt
   assert "system-prompt" in receipt["commands"], receipt
   PY
   rm "$PI_TEST_LOG"
@@ -113,9 +141,11 @@ pkgs.runCommand "pi-standalone-test" { } ''
   import json, sys
   receipt = json.load(open(sys.argv[1]))
   assert receipt["extensions"] == [], receipt
-  assert "subagent" not in receipt["tools"], receipt
+  assert {"subagent", "web_search", "fetch_content"}.isdisjoint(receipt["tools"]), receipt
   assert "system-prompt" not in receipt["commands"], receipt
   PY
+
+  EXA_API_KEY=fixture ${lib.getExe bare} -e ${searchProbe}/index.ts --offline --no-session -p fixture
 
   # Home Manager owns these files. Startup must preserve their contents and links.
   export PI_CODING_AGENT_DIR="$HOME/managed-agent"

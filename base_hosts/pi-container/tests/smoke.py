@@ -141,9 +141,7 @@ class Inference(http.server.BaseHTTPRequestHandler):
         mounts = "check mounts" in json.dumps(request["messages"])
         scratch = "scratch workspace" in json.dumps(request["messages"])
         web_tools = "check web tools" in json.dumps(request["messages"])
-        marker = "output/verified" if mounts else "workspace/agent.txt"
-        if web_tools:
-            marker = "workspace/web-tools.json"
+        marker = "output/verified" if mounts or web_tools else "workspace/agent.txt"
         marker = self.server.home / "workspace/agent.txt" if scratch else self.server.root / marker
         if (request.get("tools") and not marker.exists()
                 and not any(message.get("role") == "tool" for message in request["messages"])):
@@ -176,13 +174,19 @@ printf verified > /output/verified
                     arguments["command"] += r'''
 test "$TAVILY_API_KEY" = tvly-fixture
 test -z "${UNRELATED_API_KEY+x}"
-tvly search 'sandbox smoke' --json > /workspace/web-tools.json
 '''
             events = [
                 {"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "call_tool", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]}, "finish_reason": None}]},
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
             ]
+            if web_tools:
+                calls = events[0]["choices"][0]["delta"]["tool_calls"]
+                calls.append({"index": 1, "id": "call_search", "type": "function",
+                              "function": {"name": "web_search",
+                                           "arguments": '{"query":"sandbox smoke","provider":"tavily"}'}})
         else:
+            if web_tools:
+                assert "https://example.invalid/" in json.dumps(request["messages"]), request["messages"]
             answer = "inference works"
             if "second interactive smoke" in json.dumps(request["messages"]):
                 answer += " again"
@@ -406,7 +410,7 @@ for tool in bat btop htop curl dig fd file jq less pv rg tmux age tree totp-cli 
     assert "playwright-lazy" not in json.loads((state / "mcp.json").read_text()).get("mcpServers", {})
     browser = run("pi", "browser-prefetch", success=False)
     assert "Browser support is disabled" in browser.stderr, browser.stderr
-    run("/bin/bash", "-c", f'test {"!" if offline else ""} -f "$HOME/.pi/agent/skills/tavily-search/SKILL.md"')
+    assert not (state / "skills/tavily-search").exists()
     # Nix owns declared keys; undeclared preferences survive later starts.
     custom_keybindings = {"tui.editor.cursorUp": ["ctrl+k"], "app.session.new": ["ctrl+alt+n"]}
     (state / "keybindings.json").write_text(json.dumps(custom_keybindings))
@@ -500,18 +504,16 @@ exec pi-yolo --models 'llama.cpp/*' -p --no-session --no-tools --no-skills --no-
                 metadata = root / "workspace/repository/.git/config"
                 original_config = metadata.read_bytes()
                 run("--env", "PI_OPENAI_BASE_URL", "--env", "PI_OPENAI_API_KEY",
-                    "--env", "TAVILY_API_BASE_URL", "--env", "TAVILY_API_KEY",
+                    "--env", "TAVILY_BASE_URL", "--env", "TAVILY_API_KEY",
                     "--ro", "/reference", "--rw", "/output",
                     "--models", "openai-compatible/*", "-p", "--no-session", "--no-skills", "--no-extensions",
                     "check web tools", network=True,
                     environment={"PI_OPENAI_BASE_URL": f"http://localhost:{server.server_port}/v1",
                                  "PI_OPENAI_API_KEY": server.api_key,
-                                 "TAVILY_API_BASE_URL": f"http://localhost:{server.server_port}",
+                                 "TAVILY_BASE_URL": f"http://localhost:{server.server_port}",
                                  "TAVILY_API_KEY": "tvly-fixture",
                                  "UNRELATED_API_KEY": "must-stay-outside"})
                 assert server.search, "Pi could not reach Tavily from the sandbox"
-                result = json.loads((root / "workspace/web-tools.json").read_text())
-                assert result["results"][0]["content"] == "sandbox search works", result
                 assert metadata.read_bytes() == original_config
                 assert (root / "output/.git/config").read_text() == "protected\n"
                 assert (root / "output/verified").read_text() == "verified"

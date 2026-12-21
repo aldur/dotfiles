@@ -29,6 +29,11 @@ in
     fi
     ${lib.getExe pi.configSync} ${defaults} "$agent_dir"
     mkdir -p "$agent_dir/skills"
+    # Remove only the link from the previous standalone package.
+    tavily="$agent_dir/skills/tavily-search"
+    if [[ -L "$tavily" && "$(readlink "$tavily")" == ${builtins.storeDir}/*-tavily-skills-*/tavily-search ]]; then
+      rm "$tavily"
+    fi
     backup_dir=
     link_managed() {
       local source="$1" relative="$2" target="$agent_dir/$2"

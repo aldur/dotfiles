@@ -80,10 +80,17 @@ default.
 Pi uses the shared [skills](../../skills) and
 [agent instructions](../../modules/home/agents/AGENTS.md).
 
-The `tavily-search` skill uses the bundled `tvly` command to search the web and
-read URLs. Search and extraction work without a key, subject to Tavily's rate
-limits. Set `TAVILY_API_KEY` to use an account. The
-[package](../tavily-cli/default.nix) pins the CLI, SDK, and upstream skill.
+## Web search
+
+[pi-web-access](https://pi.dev/packages/pi-web-access) provides `web_search`
+and `fetch_content`. Search works without an API key. The
+[Nix package](overlay.nix) adds two providers to automatic
+search. If Exa and other available providers fail or return no results, Pi
+can send the same query to Keenable and then DuckDuckGo. Set
+`TAVILY_API_KEY` to include Tavily.
+
+The [pin updater](../update-pins/README.md) updates `pi-web-access` and tests
+the search fallback. `pi update` updates Pi itself.
 
 ## Browser
 

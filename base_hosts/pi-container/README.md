@@ -17,13 +17,14 @@ env -u SSH_AUTH_SOCK container run -it --rm \
   --tmpfs /home/aldur:uid=501,gid=100,mode=0700 \
   --cap-drop ALL \
   --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT \
-  --env ANTHROPIC_API_KEY --env TAVILY_API_KEY \
+  --env ANTHROPIC_API_KEY \
   --volume "$PWD:/workspace" \
   ghcr.io/aldur/aldur-pi:latest \
-  --env ANTHROPIC_API_KEY --env TAVILY_API_KEY
+  --env ANTHROPIC_API_KEY
 ```
 
-`TAVILY_API_KEY` is optional.
+The online image includes [web search](../../packages/pi/README.md#web-search).
+Search works without a search API key.
 
 Before the image name, `--env` passes a variable into the container. After it,
 `--env NAME` grants that variable to the inner sandbox. Use both for each
@@ -74,15 +75,14 @@ extra commands in `/bin`. Omit `extraPackages` to keep the default tools.
 
 Omit `skills` to include all
 [shared skills](../../skills/default.nix) and [reading-pdfs](./reading-pdfs/SKILL.md).
-The online image also includes `tavily-search`.
 
 An explicit list includes only the named skills, even when the defaults change.
-Use `skills = [ ];` to include none. Evaluation fails for unknown names and
-for `tavily-search` in an offline image. Pi still discovers project-local skills.
+Use `skills = [ ];` to include none. Evaluation fails for unknown names.
+Pi still discovers project-local skills.
 
 ## Offline inference on macOS
 
-The offline image omits Tavily and adds a Unix-to-TCP inference relay.
+The offline image omits `pi-web-access` and adds a Unix-to-TCP inference relay.
 Use an HTTPS endpoint or start [sandboxed inference][0] on macOS.
 The default socket path is
 `~/.local/state/sandboxed-ai/sockets/llama-server.sock`.

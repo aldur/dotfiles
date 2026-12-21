@@ -31,6 +31,41 @@ in
     pi-subagent = final.callPackage ./plugins/pi-subagent { };
     pi-system-prompt = final.callPackage ./plugins/pi-system-prompt { };
     pi-throughput = final.callPackage ./plugins/pi-throughput { };
+    pi-web-access = prev.buildNpmPackage (finalAttrs: {
+      pname = "pi-web-access";
+      version = "0.49.0";
+      src = prev.fetchFromGitHub {
+        owner = "nicobailon";
+        repo = "pi-web-access";
+        tag = "v${finalAttrs.version}";
+        hash = "sha256-9ObBLnQFzfvq/3s27RGeW+VXwaK5x5Sz9wI8ihLWpRw=";
+      };
+      postPatch = ''
+        # Keep keyless providers when Exa fails or returns no results.
+        substituteInPlace gemini-search.ts \
+          --replace-fail '"bocha", "ollama", "perplexity"] as const' \
+                         '"bocha", "ollama", "perplexity", "keenable", "duckduckgo"] as const'
+      '';
+      npmDepsHash = "sha256-mM4IjU8aeIQOyGwvG0T5rhvCFo+XhjQ4tfScnAYZLg4=";
+      npmFlags = [
+        "--ignore-scripts"
+        "--omit=dev"
+        "--omit=peer"
+      ];
+      nativeBuildInputs = [ prev.esbuild ];
+      buildPhase = ''
+        esbuild index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/index.js
+      '';
+      installPhase = ''
+        mkdir -p "$out"
+        # The CLI scripts would add a second Node runtime to the image.
+        rm -r node_modules/.bin node_modules/defuddle/dist/cli.js node_modules/which/bin
+        cp -r node_modules package.json "$out/"
+        install -Dm644 dist/index.js "$out/dist/index.js"
+      '';
+      passthru.updatePin.verify = "nix build .#pi .#checks.x86_64-linux.pi-standalone";
+      passthru.entryPoint = "${finalAttrs.finalPackage}/dist/index.js";
+    });
   };
   pi = prev.callPackage ./pi.nix {
     inherit (final) playwright-lazy;

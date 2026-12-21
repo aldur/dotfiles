@@ -24,7 +24,7 @@ let
         "^(difftastic|claude-code|codex|llm|llama-cpp|chromium|pandoc|texlive|gopls|rust-analyzer|basedpyright|prettierd|nil|nixfmt)-[0-9]"
         "-(doc|man|info)$"
       ]
-      ++ pkgs.lib.optional image.offline "^tavily-(cli|python|skills)-"
+      ++ pkgs.lib.optional image.offline "^pi-web-access-"
       ++ pkgs.lib.optional (!image.offline) "^pi-model-relay$";
     }
   );
@@ -56,10 +56,7 @@ in
         map (lib.removePrefix prefix) (
           lib.filter (lib.hasPrefix prefix) (builtins.attrNames candidate.homeFiles)
         );
-      defaults =
-        builtins.attrNames (import "${dotfiles}/skills")
-        ++ [ "reading-pdfs" ]
-        ++ lib.optional (!image.offline) "tavily-search";
+      defaults = builtins.attrNames (import "${dotfiles}/skills") ++ [ "reading-pdfs" ];
       restricted = [
         "reading-pdfs"
         "writing-well"
@@ -75,7 +72,7 @@ in
     assert installed (select restricted) == restricted;
     assert installed (select [ ]) == [ ];
     assert !(builtins.tryEval (select [ "unknown-skill" ])).success;
-    assert !image.offline || !(builtins.tryEval (select [ "tavily-search" ])).success;
+    assert !(builtins.tryEval (select [ "tavily-search" ])).success;
     pkgs.runCommand "pi-container-${image.variant}-skills-test" { } "touch $out";
 
   packages =

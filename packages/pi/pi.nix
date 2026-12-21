@@ -8,7 +8,6 @@
   pnpm,
   pi-coding-agent,
   playwright-lazy ? null,
-  tavily-cli,
   modelsCatalog,
   selfUpdates ? true,
   # Plugin derivations to bundle, keyed by name (see ./plugins). Each is
@@ -67,7 +66,6 @@ let
   # is a bootstrap, and once a self-managed release exists it takes over.
   wrapper = writeShellApplication {
     name = "pi";
-    runtimeInputs = lib.optional (tavily-cli != null) tavily-cli;
     text = ''
       if [ "''${1-}" = browser-prefetch ]; then
         ${lib.optionalString (!browserEnabled) ''
@@ -173,7 +171,7 @@ runCommand "pi-with-plugins-${pi-coding-agent.version}"
     # Plugins stay reachable so an override can extend `pi.plugins`.
     passthru = {
       inherit plugins configSync modelsCatalog browserEnabled;
-      skills = import ./skills.nix { inherit lib tavily-cli; };
+      skills = import ../../skills;
     };
     meta = pi-coding-agent.meta // {
       mainProgram = "pi";
