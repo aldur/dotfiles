@@ -173,6 +173,8 @@ cover case differences and model aliases.
   Select a compatible model with `/model`. Red requires a Red-compatible model;
   GPT-6 Sol uses Blue, even for accounts with Red approval. See the
   [OpenAI Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak).
+- [pi-keep-model](plugins/pi-keep-model) keeps the active provider, model, and thinking level
+  when you use `/new`.
 - [pi-llama-effort](plugins/pi-llama-effort): Qwen reasoning effort levels for llama.cpp models.
 - [pi-openai-discovery](plugins/pi-openai-discovery): OpenAI-compatible model discovery.
 - [pi-no-docs](plugins/pi-no-docs): removes the Pi documentation section from the default prompt.
