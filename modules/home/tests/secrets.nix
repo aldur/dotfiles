@@ -39,12 +39,12 @@ let
         printf 'fallback password\n' | age -r age1test1qq2y9hht -o "$out/fallback.age"
       '';
   mkModule =
-    identities:
+    recipientsFile: identities:
     import ../secrets.nix {
       inherit pkgs lib;
       config.programs.aldur.secrets = {
         enable = true;
-        inherit identities store;
+        inherit identities store recipientsFile;
         extraRecipients = [ ];
         plugins = [
           plugin
@@ -53,10 +53,13 @@ let
         writableStoreRelative = "secrets/store";
       };
     };
-  mkPassage = identities: builtins.head (mkModule identities).config.content.home.packages;
+  mkPassage = identities: builtins.head (mkModule null identities).config.content.home.packages;
   rejectsSecretKey = identity: !(builtins.tryEval (mkPassage [ identity ]).drvPath).success;
   passage = mkPassage identities;
-  ghToken = builtins.elemAt (mkModule identities).config.content.home.packages 1;
+  explicit =
+    (mkModule (pkgs.writeText "recipients" "age1yubikey1pqqnqylu\n") identities)
+    .config.content.home.packages;
+  ghToken = builtins.elemAt (mkModule null identities).config.content.home.packages 1;
   fallbackPassage = mkPassage (
     identities
     ++ [
@@ -99,6 +102,20 @@ pkgs.runCommand "passage-yubikey-check"
       fi
       test ! -s actual
       grep -q 'no configured identity' error
+    done
+
+    # The first key can still read old secrets, but only the second can read new ones.
+    export CONNECTED=first
+    LEGACY=1 ${builtins.head explicit}/bin/passage show example > actual
+    printf 'test password\n' > expected
+    cmp expected actual
+    export XDG_STATE_HOME="$TMPDIR/explicit"
+    printf 'test-refresh\n' | ${builtins.elemAt explicit 1}/bin/gh-token init
+    printf 'new password\n' | ${builtins.head explicit}/bin/passage add --dir "$TMPDIR/explicit" new
+    for secret in "$TMPDIR/explicit/new.age" "$XDG_STATE_HOME/gh-token/credentials.age"; do
+      if CONNECTED=first age -d -i ${./secrets-yubikey-first.identity} "$secret" > actual 2> error; then exit 1; fi
+      CONNECTED=second age -d -i ${./secrets-yubikey-second.identity} "$secret" > actual
+      test -s actual
     done
 
     export CONNECTED=none

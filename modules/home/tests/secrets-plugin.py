@@ -42,7 +42,9 @@ def send(args, body=b"", acknowledge=True):
 
 if sys.argv[1:] == ["--identity"]:
     for name in os.environ.get("CONNECTED", "").split(","):
-        if name in KEYS:
+        if name == "first" and os.environ.get("LEGACY"):
+            print(f"# Legacy recipient: {KEYS[name][0]}\nAGE-PLUGIN-YUBIKEY-1NEW")
+        elif name in KEYS:
             print(f"# {name}\n  {KEYS[name][1]}  \n")
     sys.exit(int(os.environ.get("DISCOVERY_STATUS", "0")))
 

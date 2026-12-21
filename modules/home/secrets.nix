@@ -20,7 +20,7 @@ let
     in
     if lib.hasInfix "AGE-SECRET-KEY-" text then
       throw "secrets.nix: identities must contain public identity stubs, never plaintext age secret keys"
-    else if recipient == null then
+    else if cfg.recipientsFile == null && recipient == null then
       throw "secrets.nix: no 'age1...' recipient found in identity: ${toString path}"
     else
       {
@@ -59,12 +59,18 @@ let
               : > "$identity_dir/connected"
             fi
             awk '
-              FILENAME == ARGV[1] { connected[$1] = 1; next }
-              $1 ~ /^AGE-PLUGIN-YUBIKEY-/ {
-                if ($1 in connected) print $1
+              # Version 0.6 prints a new stub and the legacy public recipient.
+              FILENAME == ARGV[1] {
+                connected[$1] = 1
+                if ($NF ~ /^age1yubikey1/) legacy[$NF] = 1
                 next
               }
-              { print }
+              $1 ~ /^AGE-PLUGIN-YUBIKEY-/ {
+                if ($1 in connected || previous in legacy) print $1
+                previous = ""
+                next
+              }
+              { previous = $NF; print }
             ' "$identity_dir/connected" ${identitiesFile} > "$identity_dir/identities"
             if ! grep -q '^[^#[:space:]]' "$identity_dir/identities"; then
               echo "passage: no configured identity is available; connect a configured YubiKey" >&2
@@ -85,13 +91,19 @@ let
   };
 
   recipientsFile =
-    let
-      recipients = map (identity: identity.recipient) identities ++ cfg.extraRecipients;
-    in
-    if recipients == [ ] then
-      throw "secrets.nix: no recipients derived — configure public identities or extraRecipients"
+    if cfg.recipientsFile != null then
+      if cfg.extraRecipients != [ ] then
+        throw "secrets.nix: use either recipientsFile or extraRecipients"
+      else
+        cfg.recipientsFile
     else
-      pkgs.writeText "age-recipients" (lib.concatMapStrings (recipient: recipient + "\n") recipients);
+      let
+        recipients = map (identity: identity.recipient) identities ++ cfg.extraRecipients;
+      in
+      if recipients == [ ] then
+        throw "secrets.nix: no recipients derived — configure public identities or extraRecipients"
+      else
+        pkgs.writeText "age-recipients" (lib.concatMapStrings (recipient: recipient + "\n") recipients);
 
   # The default wrapper puts the full git on PATH. Use the git of the profile.
   # The clipboard tools pull in perl through xdg-utils. Pipe to tcopy instead
@@ -248,18 +260,22 @@ in
     identities = lib.mkOption {
       type = lib.types.listOf lib.types.path;
       description = ''
-        Age identity files. Each is scanned for its `age1...` recipient to
-        build the recipients file used by `passage add`, and all are
-        combined for decryption. Only YubiKey identities on connected
-        keys are used for decryption. Encryption uses all recipients.
-        Identity stubs from `age-plugin-yubikey`
-        are public info and safe in the nix store; do not put plaintext
-        age secret keys here. Evaluation rejects plaintext secret keys and
-        identities without an `age1...` recipient before generating store
-        files. Files inside a flake source are copied into the store before
-        this validation, so keep plaintext keys outside your flake entirely.
+        Identity files for decryption. Only connected YubiKeys are used.
+        Without recipientsFile, encryption uses the first age recipient
+        in each file and all extraRecipients.
+        Use only public identity stubs. Keep plaintext keys outside
+        the flake. Nix copies the flake to the store before evaluation.
       '';
       example = lib.literalExpression "[ ./secrets/yubikey-a ./secrets/yubikey-b ]";
+    };
+
+    recipientsFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = ''
+        Complete age recipients file for new secrets. Use this to retain
+        old identities for decryption only. Do not set extraRecipients.
+      '';
     };
 
     extraRecipients = lib.mkOption {
