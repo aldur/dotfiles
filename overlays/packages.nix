@@ -28,7 +28,6 @@ in
     git = final.gitMinimal-runtime;
   };
   update-pins = prev.callPackage ../packages/update-pins { };
-  neovim-nightly = prev.callPackage ../packages/neovim-nightly { };
 
   aldurs-dotfiles-version = prev.callPackage ../packages/aldurs-dotfiles-version { inherit self; };
   faraday = prev.callPackage ../packages/faraday { };

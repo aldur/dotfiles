@@ -41,7 +41,6 @@ let
     git-verify-ssh = 190;
     lazyvim = 1170;
     lazyvim-light = 250;
-    lazyvim-nightly = 1190;
     remarks = 700;
     llm = 510; # the flake alias of llmWithPlugins
     llmWithPlugins = 510;

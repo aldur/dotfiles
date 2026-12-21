@@ -98,7 +98,7 @@
           # `packages`, and utils/update-pin-legs.nix fails if one is absent.
           # The export of the other overlay packages is optional.
           packages = {
-            inherit (lazyvims) lazyvim lazyvim-light lazyvim-nightly;
+            inherit (lazyvims) lazyvim lazyvim-light;
             inherit (pkgs)
               beancount-language-server # from aldur/beancount-language-server
               nomicfoundation-solidity-language-server
@@ -117,7 +117,6 @@
               taskmd-ui
               agent-log # one picker over claude, pi and codex conversations
               tavily-cli
-              neovim-nightly # nix-update finds the pin only through `packages`
               ;
             llm = pkgs.llmWithPlugins;
             pi = pkgs.callPackage ./packages/pi/standalone.nix { };

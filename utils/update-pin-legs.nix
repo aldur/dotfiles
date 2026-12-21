@@ -44,9 +44,7 @@ let
   cooldownDays = cooldown.days or 0;
   exemptOwners = map lib.toLower (cooldown.exemptOwners or [ ]);
 
-  # What packages/update-pins/cooldown.py needs to find the age of an
-  # upstream state.
-  cooldownFor =
+  sourceFor =
     e:
     let
       inherit (e.drv) src;
@@ -67,6 +65,14 @@ let
           }
         else
           null;
+    in
+    { inherit url github; };
+
+  # What packages/update-pins/cooldown.py needs to find the age of an
+  # upstream state.
+  cooldownFor =
+    e: { url, github }:
+    let
       common = {
         days = cooldownDays;
         args = e.pin.args or "";
@@ -95,9 +101,21 @@ let
         inherit url;
       };
 
-  leg = e: {
+  leg = e: let
+    source = sourceFor e;
+    inherit (source) github;
+    homepage = e.drv.meta.homepage or "";
+  in {
     inherit (e) runner os;
-    cooldown = cooldownFor e;
+    cooldown = cooldownFor e source;
+    repoRef = if github == null then null else lib.removePrefix "refs/tags/" github.rev;
+    repoUrl =
+      if github != null then
+        "https://github.com/${github.owner}/${github.repo}"
+      else if lib.hasPrefix "https://github.com/" homepage then
+        homepage
+      else
+        null;
     # `lazyvim.plugins.foo` becomes the leg `foo`; the branch, PR and artifact
     # are named after it.
     package = e.name;

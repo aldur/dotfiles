@@ -58,15 +58,6 @@ let
       categories = allCategories;
       extra = { };
     };
-    "${defaultPackageName}-nightly" = _: {
-      settings = settings // {
-        # From the overlay (packages/neovim-nightly): master built from
-        # source, no neovim-nightly-overlay input.
-        neovim-unwrapped = pkgs.neovim-nightly;
-      };
-      categories = allCategories;
-      extra = { };
-    };
     "${defaultPackageName}-light" = _: {
       inherit settings;
       categories = {
@@ -110,7 +101,6 @@ in
 {
   "${defaultPackageName}" = defaultPackage;
   "${defaultPackageName}-light" = nixCatsBuilder "${defaultPackageName}-light";
-  "${defaultPackageName}-nightly" = nixCatsBuilder "${defaultPackageName}-nightly";
 
   defaultHomeModule = utils.mkHomeModules moduleArgs;
 }
