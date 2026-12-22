@@ -10,6 +10,8 @@ set -euo pipefail
 # @flag --git-write Allow Git metadata writes for this launch (including hooks/config)
 # @flag --kvm Forward /dev/kvm for hardware-accelerated virtual machines
 # @flag --tun Forward /dev/net/tun for nested private networks
+# @flag --vsock Forward /dev/vhost-vsock for VM communication
+# @flag --gpu Forward /dev/dri/renderD128 and Vulkan driver manifests
 # @flag --docker Allow access to the current user's rootless Docker daemon
 # @flag --journal Allow read-only access to the host systemd journal
 # @option --hide* <PATH> Existing file or directory to show empty (repeatable)
@@ -29,6 +31,8 @@ argc_env=()
 argc_git_write=0
 argc_kvm=0
 argc_tun=0
+argc_vsock=0
+argc_gpu=0
 argc_docker=0
 argc_journal=0
 argc_hide=()
@@ -65,15 +69,30 @@ set -- "${argc_cmd[@]}"
 
 # Device mounts need --dev-bind; ordinary grants are mounted with nodev.
 device_mounts=()
+add_device() {
+  local flag=$1 device=$2
+  [ -c "$device" ] || die "$flag requires a host $device character device"
+  [ -r "$device" ] && [ -w "$device" ] || die "$flag requires read and write access to $device"
+  device_mounts+=(--dev-bind "$device" "$device")
+}
+
 if [ "$argc_kvm" = 1 ]; then
-  [ -c /dev/kvm ] || die "--kvm requires a host /dev/kvm character device"
-  [ -r /dev/kvm ] && [ -w /dev/kvm ] || die "--kvm requires read and write access to /dev/kvm"
-  device_mounts+=(--dev-bind /dev/kvm /dev/kvm)
+  add_device --kvm /dev/kvm
 fi
 if [ "$argc_tun" = 1 ]; then
-  [ -c /dev/net/tun ] || die "--tun requires a host /dev/net/tun character device"
-  [ -r /dev/net/tun ] && [ -w /dev/net/tun ] || die "--tun requires read and write access to /dev/net/tun"
-  device_mounts+=(--dev-bind /dev/net/tun /dev/net/tun)
+  add_device --tun /dev/net/tun
+fi
+if [ "$argc_vsock" = 1 ]; then
+  add_device --vsock /dev/vhost-vsock
+fi
+if [ "$argc_gpu" = 1 ]; then
+  render=/dev/dri/renderD128
+  add_device --gpu "$render"
+  # libdrm identifies the GPU by the major and minor numbers of the render node.
+  extra_read_only_paths+=(
+    "/sys/dev/char/$(stat -Lc '%Hr:%Lr' "$render")/device"
+    /run/opengl-driver/share/vulkan/icd.d
+  )
 fi
 
 # Bubblewrap preserves unrelated inherited descriptors. Close them in an

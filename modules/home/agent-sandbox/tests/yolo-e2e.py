@@ -111,10 +111,11 @@ try:
     record['instructions_writable'] = True
 except OSError:
     record['instructions_writable'] = False
-if 'probe-kvm' in sys.argv:
-    fd = os.open('/dev/kvm', os.O_RDWR)
-    os.write(fd, b'fixture')
-    os.close(fd)
+if 'probe-devices' in sys.argv:
+    for device in ('/dev/kvm', '/dev/vhost-vsock', '/dev/dri/renderD128'):
+        fd = os.open(device, os.O_RDWR)
+        os.write(fd, b'fixture')
+        os.close(fd)
 if 'probe-tun' in sys.argv:
     fd = os.open('/dev/net/tun', os.O_RDWR)
     os.write(fd, b'fixture')
@@ -211,10 +212,12 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
             assert records[-1]['argv'] == [*prefix, '--help'], records
             result, records = invoke(launcher, ['--help'])
             assert not records, records
-            assert '--kvm' in result.stdout + result.stderr, result
-            assert '--tun' in result.stdout + result.stderr, result
-            assert '--docker' in result.stdout + result.stderr, result
-            assert '--journal' in result.stdout + result.stderr, result
+            for flag in ('--kvm', '--tun', '--vsock', '--gpu', '--docker', '--journal'):
+                assert flag in result.stdout + result.stderr, result
+                _, records = invoke(launcher, ['--', flag])
+                assert records[-1]['argv'] == [*prefix, flag], records
+                failed, records = invoke(launcher, [flag, '--no-sandbox'], code=1)
+                assert 'sandbox options require' in failed.stderr and not records, failed
             for mode in ('private', 'host'):
                 option = '--network'
                 assert option in result.stdout + result.stderr, result
@@ -227,22 +230,6 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
                 assert 'requires a value' in result.stderr and not records, result
             _, records = invoke(launcher, ['--', '--ro', 'agent argument'])
             assert records[-1]['argv'] == [*prefix, '--ro', 'agent argument'], records
-            _, records = invoke(launcher, ['--', '--kvm'])
-            assert records[-1]['argv'] == [*prefix, '--kvm'], records
-            _, records = invoke(launcher, ['--', '--tun'])
-            assert records[-1]['argv'] == [*prefix, '--tun'], records
-            _, records = invoke(launcher, ['--', '--docker'])
-            assert records[-1]['argv'] == [*prefix, '--docker'], records
-            _, records = invoke(launcher, ['--', '--journal'])
-            assert records[-1]['argv'] == [*prefix, '--journal'], records
-            result, records = invoke(launcher, ['--journal', '--no-sandbox'], code=1)
-            assert 'sandbox options require' in result.stderr and not records, result
-            result, records = invoke(launcher, ['--docker', '--no-sandbox'], code=1)
-            assert 'sandbox options require' in result.stderr and not records, result
-            result, records = invoke(launcher, ['--kvm', '--no-sandbox'], code=1)
-            assert 'sandbox options require' in result.stderr and not records, result
-            result, records = invoke(launcher, ['--tun', '--no-sandbox'], code=1)
-            assert 'sandbox options require' in result.stderr and not records, result
             result, records = invoke(launcher, ['--ro', str(HOME / 'Reference notes'), '--no-sandbox'], code=1)
             assert 'sandbox options require' in result.stderr and not records, result
             grant_args = ['--workspace', str(HOME / 'Other workspace'),
@@ -261,8 +248,8 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
                 _, records = invoke(launcher, ['--docker', 'probe-docker'])
                 assert records[-1]['argv'] == [*prefix, 'probe-docker'], records
                 assert records[-1]['docker_visible'] and not records[-1]['host_visible'], records
-                _, records = invoke(launcher, ['--kvm', 'probe-kvm'])
-                assert records[-1]['argv'] == [*prefix, 'probe-kvm'], records
+                _, records = invoke(launcher, ['--kvm', '--vsock', '--gpu', 'probe-devices'])
+                assert records[-1]['argv'] == [*prefix, 'probe-devices'], records
                 assert records[-1]['kvm_visible'] and not records[-1]['host_visible'], records
                 tun = Path('/dev/net/tun')
                 tun.parent.mkdir(exist_ok=True)
@@ -672,11 +659,15 @@ def run_fixture(config, manifest, mode, group):
         passwd = fixture / 'passwd'
         passwd.write_text(f'tester:x:{os.getuid()}:{os.getgid()}::/home/tester:{config["bash"]}\n')
         runtime = f'/run/user/{os.getuid()}'
-        # /dev/null stands in for KVM so device opens work on hosts without it.
+        # Use /dev/null for the devices and its device number for sysfs.
         command = [config['bwrap'], '--unshare-pid', '--unshare-net', '--die-with-parent',
                    '--tmpfs', '/', '--ro-bind', '/nix/store', '/nix/store',
                    '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
                    '--dev-bind', '/dev/null', '/dev/kvm',
+                   '--dev-bind', '/dev/null', '/dev/vhost-vsock',
+                   '--dev-bind', '/dev/null', '/dev/dri/renderD128',
+                   '--dir', '/sys/dev/char/1:3/device',
+                   '--dir', '/run/opengl-driver/share/vulkan/icd.d',
                    '--bind', str(home), str(HOME), '--ro-bind', str(passwd), '/etc/passwd',
                    '--bind', str(home / '.claude.json'), str(HOME / '.claude.json'),
                    '--ro-bind', config['certificates'], '/etc/static/ssl/certs',

@@ -24,6 +24,15 @@ let
   allFlags = flags // {
     no-sandbox = "Run on the host, outside the agent sandbox";
   };
+  sandboxFlags = {
+    git-write = "Allow Git metadata writes for this launch (including hooks/config)";
+    kvm = "Forward /dev/kvm for hardware-accelerated virtual machines";
+    tun = "Forward /dev/net/tun for nested private networks";
+    vsock = "Forward /dev/vhost-vsock for VM communication";
+    gpu = "Forward /dev/dri/renderD128 and Vulkan driver manifests";
+    docker = "Allow access to the current user's rootless Docker daemon";
+    journal = "Allow read-only access to the host systemd journal";
+  };
   options = {
     profile = "<NAME> Mount profile (default: ${agent})";
     network = "<MODE> Network mode: private or host (default: profile setting)";
@@ -41,23 +50,14 @@ pkgs.writeArgcApplication {
   name = "${agent}-yolo";
   inherit runtimeInputs;
   passthru = {
-    wrapperFlags = names ++ [
-      "git-write"
-      "kvm"
-      "tun"
-      "docker"
-      "journal"
-    ];
+    wrapperFlags = names ++ lib.attrNames sandboxFlags;
     wrapperOptions = optionNames;
   };
   text = ''
     # @describe ${describe}
-    ${lib.concatMapStringsSep "\n" (name: "# @flag --${name} ${allFlags.${name}}") names}
-    # @flag --git-write Allow Git metadata writes for this launch (including hooks/config)
-    # @flag --kvm Forward /dev/kvm for hardware-accelerated virtual machines
-    # @flag --tun Forward /dev/net/tun for nested private networks
-    # @flag --docker Allow access to the current user's rootless Docker daemon
-    # @flag --journal Allow read-only access to the host systemd journal
+    ${lib.concatStringsSep "\n" (
+      lib.mapAttrsToList (name: description: "# @flag --${name} ${description}") (allFlags // sandboxFlags)
+    )}
     ${lib.concatStringsSep "\n" (
       lib.mapAttrsToList (name: description: "# @option --${name} ${description}") options
     )}
@@ -70,7 +70,7 @@ pkgs.writeArgcApplication {
     sandbox_args=()
     while [ $# -gt 0 ]; do
       case "$1" in
-        --git-write | --kvm | --tun | --docker | --journal)
+        ${lib.concatMapStringsSep " | " (name: "--${name}") (lib.attrNames sandboxFlags)})
           sandbox_args+=("$1")
           wrapper_args+=("$1")
           ;;

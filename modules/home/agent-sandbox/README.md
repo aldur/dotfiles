@@ -20,6 +20,8 @@ agent-sandbox --workspace ~/Work/project --ro ~/Documents/reference --rw ~/Work/
 | `--git-write` | Let the command write Git metadata for this launch. Prints a warning. |
 | `--kvm` | Forward `/dev/kvm` for hardware-accelerated VMs, including NixOS test drivers. |
 | `--tun` | Forward `/dev/net/tun` for nested private networks. |
+| `--vsock` | Forward `/dev/vhost-vsock` for VM communication. |
+| `--gpu` | Forward `/dev/dri/renderD128` for GPU rendering. |
 | `--docker` | Expose the current user's rootless Docker socket and set `DOCKER_HOST`. |
 | `--journal` | Mount host systemd journal files read-only for `journalctl`. |
 | `--hide PATH` | Show this existing file or directory empty. Repeatable. |
@@ -39,10 +41,16 @@ programs.aldur.codex.sandbox.network = "host";
 programs.aldur.claude-code.sandbox.network = "host";
 ```
 
-KVM is hidden by default. `--kvm` requires a host `/dev/kvm` device that the
-current user can read and write; it does not change host permissions. It
-forwards only this device, so other host devices remain hidden. For example,
-use `agent-sandbox --kvm -- nix run .#test.driverInteractive`.
+Device access is off by default. Each device flag requires read and write
+access on the host. For example, use
+`agent-sandbox --kvm -- nix run .#test.driverInteractive`.
+
+Use `--vsock` only for trusted VMs. A guest can reach host vsock services
+even with private networking.
+
+`--gpu` also mounts the GPU's sysfs device directory and the NixOS Vulkan
+manifests in `/run/opengl-driver/share/vulkan/icd.d` read-only. Other render
+nodes and display devices stay hidden.
 
 Use `--tun` when a command must create a nested private network. This mounts
 `/dev/net/tun` as a device.

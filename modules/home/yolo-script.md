@@ -10,6 +10,7 @@ claude-yolo --ro ~/dotfiles --workspace . -- --resume
 codex-yolo --kvm
 claude-yolo --kvm
 codex-yolo --tun
+codex-yolo --vsock --gpu
 codex-yolo --docker
 claude-yolo --docker
 codex-yolo --journal

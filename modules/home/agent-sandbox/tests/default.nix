@@ -105,6 +105,7 @@ let
   # The real wrapper must also work when SSH_AUTH_SOCK was already unset.
   fixtureRunner = pkgs.replaceVars ./integration.py {
     inherit probe seccompProbe unavailableSeccomp;
+    libdrm = "${pkgs.libdrm}/lib/libdrm.so.2";
     python = "${pkgs.python3}/bin/python3";
     bash = "${pkgs.bash}/bin/bash";
     bwrap = "${pkgs.bubblewrap}/bin/bwrap";

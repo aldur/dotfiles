@@ -60,42 +60,62 @@ for path in [
 wrapper = sys.argv[1]
 run(["@seccompProbe@", "baseline"], check=True)
 
-# Exercise device forwarding without requiring KVM on the build host.
-kvm = Path("/dev/kvm")
-assert not kvm.exists()
-for regular_file in (False, True):
-    if regular_file:
-        kvm.touch()
-    result = run([wrapper, "--kvm", "--", "true"], capture_output=True, text=True)
-    assert result.returncode != 0 and "--kvm requires a host /dev/kvm character device" in result.stderr, result
-kvm.unlink()
-kvm.symlink_to("/dev/null")
-run([
-    wrapper, "--kvm", "--", sys.executable, "-c",
-    "from pathlib import Path; import os; "
-    "assert Path('/dev/kvm').is_char_device(); "
-    "assert os.stat('/dev/kvm').st_rdev == os.stat('/dev/null').st_rdev; "
-    "assert not Path('/dev/host-device').exists(); "
-    "fd = os.open('/dev/kvm', os.O_RDWR); os.write(fd, b'fixture'); os.close(fd)",
-], check=True)
-print("passed: opt-in device forwarding and unavailable KVM errors", flush=True)
+# Use /dev/null so builders need no VM or graphics devices.
+devices = {
+    "--kvm": "/dev/kvm",
+    "--tun": "/dev/net/tun",
+    "--vsock": "/dev/vhost-vsock",
+    "--gpu": "/dev/dri/renderD128",
+}
+for flag, path in devices.items():
+    device = Path(path)
+    device.parent.mkdir(exist_ok=True)
+    assert not device.exists()
+    for regular_file in (False, True):
+        if regular_file:
+            device.touch()
+        result = run([wrapper, flag, "--", "true"], capture_output=True, text=True)
+        assert result.returncode != 0 and f"{flag} requires a host {path} character device" in result.stderr, result
+    device.unlink()
+    device.symlink_to("/dev/null")
 
-tun = Path("/dev/net/tun")
-tun.parent.mkdir(exist_ok=True)
-assert not tun.exists()
-for regular_file in (False, True):
-    if regular_file:
-        tun.touch()
-    result = run([wrapper, "--tun", "--", "true"], capture_output=True, text=True)
-    assert result.returncode != 0 and "--tun requires a host /dev/net/tun character device" in result.stderr, result
-tun.unlink()
-tun.symlink_to("/dev/null")
-run([wrapper, "--", sys.executable, "-c",
-     "from pathlib import Path; assert not Path('/dev/net/tun').exists()"], check=True)
-run([wrapper, "--tun", "--", sys.executable, "-c",
-     "import os; fd = os.open('/dev/net/tun', os.O_RDWR); os.write(fd, b'fixture'); os.close(fd)"], check=True)
-tun.unlink()
-print("passed: opt-in TUN device opens and unavailable device errors", flush=True)
+Path("/dev/dri/card0").symlink_to("/dev/null")
+Path("/dev/dri/renderD129").symlink_to("/dev/null")
+icds = Path("/run/opengl-driver/share/vulkan/icd.d")
+icds.mkdir(parents=True)
+(icds / "fixture.json").write_text("fixture")
+# /dev/null has major 1 and minor 3. libdrm uses these numbers for discovery.
+gpu = Path("/sys/dev/char/1:3/device")
+(gpu / "drm").mkdir(parents=True)
+(gpu / "subsystem").symlink_to("/sys/bus/pci")
+(gpu / "uevent").write_text("PCI_SLOT_NAME=0000:00:02.0\n")
+for flag, path in devices.items():
+    run([wrapper, flag, "--", sys.executable, "-c", """
+import ctypes
+import os
+from pathlib import Path
+import sys
+
+device, *hidden = sys.argv[1:]
+assert os.stat(device).st_rdev == os.stat("/dev/null").st_rdev
+fd = os.open(device, os.O_RDWR)
+os.write(fd, b"fixture")
+os.close(fd)
+for name in hidden:
+    assert not Path(name).exists(), name
+icd = Path("/run/opengl-driver/share/vulkan/icd.d/fixture.json")
+if device.startswith("/dev/dri/"):
+    assert icd.read_text() == "fixture"
+    assert ctypes.CDLL("@libdrm@").drmGetDevices2(0, None, 0) == 1
+    for target in (icd, Path("/sys/dev/char/1:3/device/uevent")):
+        assert os.statvfs(target).f_flag & os.ST_RDONLY
+else:
+    assert not icd.exists() and not Path("/sys").exists()
+""", path, *(other for other in devices.values() if other != path),
+         "/dev/host-device", "/dev/dri/card0", "/dev/dri/renderD129"], check=True)
+# Private network tests below require a host without TUN.
+Path("/dev/net/tun").unlink()
+print("passed: opt-in device forwarding and unavailable device errors", flush=True)
 
 # A generic command does not inherit either agent's state or extra grants.
 run([
@@ -105,7 +125,7 @@ run([
     "assert not Path('/home/tester/.codex/auth').exists(); "
     "assert not Path('/home/tester/.claude/auth').exists(); "
     "assert not Path('/home/tester/Reference notes/marker').exists(); "
-    "assert not Path('/dev/kvm').exists(); "
+    "assert all(not Path(name).exists() for name in ('/dev/kvm', '/dev/vhost-vsock', '/dev/dri', '/run/opengl-driver', '/sys')); "
     "assert 'PROFILE_VALUE' not in os.environ; "
     "assert 'HOST_SECRET' not in os.environ; "
     "assert Path('/proc/1/environ').read_bytes() == b''; "
@@ -255,7 +275,7 @@ for agent in ["claude", "codex"]:
     assert result.returncode != 0 and "must be private or host" in result.stderr
 
     help_result = run([wrapper, "--help"], capture_output=True, text=True, check=True)
-    for option in ["--profile", "--workspace", "--ro", "--rw", "--env", "--git-write", "--kvm", "--tun", "--docker", "--journal",
+    for option in ["--profile", "--workspace", "--ro", "--rw", "--env", "--git-write", *devices, "--docker", "--journal",
                    "--hide", "--network"]:
         assert option in help_result.stdout + help_result.stderr
 
