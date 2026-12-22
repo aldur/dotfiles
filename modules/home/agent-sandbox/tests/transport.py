@@ -194,7 +194,7 @@ stream_idle_timeout_ms = 5000
 def inside(args):
     manifest = json.loads(Path(args.manifest).read_text())
     kind = args.agent
-    launcher = manifest["cases"][3]["launchers"][kind]
+    launcher = manifest["cases"]["all"]["launchers"][kind]
     native = str(Path.home() / ".local/bin" / kind)
     version = run([native, "--version"])
     assert version.returncode == 0, version.stderr

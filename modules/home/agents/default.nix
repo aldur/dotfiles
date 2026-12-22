@@ -69,6 +69,24 @@ in
     description = "Block direct agent commands in interactive shells.";
   };
 
+  options.programs.agent-sandbox.launchers = lib.mkOption {
+    type = lib.types.attrsOf lib.types.package;
+    default = { };
+    internal = true;
+    description = "Launchers for the enabled agents.";
+  };
+
+  config.programs.agent-sandbox.launchers.pi =
+    lib.mkIf (config.programs.agent-launch-guard.enable && config.programs.pi.enable)
+      (
+        import ../../../packages/pi/yolo.nix {
+          inherit pkgs;
+          pi = pkgs.pi;
+          sandbox = config.programs.pi.sandbox.enable;
+          sandboxPackage = config.programs.agent-sandbox.package;
+        }
+      );
+
   config.home = {
     shellAliases = lib.mkIf config.programs.agent-launch-guard.enable (
       lib.optionalAttrs config.programs.aldur.codex.enable { codex = guard "codex"; }
@@ -76,9 +94,7 @@ in
       // lib.optionalAttrs config.programs.pi.enable { pi = guard "pi"; }
     );
 
-    packages = lib.optionals (config.programs.agent-launch-guard.enable && config.programs.pi.enable) [
-      (import ../../../packages/pi/yolo.nix { inherit pkgs; pi = pkgs.pi; })
-    ];
+    packages = lib.attrValues config.programs.agent-sandbox.launchers;
 
     file =
       lib.optionalAttrs config.programs.aldur.codex.enable {

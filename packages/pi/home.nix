@@ -15,6 +15,7 @@ in
 {
   options.programs.pi = {
     enable = lib.mkEnableOption "the pi coding agent with its plugins";
+    sandbox = (import ../../modules/home/agent-sandbox/options.nix { inherit lib pkgs; }).profile;
     settings = lib.mkOption {
       type = jsonType;
       default = { };

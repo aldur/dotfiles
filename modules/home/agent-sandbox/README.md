@@ -7,12 +7,13 @@ rest of the host is not visible.
 ```sh
 agent-sandbox --profile claude -- claude
 agent-sandbox --profile codex -- codex
+agent-sandbox --profile pi -- pi
 agent-sandbox --workspace ~/Work/project --ro ~/Documents/reference --rw ~/Work/library -- bash
 ```
 
 | Option | Effect |
 | --- | --- |
-| `--profile NAME` | Also mount the state of `codex` or `claude`. Without it, no agent state is mounted. |
+| `--profile NAME` | Mount the state of `codex`, `claude` or `pi`. The default has no agent state. |
 | `--workspace DIR` | The writable project directory. Default: the current directory. |
 | `--ro PATH` | Also mount this file or directory, read-only. Repeatable. |
 | `--rw PATH` | Also mount this file or directory, writable. Repeatable. |
@@ -39,6 +40,7 @@ To change an agent's default:
 ```nix
 programs.aldur.codex.sandbox.network = "host";
 programs.aldur.claude-code.sandbox.network = "host";
+programs.pi.sandbox.network = "host";
 ```
 
 Device access is off by default. Each device flag requires read and write
@@ -167,12 +169,16 @@ these changes before you use them on the host.
 
 ## Agent state
 
-The sandbox mounts the host state of the selected agent writable: `~/.codex`
-for Codex, `~/.claude` and `~/.claude.json` for Claude. Sessions, settings,
-memory and credentials are the same inside and outside the sandbox, in both
-directions. A session that starts in the sandbox continues on the host with
-`--resume`, and the other way round. The agent installation under that
-state stays read-only.
+Home Manager registers a profile for each enabled agent. On Linux,
+`nix run .#agent-sandbox` provides all three profiles. Each profile shares
+sessions, settings and credentials with the host. Use the profile to grant
+write access to agent state. The workspace and `--rw` cannot grant this access.
+
+- `codex` mounts `~/.codex`.
+- `claude` mounts `~/.claude` and `~/.claude.json`.
+- `pi` mounts `PI_CODING_AGENT_DIR` or `~/.pi/agent` and passes the
+  [Pi environment variables](../../../packages/pi/README.md#environment-variables).
+  Relative paths start at the launch directory, even with `--workspace`.
 
 `~/.claude.json` is a file mount. A rename over a mount point fails with
 `EBUSY`; Claude Code 2.1 writes the file in place, so `claude mcp add` and
@@ -187,10 +193,10 @@ See the [direnv policy](../../shared/programs/direnv/README.md).
 
 ## Configuration
 
-Set permanent grants per agent with
-`programs.aldur.<agent>.sandbox.filesystem.readOnlyPaths` and
-`readWritePaths`. Use strings, not Nix paths, or the contents go into the
-Nix store. The other options are `network`, `allowNixDaemon`, `allowDocker`,
+Set `filesystem.readOnlyPaths` and `filesystem.readWritePaths` under
+`programs.aldur.codex.sandbox`, `programs.aldur.claude-code.sandbox` or
+`programs.pi.sandbox`. Use strings to keep file contents out of the Nix store.
+The other options are `network`, `allowNixDaemon`, `allowDocker`,
 `allowJournal`, `extraEnvironmentAllowlist`, `extraRuntimeDirAllowlist` and
 `extraDbusTalk`.
 See [options.nix](options.nix).

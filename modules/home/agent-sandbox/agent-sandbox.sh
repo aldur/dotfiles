@@ -2,21 +2,8 @@
 set -euo pipefail
 
 # @describe Run a command with an explicit filesystem and socket allowlist
-# @option --profile <NAME> Mount profile (default: generic tools, no agent state)
-# @option --workspace <DIR> Writable workspace (default: launch directory)
-# @option --ro* <PATH> Additional existing read-only file or directory
-# @option --rw* <PATH> Additional existing writable file or directory
-# @option --env* <NAME> Additional inherited environment variable (repeatable)
-# @flag --git-write Allow Git metadata writes for this launch (including hooks/config)
-# @flag --kvm Forward /dev/kvm for hardware-accelerated virtual machines
-# @flag --tun Forward /dev/net/tun for nested private networks
-# @flag --vsock Forward /dev/vhost-vsock for VM communication
-# @flag --gpu Forward /dev/dri/renderD128 and Vulkan driver manifests
-# @flag --docker Allow access to the current user's rootless Docker daemon
-# @flag --journal Allow read-only access to the host systemd journal
-# @option --hide* <PATH> Existing file or directory to show empty (repeatable)
+# @sandbox-options@
 # @option --store-seed <DIR> Private Nix seed store (required for evaluations)
-# @option --network <MODE> Network mode: private or host (default: profile setting)
 # @arg cmd~ Command to run inside the sandbox (required)
 
 # @sandbox-configuration@
@@ -115,7 +102,6 @@ username=$(id -un)
 host_runtime=${XDG_RUNTIME_DIR:-/run/user/$uid}
 runtime=/run/user/$uid
 home_dir=$(realpath -ms -- "$HOME")
-home_source=$(realpath -e -- "$home_dir")
 
 # Expand only a leading ~/, never evaluate shell code from a path option.
 expand_path() {
@@ -130,64 +116,28 @@ expand_path() {
   fi
 }
 
-resolve_grant() {
-  local path=$1 candidate
-  local -n resolved=$2
-  resolved=$(realpath -e -- "$path") || die "path does not exist: $path"
-  # Check the resolved source too, so a symlink cannot turn a small grant
-  # into the entire host or home. More specific paths can be added explicitly.
-  for candidate in "$path" "$resolved"; do
-    if [[ "$home_dir/" == "$candidate/"* || "$home_source/" == "$candidate/"* ]]; then
-      die "refusing broad filesystem grant: $path"
-    fi
-    case "$candidate" in
-      / | /home | "$home_dir" | /persist | /tmp | /var | /var/tmp | /run | /nix | /nix/store | /etc | /dev | /proc | /sys)
-        die "refusing broad filesystem grant: $path" ;;
-    esac
-  done
-}
-
 expand_path workspace
-workspace_source=
-resolve_grant "$workspace" workspace_source
 [ -d "$workspace" ] || die "workspace must be a directory: $workspace"
 
-# Resolve sources on the host. Keep the requested destination paths.
-# Optional built-ins may be absent; user-supplied grants must exist.
-mount_args=()
+policy_args=(--writable "$workspace")
 add_mount() {
-  local mode=$1 path=$2 optional=${3:-0} source
+  local mode=$1 path=$2 optional=${3:-0}
   expand_path path
   if [ "$optional" = 1 ] && [ ! -e "$path" ]; then
     return
   fi
-  resolve_grant "$path" source
-  mount_args+=("$mode" "$source" "$path")
+  policy_args+=("$mode" "$path")
 }
 
-# Mount only the system files selected by the package.
 if [ "$private_store" = 0 ]; then
   system_read_only_paths+=("/etc/profiles/per-user/$username")
 fi
 for path in "${system_read_only_paths[@]}"; do
-  case "$path" in
-    /etc/passwd | /etc/group) add_mount --sandbox-account-file "$path" 1 ;;
-    *) add_mount --ro-bind "$path" 1 ;;
-  esac
-done
-system_mounts=("${mount_args[@]}")
-
-# Writable grants: the workspace, existing state of the selected agent,
-# and extra user grants. Everything else in the private home is ephemeral.
-mount_args=(--bind "$workspace_source" "$workspace")
-for path in "${agent_read_write_paths[@]}"; do
-  add_mount --bind "$path" 1
+  add_mount --system "$path" 1
 done
 for path in "${extra_read_write_paths[@]}"; do
-  add_mount --bind "$path"
+  add_mount --writable "$path"
 done
-writable_mounts=("${mount_args[@]}")
-mount_args=()
 
 # Read-only grants are applied after writable ones. Keep installations out
 # of writable agent state, and let explicit --ro grants restrict a workspace.
@@ -195,12 +145,11 @@ if [ "$allow_journal" = 1 ] || [ "$argc_journal" = 1 ]; then
   user_read_only_paths+=(/etc/machine-id /var/log/journal /run/log/journal)
 fi
 for path in "${user_read_only_paths[@]}" "${agent_read_only_paths[@]}"; do
-  add_mount --ro-bind "$path" 1
+  add_mount --readonly "$path" 1
 done
 for path in "${extra_read_only_paths[@]}"; do
-  add_mount --ro-bind "$path"
+  add_mount --readonly "$path"
 done
-read_only_mounts=("${mount_args[@]}")
 
 # Runtime mounts grant access to services, regardless of mount writability.
 # Reject absolute paths, parent traversal and the unfiltered session bus.
@@ -372,26 +321,18 @@ elif [ "$network_mode" = private ]; then
   )
 fi
 
-policy_args=()
-for ((index = 0; index < ${#writable_mounts[@]}; index += 3)); do
-  policy_args+=(--writable "${writable_mounts[index + 1]}" "${writable_mounts[index + 2]}")
-done
-for ((index = 0; index < ${#read_only_mounts[@]}; index += 3)); do
-  policy_args+=(--readonly "${read_only_mounts[index + 1]}" "${read_only_mounts[index + 2]}")
-done
-
 launch=(
   "$sandbox_python" -I "$sandbox_launcher"
   --home "$home_dir" --state-kind "$agent_state_kind" --git-write "$argc_git_write"
+  --state-dir-env "$agent_state_dir_env"
   "${store_args[@]}"
   "${hide_args[@]}"
   "${docker_args[@]}"
   "${policy_args[@]}" -- "$sandbox_bwrap"
   "${filesystem_args[@]}"
   "${device_mounts[@]}"
-  "${system_mounts[@]}"
+  --sandbox-system
   --sandbox-writable
-  --sandbox-state
   "${service_mounts[@]}"
   "${environment_args[@]}"
   "${isolation_args[@]}"

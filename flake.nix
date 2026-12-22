@@ -130,7 +130,11 @@
                 dotfiles=${self}
               '' + builtins.readFile ./base_hosts/pi-container/pi-offline;
             };
-            pi-yolo = import ./packages/pi/yolo.nix { inherit pkgs; inherit (packages) pi; };
+            pi-yolo = import ./packages/pi/yolo.nix {
+              inherit pkgs;
+              inherit (packages) pi;
+              sandboxPackage = self.legacyPackages.${system}.agent-sandbox;
+            };
           }
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
             inherit (pkgs) uvc-util c920-defaults;
@@ -163,8 +167,8 @@
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
             let
               home = self.lib.mkHome { inherit system; };
-              # A shared home module with all agents enabled, useful for evaluations.
-              evalHome =
+              # Share the Home Manager profiles with standalone launches and evaluations.
+              agentHome =
                 (self.lib.mkHome {
                   inherit system;
                   modules = [
@@ -176,15 +180,19 @@
                       };
                     }
                   ];
-                }).config.programs;
+                }).config;
+              sandbox = agentHome.programs.agent-sandbox;
             in
             {
               homeConfiguration = home;
+              agent-sandbox = sandbox.package;
+              codex-yolo = sandbox.launchers.codex;
+              claude-yolo = sandbox.launchers.claude;
               home = home.activationPackage;
               evalHarnesses =
-                evalHome.aldur.claude-code.evalHarnesses
-                // evalHome.aldur.codex.evalHarnesses
-                // evalHome.pi.evalHarnesses;
+                agentHome.programs.aldur.claude-code.evalHarnesses
+                // agentHome.programs.aldur.codex.evalHarnesses
+                // agentHome.programs.pi.evalHarnesses;
               # Evaluations use a private Nix store and no session bus.
               evalSandbox =
                 pkgs.lib.makeOverridable

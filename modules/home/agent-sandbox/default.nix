@@ -49,6 +49,22 @@ let
             instructionsDirectory
           ];
         };
+      }
+      // lib.optionalAttrs config.programs.pi.enable {
+        pi = profile config.programs.pi.sandbox // {
+          stateKind = "pi";
+          stateDirEnv = "PI_CODING_AGENT_DIR";
+          extraEnvironmentAllowlist = [
+            "LLAMA_BASE_URL"
+            "LLAMA_API_KEY"
+            "PI_OPENAI_BASE_URL"
+            "PI_OPENAI_API_KEY"
+            "PI_OPENAI_PROFILE"
+            "PI_SUBAGENT_CONCURRENCY"
+            "PI_SUBAGENT_MAX_TASKS"
+          ] ++ config.programs.pi.sandbox.extraEnvironmentAllowlist;
+          agentReadOnlyPaths = [ instructionsDirectory ];
+        };
       };
   };
 in

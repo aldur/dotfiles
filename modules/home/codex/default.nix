@@ -75,8 +75,11 @@ let
   # `codex-yolo` turns the native sandbox and approvals of codex off. The
   # agent sandbox supplies the filesystem allowlist and filters session
   # sockets for the entire agent process.
-  codex-yolo = import ../yolo-script.nix { inherit pkgs lib config; } {
+  codex-yolo = import ../yolo-script.nix {
+    inherit pkgs;
+    sandboxPackage = config.programs.agent-sandbox.package;
     agent = "codex";
+    client = codex;
     describe = "Run codex in the sandbox, with no approvals and no native sandbox";
     inherit sandbox;
     text = ''
@@ -195,6 +198,7 @@ in
   # in the same file. The activation below recursively merges these declarative
   # defaults into that state, with the Nix-managed values winning conflicts.
   config = lib.mkIf enabled {
+    programs.agent-sandbox.launchers.codex = codex-yolo;
     programs.codex = {
       enable = true;
       package = null;
@@ -222,10 +226,7 @@ in
         fi
       '';
 
-      packages = [
-        codex
-        codex-yolo
-      ];
+      packages = [ codex ];
     };
   };
 }

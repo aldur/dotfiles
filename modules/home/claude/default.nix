@@ -124,8 +124,11 @@ let
   # the last refresh is older than a week. `claude -p /model` does the
   # startup fetch and exits with no inference call, in about a second.
   # A failed model fetch never blocks the launch; unsafe state fails closed.
-  claude-yolo = import ../yolo-script.nix { inherit pkgs lib config; } {
+  claude-yolo = import ../yolo-script.nix {
+    inherit pkgs;
+    sandboxPackage = config.programs.agent-sandbox.package;
     agent = "claude";
+    client = cfg.package;
     describe = "Run claude in the sandbox, with no permission prompts and no nonessential traffic";
     inherit sandbox;
     flags = {
@@ -317,6 +320,7 @@ in
   };
 
   config = {
+    programs.agent-sandbox.launchers.claude = lib.mkIf enabled claude-yolo;
     programs.claude-code = lib.optionalAttrs enabled {
       inherit (config.programs.aldur.claude-code) enable;
       package = claudePkgs.claude-code;
@@ -446,8 +450,6 @@ in
           fi
         ''
       );
-
-      packages = lib.optionals enabled [ claude-yolo ];
     };
 
     # The upstream HM module creates a read-only symlink for settings.json when

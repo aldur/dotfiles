@@ -8,7 +8,7 @@
 let
   cfg = config.identity;
   inherit (lib) mkEnableOption mkOption types;
-  sandboxOptions = import ../home/agent-sandbox/options.nix { inherit lib pkgs; };
+  sandboxOptions = (import ../home/agent-sandbox/options.nix { inherit lib pkgs; }).profile;
 in
 {
   options.mainUser = mkOption {

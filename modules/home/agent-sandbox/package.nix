@@ -52,7 +52,7 @@ let
     readOnlyPaths = [ ];
     readWritePaths = [ ];
     agentReadOnlyPaths = [ ];
-    agentReadWritePaths = [ ];
+    stateDirEnv = "";
     stateKind = "";
     allowNixDaemon = !privateStore;
     allowDocker = false;
@@ -75,7 +75,7 @@ let
       network_mode=${lib.escapeShellArg cfg.network}
       allow_outbound_network=${if cfg.allowOutboundNetwork then "1" else "0"}
       agent_read_only_paths=(${lib.escapeShellArgs cfg.agentReadOnlyPaths})
-      agent_read_write_paths=(${lib.escapeShellArgs cfg.agentReadWritePaths})
+      agent_state_dir_env=${lib.escapeShellArg cfg.stateDirEnv}
       agent_state_kind=${lib.escapeShellArg cfg.stateKind}
       extra_read_only_paths=(${lib.escapeShellArgs cfg.readOnlyPaths})
       extra_read_write_paths=(${lib.escapeShellArgs cfg.readWritePaths})
@@ -126,6 +126,7 @@ let
     "~/.config/go/telemetry/mode"
   ];
 
+  cli = (import ./options.nix { inherit lib pkgs; }).cli "generic tools, no agent state";
   shellConfig = ''
     sandbox_name=agent-sandbox
     sandbox_shell=${lib.escapeShellArg "${if privateStore then pkgs.bashInteractive else pkgs.bash}/bin/bash"}
@@ -178,7 +179,9 @@ assert lib.assertMsg (lib.versionAtLeast pkgs.bubblewrap.version "0.12.0")
     description = "Run commands with an explicit filesystem and socket allowlist";
     platforms = lib.platforms.linux;
   };
-  text = lib.replaceStrings [ "# @sandbox-configuration@" ] [ shellConfig ] (
-    builtins.readFile ./agent-sandbox.sh
-  );
+  text =
+    lib.replaceStrings
+      [ "# @sandbox-options@" "# @sandbox-configuration@" ]
+      [ cli.annotations shellConfig ]
+      (builtins.readFile ./agent-sandbox.sh);
 }).overrideAttrs { disallowedReferences = [ pkgs.passt ]; }

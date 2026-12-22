@@ -22,94 +22,66 @@ let
       }
     );
 
-  cases = [
-    {
-      codex = false;
-      claude = false;
-      sandbox = true;
-    }
-    {
-      codex = true;
-      claude = false;
-      sandbox = true;
-    }
-    {
-      codex = false;
-      claude = true;
-      sandbox = true;
-    }
-    {
+  cases = {
+    empty = { };
+    codex.codex = true;
+    claude.claude = true;
+    all = {
       codex = true;
       claude = true;
-      sandbox = true;
-    }
-    {
+      pi = true;
+    };
+    unsandboxed = {
       codex = true;
       claude = true;
       sandbox = false;
-    }
-    {
+    };
+    services = {
       codex = true;
       claude = true;
-      sandbox = true;
       docker = true;
       journal = true;
-    }
-  ];
-
-  # Each agent has a `<agent>-yolo` script with a fixed launch line. The
-  # flag turns off the agent's own sandbox and approvals; the `sandbox`
-  # array wraps the process in the agent sandbox when it is enabled.
-  agents = {
-    codex = {
-      enabled = case: case.codex;
-    };
-    claude = {
-      enabled = case: case.claude;
     };
   };
 
-  homes = map (
-    case:
+  homes = lib.mapAttrs (
+    _: case:
+    let
+      agent = name: {
+        enable = case.${name} or false;
+        sandbox = {
+          enable = case.sandbox or true;
+          allowDocker = case.docker or false;
+          allowJournal = case.journal or false;
+          network = "host";
+        };
+      };
+    in
     evaluate {
+      home-manager.users.${base.config.mainUser}.programs.pi = agent "pi";
       programs.aldur = {
-        codex = {
-          enable = case.codex;
-          sandbox.enable = case.sandbox;
-          sandbox.allowDocker = case.docker or false;
-          sandbox.allowJournal = case.journal or false;
-          sandbox.network = "host";
-        };
-        claude-code = {
-          enable = case.claude;
-          sandbox.enable = case.sandbox;
-          sandbox.allowDocker = case.docker or false;
-          sandbox.allowJournal = case.journal or false;
-          sandbox.network = "host";
-        };
+        codex = agent "codex";
+        claude-code = agent "claude";
       };
     }
   ) cases;
   defaults = homeFor base;
+  all = homes.all.programs.agent-sandbox;
 
-  findPackage =
-    name: home:
-    lib.findFirst (package: (package.pname or package.name or "") == name) null home.home.packages;
-
-  # Evaluation-time: one agent-sandbox package, and a -yolo script for each
-  # enabled agent, with no -yolo alias left behind.
   check =
-    case: home:
-    builtins.length (
-      builtins.filter (
-        package: (package.pname or package.name or "") == "agent-sandbox"
-      ) home.home.packages
-    ) == 1
+    name: case:
+    let
+      home = homes.${name};
+      sandbox = home.programs.agent-sandbox;
+      installedOnce = package: lib.count (p: toString p == toString package) home.home.packages == 1;
+    in
+    installedOnce sandbox.package
+    && lib.all installedOnce (lib.attrValues sandbox.launchers)
     && lib.all (
-      name:
-      (findPackage "${name}-yolo" home != null) == agents.${name}.enabled case
-      && !(home.home.shellAliases ? "${name}-yolo")
-    ) (lib.attrNames agents);
+      agent:
+      (sandbox.launchers ? ${agent}) == (case.${agent} or false)
+      && !(home.home.shellAliases ? "${agent}-yolo")
+    ) [ "codex" "claude" "pi" ];
 
   # Execute the actual module-generated launchers. The probe agent records
   # their observable contract; the separate CLI check uses the pinned clients.
@@ -117,17 +89,17 @@ let
     mode:
     pkgs.writeText "agent-yolo-${mode}-cases.json" (
       builtins.toJSON {
-        cases = lib.zipListsWith (case: home: {
-          inherit (case) sandbox;
+        cases = lib.mapAttrs (name: case: {
+          sandbox = case.sandbox or true;
           docker = case.docker or false;
           journal = case.journal or false;
-          launchers = lib.mapAttrs (name: _: lib.getExe (findPackage "${name}-yolo" home)) (
-            lib.filterAttrs (_: agent: agent.enabled case) agents
-          );
-        }) cases homes;
+          launchers = lib.mapAttrs (_: lib.getExe) homes.${name}.programs.agent-sandbox.launchers;
+        }) cases;
+        sandbox = lib.getExe all.package;
+        withoutPi = lib.getExe defaults.programs.agent-sandbox.package;
         native = {
-          codex = lib.getExe (findPackage "codex" (builtins.elemAt homes 3));
-          claude = lib.getExe (builtins.elemAt homes 3).programs.claude-code.package;
+          codex = lib.getExe all.launchers.codex.client;
+          claude = lib.getExe all.launchers.claude.client;
         };
         bash = "${pkgs.bash}/bin/bash";
         python = "${testPython}/bin/python3";
@@ -154,7 +126,7 @@ assert defaults.programs.aldur.claude-code.sandbox.network == "private";
 assert !defaults.programs.aldur.codex.sandbox.allowJournal;
 assert !defaults.programs.aldur.claude-code.sandbox.allowJournal;
 assert lib.assertMsg (lib.all lib.id (
-  lib.zipListsWith check cases homes
+  lib.mapAttrsToList check cases
 )) "agent-sandbox package or -yolo script integration failed";
 runCommand "agent-sandbox-modules" {
   passthru.transportManifest = manifest "wrappers";

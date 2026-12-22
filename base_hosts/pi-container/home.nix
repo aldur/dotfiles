@@ -31,24 +31,20 @@ let
             "/usr/bin"
             "~/.config"
           ];
-          agentReadWritePaths = [ "~/.pi/agent" ];
+          stateKind = "pi";
           extraEnvironmentAllowlist = [ "LLAMA_BASE_URL" ] ++ lib.optional offline "PI_OPENAI_BASE_URL";
         };
       };
-  pi-yolo =
-    import "${dotfiles}/modules/home/yolo-script.nix"
-      {
-        inherit pkgs lib;
-        config.programs.agent-sandbox.package = agentSandbox;
-      }
-      {
-        agent = "pi";
-        describe = "Run Pi in the sandbox with read-only Git metadata";
-        sandbox = true;
-        text = ''
-          exec "''${sandbox[@]}" pi "$@"
-        '';
-      };
+  pi-yolo = import "${dotfiles}/modules/home/yolo-script.nix" {
+    inherit pkgs;
+    sandboxPackage = agentSandbox;
+    agent = "pi";
+    describe = "Run Pi in the sandbox with read-only Git metadata";
+    sandbox = true;
+    text = ''
+      exec "''${sandbox[@]}" pi "$@"
+    '';
+  };
 in
 {
   imports = [

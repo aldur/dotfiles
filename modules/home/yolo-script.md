@@ -2,6 +2,9 @@
 
 `codex-yolo`, `claude-yolo` and `pi-yolo` use
 [`agent-sandbox`](agent-sandbox/README.md) with the matching `--profile`.
+On Linux, use `nix run .#codex-yolo`, `nix run .#claude-yolo` or
+`nix run .#pi-yolo`. Each launcher includes its client.
+Codex and Claude prefer an installed client on `PATH`.
 See the [Pi guide](../../packages/pi/README.md) for the `pi-yolo` environment.
 
 ```sh
@@ -67,6 +70,7 @@ These checks run in CI on Linux (replace `x86_64-linux` with
   a recording client. It checks argument boundaries, editor variables,
   exit status, actual sandbox selection, `--no-sandbox`, Claude trust and
   refresh modes, and both Codex standalone installation layouts.
+  It also checks the Pi profile, session access and environment isolation.
 - `agent-yolo-cli` runs the flake-pinned Codex and Claude clients through
   those same generated launchers in real PTYs. It types a draft, opens an
   external editor with Ctrl-G, verifies the draft reaches the editor and

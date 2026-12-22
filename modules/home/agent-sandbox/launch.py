@@ -17,14 +17,20 @@ import sys
 import tempfile
 
 
+BROAD_PATHS = {Path(path) for path in (
+    "/", "/home", "/persist", "/tmp", "/var", "/var/tmp", "/run", "/nix",
+    "/nix/store", "/etc", "/dev", "/proc", "/sys",
+)}
 DIRECTORIES = (".git",)
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md")
 # The sandbox shares the host state of the agent, in both directions:
 # sessions, settings, hooks, MCP servers and credentials. The host runs
 # what a sandboxed agent writes here.
+PI_DIR_ENV = "PI_CODING_AGENT_DIR"
 AGENT_STATE = {
     "codex": (".codex",),
     "claude": (".claude", ".claude.json"),
+    "pi": (".pi/agent",),
 }
 
 
@@ -162,7 +168,20 @@ class Reservations:
 class Policy:
     def __init__(self, home, git_write):
         self.home = home
+        resolved = home.resolve(strict=True)
+        self.broad_paths = BROAD_PATHS.union((home, *home.parents, resolved, *resolved.parents))
         self.git_write = git_write
+        self.state_aliases = set()
+        self.state_roots = [
+            (kind, home / name) for kind, names in AGENT_STATE.items() for name in names
+        ]
+        self.pi_dir = None
+        if custom := os.environ.get(PI_DIR_ENV):
+            # Resolve relative paths before Bubblewrap changes the workspace.
+            if custom == "~" or custom.startswith("~/"):
+                custom = str(home) + custom[1:]
+            self.pi_dir = Path(os.path.abspath(custom))
+            self.state_roots.append(("pi", self.pi_dir))
         self.fds = []
         self.shared_sources = set()
         self.direnv_roots = {
@@ -217,25 +236,59 @@ class Policy:
                 connection.close()
         return mounts
 
-    def agent_state(self, kind):
-        """Mount the host state of the selected agent, writable."""
-        mounts = []
-        for name in AGENT_STATE.get(kind, ()):
-            path = self.home / name
-            if name == ".claude.json" and not path.exists():
-                # Claude creates this file on the first run. A mount needs it.
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                os.write(fd, b"{}\n")
-                os.close(fd)
-            if not path.exists():
-                fail(f"initialize {kind} outside the sandbox first: {path}")
-            source = path.resolve(strict=True)
-            if source in (self.home, Path("/")):
-                fail(f"refusing broad agent state: {path}")
-            mounts += self.bind(source, path, readonly=False)
-        return mounts
+    def grant(self, path, *, must_exist=True):
+        try:
+            source = path.resolve(strict=must_exist)
+        except FileNotFoundError:
+            fail(f"path does not exist: {path}")
+        if path in self.broad_paths or source in self.broad_paths:
+            fail(f"refusing broad filesystem grant: {path}")
+        return source, path
 
-    def metadata(self, writable, readonly):
+    def check_state(self, source, destination, profile="", mounted=()):
+        for kind, root in self.state_roots:
+            if kind == profile:
+                continue
+            state_root = root.resolve()
+            # Bind mounts can name the same state under /persist.
+            if root.exists():
+                for parent in (source, *source.parents):
+                    if parent.exists() and os.path.samefile(parent, root):
+                        state_root = parent
+                        break
+            if not profile and kind in ("codex", "claude") and within(source, state_root / "worktrees"):
+                self.state_aliases.add((state_root, root))
+                continue
+            # A relative Pi directory can be inside the selected workspace.
+            if source in state_root.parents and (state_root, root) in mounted:
+                continue
+            if within(source, state_root) or within(state_root, source):
+                fail(f"agent state must use --profile, not a writable grant: {destination}")
+
+    def agent_state(self, kind, override):
+        paths = [override] if override else [self.home / name for name in AGENT_STATE.get(kind, ())]
+        state = []
+        for path in paths:
+            source, _ = self.grant(path, must_exist=False)
+            self.check_state(source, path, kind)
+            if path == self.home / ".claude.json":
+                if not path.exists():
+                    # Claude creates this file on the first run. A mount needs it.
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    os.write(fd, b"{}\n")
+                    os.close(fd)
+            elif not path.exists():
+                directory(path)
+            elif not path.is_dir():
+                fail(f"expected a state directory: {path}")
+            state.append((source, path))
+        return state
+
+    def metadata(self, writable, readonly, pi_state=()):
+        for source, destination in writable:
+            self.check_state(source, destination, mounted=pi_state)
+        # Apply Git and direnv protections to repositories in Pi state.
+        writable = [*writable, *pi_state]
         # Snapshot caller grants: automatically discovered files must not become
         # authority for further instruction-file symlinks.
         admitted_roots = tuple(root for root, _ in (*writable, *readonly))
@@ -244,7 +297,6 @@ class Policy:
         git_dirs = set()
         hardlinks = {}
         devices = set()
-        state_aliases = set()
 
         def walk_error(error, root):
             # Other processes can remove entries while the walk runs. A
@@ -297,23 +349,6 @@ class Policy:
             managed = self.reservations.root
             if within(source, managed) or within(managed, source):
                 fail(f"cannot grant sandbox lifecycle state: {destination}")
-            # Agent worktrees are workspaces. Other agent state must use the
-            # selected profile, including grants through another path.
-            for root in (self.home / ".codex", self.home / ".claude", self.home / ".claude.json"):
-                # Preservation bind mounts can name the same tree under /persist
-                # without any symlink for realpath to resolve.
-                state_roots = {root.resolve()}
-                if root.exists():
-                    state_roots.update(
-                        ancestor for ancestor in (source, *source.parents)
-                        if os.path.samefile(ancestor, root)
-                    )
-                for state_root in state_roots:
-                    if within(source, state_root):
-                        if within(source, state_root / "worktrees"):
-                            state_aliases.add((state_root, root))
-                            continue
-                        fail(f"agent state must use --profile, not a writable grant: {destination}")
             if not source.is_dir():
                 info = source.lstat()
                 if stat.S_ISREG(info.st_mode):
@@ -434,7 +469,7 @@ class Policy:
         for source in sorted(restrictions, key=lambda path: len(path.parts)):
             targets = {source} if source in protected or source in git_dirs else set()
             # The profile can expose worktree metadata through its state path.
-            for root, destination in (*writable, *state_aliases):
+            for root, destination in (*writable, *self.state_aliases):
                 if within(source, root):
                     targets.add(destination / source.relative_to(root))
                 elif within(root, source):
@@ -457,11 +492,13 @@ def main(resources):
     parent = os.getppid()
     parser = argparse.ArgumentParser()
     parser.add_argument("--home", required=True, type=Path)
-    parser.add_argument("--state-kind", choices=("", "codex", "claude"), required=True)
+    parser.add_argument("--state-kind", choices=("", *AGENT_STATE), required=True)
+    parser.add_argument("--state-dir-env", choices=("", PI_DIR_ENV), default="")
     parser.add_argument("--git-write", choices=("0", "1"), required=True)
     parser.add_argument("--docker-socket", type=Path)
-    parser.add_argument("--writable", nargs=2, action="append", default=[])
-    parser.add_argument("--readonly", nargs=2, action="append", default=[])
+    parser.add_argument("--system", type=Path, action="append", default=[])
+    parser.add_argument("--writable", type=Path, action="append", default=[])
+    parser.add_argument("--readonly", type=Path, action="append", default=[])
     parser.add_argument("--hide", type=Path, action="append", default=[])
     parser.add_argument("--empty-file", type=Path)
     parser.add_argument("--resolv-conf", type=Path)
@@ -471,8 +508,6 @@ def main(resources):
     command = command[1:]
     separator = command.index("--")
     mounts, child = command[:separator], command[separator:]
-    writable = [tuple(map(Path, pair)) for pair in options.writable]
-    readonly = [tuple(map(Path, pair)) for pair in options.readonly]
     if options.git_write == "1":
         print("agent-sandbox: WARNING: --git-write permits repository metadata, hooks and configuration writes.", file=sys.stderr)
     policy = Policy(options.home, options.git_write == "1")
@@ -505,13 +540,17 @@ def main(resources):
             "--perms", "0700", "--tmpfs", str(options.home),
             *private("cache", options.home / ".cache"),
         ]
-        # Keep account snapshots available to nested mounts across host rebuilds.
-        while "--sandbox-account-file" in mounts:
-            index = mounts.index("--sandbox-account-file")
-            source, destination = mounts[index + 1:index + 3]
-            snapshot = scratch / Path(destination).name
-            snapshot.write_bytes(Path(source).read_bytes())
-            mounts[index:index + 3] = ["--ro-bind", str(snapshot), destination]
+        system = []
+        for path in options.system:
+            source, destination = policy.grant(path)
+            # Keep account snapshots available across host rebuilds.
+            if path in (Path("/etc/passwd"), Path("/etc/group")):
+                snapshot = scratch / path.name
+                snapshot.write_bytes(source.read_bytes())
+                source = snapshot
+            system += ["--ro-bind", str(source), str(destination)]
+        index = mounts.index("--sandbox-system")
+        mounts[index:index + 1] = system
         if options.store_seed is not None:
             if not options.store_shell:
                 fail("--store-shell is required with --store-seed")
@@ -542,22 +581,25 @@ def main(resources):
             mounts[index:index + 1] = overlays + ["--ro-bind", str(config), "/etc/nix/nix.conf"]
         writable_mounts = []
         pinned = []
-        for source, destination in writable:
+        writable = [policy.grant(path) for path in options.writable]
+        readonly = [policy.grant(path) for path in options.readonly]
+        override = policy.pi_dir if options.state_dir_env else None
+        if override:
+            mounts += ["--setenv", options.state_dir_env, str(override)]
+        state = policy.agent_state(options.state_kind, override)
+        for source, destination in (*writable, *state):
             writable_mounts += policy.bind(source, destination, readonly=False)
             info = os.fstat(policy.fds[-1])
             pinned.append((source, info.st_dev, info.st_ino))
-        state = policy.agent_state(options.state_kind)
         if options.docker_socket is not None:
             index = mounts.index("--sandbox-docker")
             mounts[index:index + 1] = policy.rootless_docker(options.docker_socket)
-        protections = policy.metadata(writable, readonly)
+        protections = policy.metadata(writable, readonly, state if options.state_kind == "pi" else ())
         for source, device, inode in pinned:
             if identity(source)[:2] != [device, inode]:
                 fail(f"writable grant changed during setup: {source}")
         index = mounts.index("--sandbox-writable")
         mounts[index:index + 1] = writable_mounts
-        index = mounts.index("--sandbox-state")
-        mounts[index:index + 1] = state
         # --clearenv only clears the command's environment, not Bubblewrap's
         # initial environment exposed by its PID-1 supervisor through /proc.
         # The command's allowed variables are already supplied via --setenv.

@@ -53,7 +53,90 @@ def run(command, **kwargs):
     return result
 
 
+def check_pi(config):
+    sandbox = [config['sandbox'], '--network', 'host']
+    state = HOME / '.pi/agent'
+    state.mkdir(parents=True)
+    (state / 'AGENTS.md').symlink_to(HOME / '.config/agents/AGENTS.md')
+    (state / '.git').mkdir()
+    (state / 'sessions').mkdir()
+    (state / 'sessions/example').write_text('session')
+    env = dict(os.environ, PI_OPENAI_API_KEY='fixture', LLAMA_BASE_URL='http://localhost:8080')
+    run([*sandbox, '--profile', 'pi', '--vsock', '--gpu', '--', sys.executable, '-c', """
+import os
+from pathlib import Path
+state = Path.home() / '.pi/agent'
+assert (state / 'AGENTS.md').read_text() == 'shared instructions'
+assert os.statvfs(state / 'AGENTS.md').f_flag & os.ST_RDONLY
+assert os.statvfs(state / '.git').f_flag & os.ST_RDONLY
+assert (state / 'sessions/example').read_text() == 'session'
+(state / 'sessions/example').write_text('resumed')
+assert os.environ['PI_OPENAI_API_KEY'] == 'fixture'
+assert os.environ['LLAMA_BASE_URL'] == 'http://localhost:8080'
+assert not (Path.home() / '.codex').exists()
+assert not (Path.home() / '.claude').exists()
+assert not (Path.home() / 'host-only').exists()
+"""], env=env)
+    assert (state / 'sessions/example').read_text() == 'resumed'
+    custom = HOME / 'custom state'
+    for value, expected in [(str(custom), custom),
+                          ('relative', WORK / 'relative'), ('~/custom', HOME / 'custom')]:
+        run([*sandbox, '--profile', 'pi', '--workspace', str(HOME / 'Other workspace'),
+             '--', sys.executable, '-c', """
+import os, sys
+from pathlib import Path
+assert not (Path.home() / '.pi/agent').exists()
+assert os.environ['PI_CODING_AGENT_DIR'] == sys.argv[1]
+(Path(sys.argv[1]) / 'marker').touch()
+""", str(expected)], env=dict(env, PI_CODING_AGENT_DIR=value))
+        assert (expected / 'marker').exists()
+    run([*sandbox, '--profile', 'pi', '--', 'true'], env=dict(env, PI_CODING_AGENT_DIR='relative'))
+    assert not (WORK / '~').exists()
+    alias = HOME / 'pi-alias'
+    alias.symlink_to(state)
+    for args in (['--rw', str(state)], ['--workspace', str(state / 'sessions')],
+                 ['--rw', str(state.parent)], ['--rw', str(alias)],
+                 ['--profile', 'codex', '--rw', str(custom)],
+                 ['--profile', 'pi', '--rw', str(state)]):
+        result = subprocess.run([*sandbox, *args, '--', 'true'],
+                                env=dict(env, PI_CODING_AGENT_DIR=str(custom)),
+                                capture_output=True, text=True, timeout=10)
+        assert result.returncode and 'agent state must use --profile' in result.stderr, result
+    other = subprocess.run([*sandbox, '--profile', 'pi', '--', 'true'],
+                           env=dict(env, PI_CODING_AGENT_DIR='~/.codex'),
+                           capture_output=True, text=True, timeout=10)
+    assert other.returncode and 'agent state must use --profile' in other.stderr, other
+    broad = subprocess.run([*sandbox, '--profile', 'pi', '--', 'true'],
+                           env=dict(env, PI_CODING_AGENT_DIR=str(HOME)),
+                           capture_output=True, text=True, timeout=10)
+    assert broad.returncode and 'refusing broad filesystem grant' in broad.stderr, broad
+    for profile in ('default', 'codex', 'claude'):
+        run([*sandbox, '--profile', profile, '--', sys.executable, '-c', """
+import os
+from pathlib import Path
+assert 'PI_OPENAI_API_KEY' not in os.environ
+assert not (Path.home() / '.pi/agent').exists()
+"""], env=env)
+    disabled = subprocess.run([config['withoutPi'], '--profile', 'pi', '--', 'true'],
+                              capture_output=True, text=True, timeout=10)
+    assert disabled.returncode and 'unknown sandbox profile: pi' in disabled.stderr, disabled
+    run([config['cases']['all']['launchers']['pi'], '--vsock', '--gpu', '--', '--version'])
+    state.rename(state.with_name('original'))
+    state.symlink_to('/tmp')
+    result = subprocess.run([*sandbox, '--profile', 'pi', '--', 'true'],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode and 'refusing broad filesystem grant' in result.stderr, result
+    print('passed: shared Pi profile, sessions, instructions and environment isolation', flush=True)
+
+
+def combined_cases(config):
+    return (case for case in config['cases'].values() if FLAGS.keys() <= case['launchers'].keys())
+
+
 def wrappers(config, group):
+    if group == 'pi':
+        check_pi(config)
+        return
     journal_marker = Path('/var/log/journal/marker')
     journal_marker.parent.mkdir(parents=True)
     journal_marker.write_text('journal fixture')
@@ -163,7 +246,7 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
         check_refresh(config, invoke, env, stamp)
         return
 
-    for case in config['cases']:
+    for case in config['cases'].values():
         for kind, launcher in case['launchers'].items():
             if kind != group:
                 continue
@@ -198,7 +281,7 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
                 assert ('outside the sandbox' in result.stderr) == (bypass and case['sandbox']), result.stderr
             print(f'passed: {kind}-yolo sandbox={case["sandbox"]}, docker={case["docker"]}, journal={case["journal"]}', flush=True)
             # Check shared parsing once per agent and sandbox mode.
-            if set(case['launchers']) != set(FLAGS) or case['docker'] or case['journal']:
+            if not FLAGS.keys() <= case['launchers'].keys() or case['docker'] or case['journal']:
                 continue
             _, records = invoke(launcher, ['update', '--fixture'], environ=dict(
                 env, DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1'))
@@ -296,13 +379,13 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
     if group != 'codex':
         return
 
-    launcher = config['cases'][3]['launchers']['codex']
+    launcher = config['cases']['all']['launchers']['codex']
     _, records = invoke(launcher, ['remote-control'])
     [remote] = records
     assert remote['argv'] == ['remote-control', '--no-daemon'], remote
     assert remote['profile_name'] is None, remote
     assert remote['codex_state'] and not remote['host_visible'], remote
-    for case in config['cases']:
+    for case in config['cases'].values():
         if 'codex' in case['launchers']:
             flags = ['--no-sandbox'] if case['sandbox'] else []
             result, records = invoke(case['launchers']['codex'], [*flags, 'remote-control'], code=1)
@@ -355,7 +438,7 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
     # Exercise both sandboxed and unsandboxed launchers, with globals before
     # the subcommand and a quoted workspace path.
     profiles = set((HOME / '.codex').glob('*.config.toml'))
-    for case in config['cases'][3:]:
+    for case in combined_cases(config):
         for globals_ in ([], ['-c', 'model="app-server"', '--enable', 'fixture']):
             args = [*globals_, '-C', str(target), 'app-server', '--listen', 'stdio://']
             _, records = invoke(case['launchers']['codex'], ['--', *args])
@@ -418,7 +501,7 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
     for relative in ('bin/codex', 'codex'):
         standalone = HOME / '.codex/packages/standalone/current' / relative
         link(standalone, probe)
-        _, records = invoke(config['cases'][3]['launchers']['codex'], ['standalone'])
+        _, records = invoke(config['cases']['all']['launchers']['codex'], ['standalone'])
         assert records[-1]['argv'] == [FLAGS['codex'], '--no-daemon', 'standalone'], records
         standalone.unlink()
     print('passed: Codex standalone selection through codex-yolo', flush=True)
@@ -426,7 +509,7 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
 
 def check_refresh(config, invoke, env, stamp):
     stamp.write_text(f'fixture-1 {int(time.time())}\n')
-    launcher = config['cases'][3]['launchers']['claude']
+    launcher = config['cases']['all']['launchers']['claude']
     _, records = invoke(launcher, ['--online', 'resume'],
                         environ=dict(env, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1'))
     assert len(records) == 1 and 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' not in records[0]['env'], records
@@ -441,7 +524,7 @@ def check_refresh(config, invoke, env, stamp):
         stamp.write_text(stale)
         _, records = invoke(launcher, ['resume'])
         assert len(records) == 2 and stamp.read_text().startswith('fixture-1 '), records
-    for case in config['cases'][3:]:
+    for case in combined_cases(config):
         print(f'testing Claude refresh timestamps: sandbox={case["sandbox"]}, docker={case["docker"]}',
               flush=True)
         for timestamp in ('', 'not-a-number', '1+2', '+1', '-1', '0x10', '1 2',
@@ -540,8 +623,6 @@ class Terminal:
 
 
 def cli(config, group):
-    for kind, binary in config['native'].items():
-        link(BIN / kind, binary)
     editor = BIN / 'fixture-editor'
     executable(editor, '''import json, os, sys
 from pathlib import Path
@@ -553,9 +634,9 @@ result = Path('editor-result.json')
 result.with_suffix('.tmp').write_text(json.dumps(record))
 result.with_suffix('.tmp').replace(result)
 ''', config['python'])
-    launchers = config['cases'][3]['launchers']
+    launchers = config['cases']['all']['launchers']
     if group == 'claude':
-        version = run([str(BIN / 'claude'), '--version']).stdout.split()[0]
+        version = run([config['native']['claude'], '--version']).stdout.split()[0]
         (HOME / '.claude/yolo-refresh').write_text(f'{version} {int(time.time())}\n')
     for kind, launcher in launchers.items():
         if kind != group:
@@ -627,7 +708,7 @@ def main():
     # Each group needs its own home, sockets and recording files.
     groups = list(FLAGS)
     if mode == 'wrappers':
-        groups.append('refresh')
+        groups.extend(['refresh', 'pi'])
     with ThreadPoolExecutor(max_workers=len(groups)) as pool:
         list(pool.map(lambda group: run_fixture(config, manifest, mode, group), groups))
 

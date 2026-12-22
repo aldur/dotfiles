@@ -63,8 +63,9 @@ wrapper is in [standalone.nix](standalone.nix).
 | `PI_SKIP_VERSION_CHECK` | Skip Pi's startup version check. | `1` for normal runs. |
 | `PNPM_HOME` | Self-managed Pi installation directory. | `${XDG_DATA_HOME:-~/.local/share}/pnpm` on Linux; `~/Library/pnpm` on macOS. |
 
-`pi-yolo` passes the `LLAMA_*`, `PI_OPENAI_*`, and `PI_SUBAGENT_*` variables
-into the sandbox. See the [sandbox guide](../../modules/home/agent-sandbox/README.md)
+The `pi` profile passes `PI_CODING_AGENT_DIR` and the listed `LLAMA_*`,
+`PI_OPENAI_*` and `PI_SUBAGENT_*` variables to the sandbox.
+See the [sandbox guide](../../modules/home/agent-sandbox/README.md)
 for environment handling.
 
 ## Settings and skills

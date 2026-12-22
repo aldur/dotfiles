@@ -8,11 +8,9 @@
 # is empty on the host. Each wrapper flag is available as `argc_<flag>`.
 {
   pkgs,
-  lib,
-  config,
-}:
-{
+  sandboxPackage,
   agent,
+  client ? null,
   describe,
   sandbox,
   flags ? { },
@@ -20,29 +18,13 @@
   text,
 }:
 let
+  inherit (pkgs) lib;
   sandboxed = sandbox && pkgs.stdenv.hostPlatform.isLinux;
   allFlags = flags // {
     no-sandbox = "Run on the host, outside the agent sandbox";
   };
-  sandboxFlags = {
-    git-write = "Allow Git metadata writes for this launch (including hooks/config)";
-    kvm = "Forward /dev/kvm for hardware-accelerated virtual machines";
-    tun = "Forward /dev/net/tun for nested private networks";
-    vsock = "Forward /dev/vhost-vsock for VM communication";
-    gpu = "Forward /dev/dri/renderD128 and Vulkan driver manifests";
-    docker = "Allow access to the current user's rootless Docker daemon";
-    journal = "Allow read-only access to the host systemd journal";
-  };
-  options = {
-    profile = "<NAME> Mount profile (default: ${agent})";
-    network = "<MODE> Network mode: private or host (default: profile setting)";
-    workspace = "<DIR> Writable workspace (default: launch directory)";
-    "ro*" = "<PATH> Additional existing read-only file or directory";
-    "rw*" = "<PATH> Additional existing writable file or directory";
-    "env*" = "<NAME> Additional inherited environment variable (repeatable)";
-    "hide*" = "<PATH> Existing file or directory to show empty (repeatable)";
-  };
-  optionNames = map (name: lib.removeSuffix "*" name) (lib.attrNames options);
+  cli = (import ./agent-sandbox/options.nix { inherit lib pkgs; }).cli agent;
+  optionNames = map (name: lib.removeSuffix "*" name) (lib.attrNames cli.options);
   names = lib.attrNames allFlags;
   variables = map (name: "argc_" + lib.replaceStrings [ "-" ] [ "_" ] name) names;
 in
@@ -50,17 +32,16 @@ pkgs.writeArgcApplication {
   name = "${agent}-yolo";
   inherit runtimeInputs;
   passthru = {
-    wrapperFlags = names ++ lib.attrNames sandboxFlags;
+    inherit client;
+    wrapperFlags = names ++ lib.attrNames cli.flags;
     wrapperOptions = optionNames;
   };
   text = ''
     # @describe ${describe}
     ${lib.concatStringsSep "\n" (
-      lib.mapAttrsToList (name: description: "# @flag --${name} ${description}") (allFlags // sandboxFlags)
+      lib.mapAttrsToList (name: description: "# @flag --${name} ${description}") allFlags
     )}
-    ${lib.concatStringsSep "\n" (
-      lib.mapAttrsToList (name: description: "# @option --${name} ${description}") options
-    )}
+    ${cli.annotations}
     # @arg args~ Arguments for ${agent}
     declare ${lib.concatStringsSep " " variables}
     argc_args=()
@@ -70,7 +51,7 @@ pkgs.writeArgcApplication {
     sandbox_args=()
     while [ $# -gt 0 ]; do
       case "$1" in
-        ${lib.concatMapStringsSep " | " (name: "--${name}") (lib.attrNames sandboxFlags)})
+        ${lib.concatMapStringsSep " | " (name: "--${name}") (lib.attrNames cli.flags)})
           sandbox_args+=("$1")
           wrapper_args+=("$1")
           ;;
@@ -114,12 +95,13 @@ pkgs.writeArgcApplication {
       }" >&2
     ${lib.optionalString sandboxed ''
       else
-        sandbox=(${lib.getExe config.programs.agent-sandbox.package} "''${sandbox_args[@]}")
+        sandbox=(${lib.getExe sandboxPackage} "''${sandbox_args[@]}")
         if [ -z "''${argc_profile+x}" ]; then
           sandbox+=(--profile ${agent})
         fi
         sandbox+=(--)
     ''}fi
+    ${lib.optionalString (client != null) ''export PATH="$PATH:${lib.getBin client}/bin"''}
     ${text}
   '';
 }
