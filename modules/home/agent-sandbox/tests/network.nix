@@ -29,6 +29,7 @@ pkgs.testers.runNixOSTest {
       pkgs.python3
       pkgs.iproute2
       pkgs.dnsmasq
+      pkgs.dig
     ];
     virtualisation.memorySize = 1024;
   };

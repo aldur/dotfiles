@@ -54,6 +54,11 @@ def check_resolver(path):
 def inside():
     print("network fixture: DNS", file=sys.stderr, flush=True)
     assert socket.gethostbyname("fixture.test") == "192.0.2.2"
+    answer = subprocess.check_output([
+        "dig", "-b", "0.0.0.0#18082", "@192.0.2.2", "fixture.test",
+        "+short", "+tries=1", "+time=2",
+    ], text=True)
+    assert answer.strip() == "192.0.2.2", answer
     print("network fixture: outbound HTTP", file=sys.stderr, flush=True)
     assert urlopen("http://fixture.test:18080/answer", timeout=5).read() == b"peer"
     try:
@@ -160,6 +165,9 @@ def main():
                           "--no-resolv", "--bind-interfaces", "--listen-address=192.0.2.2",
                           "--address=/fixture.test/192.0.2.2"]),
     ]
+    # Force pasta to select a different source port on the host.
+    occupied = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    occupied.bind(("0.0.0.0", 18082))
     host = ThreadingHTTPServer(("127.0.0.1", 18080), BaseHTTPRequestHandler)
     Thread(target=host.serve_forever, daemon=True).start()
     runtime = Path("/run/user/1000")
@@ -243,6 +251,7 @@ def main():
             if process.poll() is None:
                 process.kill()
             process.wait()
+        occupied.close()
         host.shutdown()
         activity.shutdown()
 

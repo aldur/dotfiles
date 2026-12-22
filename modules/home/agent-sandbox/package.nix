@@ -23,6 +23,18 @@
   dangerouslyInheritProc ? false,
 }:
 let
+  overrideUntilUpgrade = import ../../../utils/override-until-upgrade.nix;
+  passt = overrideUntilUpgrade {
+    package = pkgs.passt;
+    note = "Remove the UDP port fallback override and run agent-sandbox-network.";
+    replacement = pkgs.passt.overrideAttrs (final: _: {
+      version = "2026_12_04.a39d958";
+      src = pkgs.fetchurl {
+        url = "https://passt.top/passt/snapshot/passt-${final.version}.tar.gz";
+        hash = "sha256-Pf0lI0TXGVvZJOsClZ3wAvbmQ0xLIQpvQ7kzDL7Bh8c=";
+      };
+    });
+  };
   python = import ./python.nix { inherit pkgs; };
   seccompFilter =
     pkgs.runCommandCC "agent-sandbox-seccomp.bpf"
@@ -120,7 +132,7 @@ let
     sandbox_env=${lib.escapeShellArg "${pkgs.coreutils}/bin/env"}
     sandbox_python=${lib.escapeShellArg "${python}/bin/python3"}
     sandbox_bwrap=${lib.escapeShellArg "${pkgs.bubblewrap}/bin/bwrap"}
-    sandbox_pasta=${lib.escapeShellArg "${pkgs.passt}/bin/pasta"}
+    sandbox_pasta=${lib.escapeShellArg "${passt}/bin/pasta"}
     sandbox_network=${./network.py}
     # Grants are mounted nodev, so a hidden file is an empty file, not /dev/null.
     sandbox_empty_file=${lib.escapeShellArg "${pkgs.emptyFile}"}
@@ -153,7 +165,7 @@ in
 assert !(profiles ? default);
 assert lib.assertMsg (lib.versionAtLeast pkgs.bubblewrap.version "0.12.0")
   "agent-sandbox requires Bubblewrap >= 0.12.0 (CVE-2026-87766)";
-pkgs.writeArgcApplication {
+(pkgs.writeArgcApplication {
   name = "agent-sandbox";
   # Paths containing ~/ are literal data; expand_path handles them at launch.
   excludeShellChecks = [ "SC2088" ];
@@ -169,4 +181,4 @@ pkgs.writeArgcApplication {
   text = lib.replaceStrings [ "# @sandbox-configuration@" ] [ shellConfig ] (
     builtins.readFile ./agent-sandbox.sh
   );
-}
+}).overrideAttrs { disallowedReferences = [ pkgs.passt ]; }
