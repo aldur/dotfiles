@@ -210,7 +210,13 @@ with pkgs.vimPlugins;
   ];
   json = [ SchemaStore-nvim ];
   rust = [
-    rustaceanvim
+    # The 9.2.2 LSP tests time out on ARM Linux.
+    (import ../../utils/override-until-upgrade.nix {
+      package = rustaceanvim;
+      replacement = pkgsUnstable.vimPlugins.rustaceanvim;
+      version = "9.2.3";
+      note = "Use rustaceanvim from stable nixpkgs in packages/lazyvim/plugins.nix.";
+    })
     crates-nvim
   ];
 }
