@@ -99,12 +99,9 @@ with pkgs.vimPlugins;
 
     {
       plugin =
-        let
-          linkVim = pkgs.vimPlugins.link-vim or pkgsUnstable.vimPlugins.link-vim;
-        in
         # No need for `.git_hooks`, let's save space (it would otherwise bring bash in)
-        pkgs.runCommandLocal linkVim.name { } ''
-          cp -a ${linkVim} $out
+        pkgs.runCommandLocal link-vim.name { } ''
+          cp -a ${link-vim} $out
           chmod -R u+w $out
           ${pkgs.patch}/bin/patch -d $out -p1 <<'PATCH'
           --- a/autoload/linkvim/u.vim
@@ -202,9 +199,7 @@ with pkgs.vimPlugins;
   ];
   python = [
     {
-      # nixpkgs' stable channel trails the rev this was pinned to, so take it
-      # from unstable, where it currently matches exactly.
-      plugin = pkgsUnstable.vimPlugins.venv-selector-nvim;
+      plugin = venv-selector-nvim;
       name = "venv-selector.nvim";
     }
   ];

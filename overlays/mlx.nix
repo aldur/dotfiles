@@ -29,21 +29,12 @@ in
   # `python3.pkgs` (what `python3.withPackages` reads) untouched, so the
   # overrides would silently not apply there.
   pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
-    (pythonFinal: pythonPrev: {
+    (pythonFinal: _: {
       mlx = prev.callPackage ../packages/mlx/default.nix {
         inherit (pythonFinal) buildPythonPackage fetchPypi python;
         inherit wheelHash;
         wheelPythonVersion = pythonVersion;
       };
-      # mlx-lm >= 0.31 promotes sentencepiece from a test-only to a runtime
-      # dependency, but nixpkgs only lists it as a check input — so with
-      # checks off it's absent from the runtime closure. Re-add it as a real
-      # runtime dep.
-      mlx-lm = pythonPrev.mlx-lm.overrideAttrs (oldAttrs: {
-        propagatedBuildInputs = (oldAttrs.propagatedBuildInputs or [ ]) ++ [
-          pythonFinal.sentencepiece
-        ];
-      });
     })
   ];
 }

@@ -8,6 +8,7 @@
 let
   name = "determinate-nix";
   cfg = config.programs.${name};
+  detnix = inputs.detnix.packages.${pkgs.stdenv.hostPlatform.system}.default;
 in
 {
   options.programs.${name} = {
@@ -56,9 +57,11 @@ in
 
     (lib.mkIf cfg.enable {
       nix.package = lib.mkForce (
-        inputs.detnix.packages."${pkgs.stdenv.hostPlatform.system}".default.overrideAttrs {
-          doCheck = false;
-          doInstallCheck = false;
+        import ../utils/override-until-upgrade.nix {
+          package = detnix;
+          version = "3.25.1";
+          note = "Build Determinate Nix with its tests enabled before removing the override in modules/nix.nix.";
+          replacement = detnix.overrideAttrs { doCheck = false; };
         }
       );
       # https://docs.determinate.systems/guides/telemetry

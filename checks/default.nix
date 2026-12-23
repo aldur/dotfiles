@@ -116,6 +116,10 @@ in
     inherit self inputs;
   };
 }
+// pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+  # macOS rejects fish at startup if a store path rewrite damages its signature.
+  fish = pkgs.testers.testVersion { package = pkgs.fish; };
+}
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
   faraday = pkgs.faraday.tests.integration;
   # Exercise the same unstable Codex runtime installed by the home module.
