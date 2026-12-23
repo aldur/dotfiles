@@ -86,6 +86,12 @@ in
     bind-key u run-shell 'tmux-palette hide'
     bind-key U display-popup -E -w 60% -h 50% 'tmux-palette restore'
 
+    bind-key '`' if-shell -F '#{m:_scratch_*,#{session_name}}' {
+      detach-client
+    } {
+      display-popup -E -w 80% -h 75% 'tmux-popup-session scratch'
+    }
+
     # Press q to hide a persistent popup. Use :qa to exit LazyVim.
     bind-key e display-popup -E -w 95% -h 95% lazyvim-popup
 
@@ -97,6 +103,7 @@ in
         ${closePopup "lazyvim"}
         ${closePopup "lazyvim_capture"}
         ${closePopup "taskmd"}
+        ${closePopup "scratch"}
       }
     }
     bind-key g display-popup -E -w 95% -h 95% lazygit-popup

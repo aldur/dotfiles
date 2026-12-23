@@ -5,6 +5,7 @@
   writeShellApplication,
   tmux,
   tmux-palette,
+  tmux-popup-session,
   moreutils,
 }:
 
@@ -30,6 +31,7 @@ runCommand "tmux-palette-check"
     nativeBuildInputs = [
       tmux
       tmux-palette
+      tmux-popup-session
       moreutils
       editor
     ];
@@ -56,7 +58,18 @@ runCommand "tmux-palette-check"
 
     # A detached popup can be more recent than the caller.
     window=$(tmux display -p -t outer '#{window_id}')
-    popups=()
+    scratch="_scratch_''${window#@}"
+    open_scratch() {
+      local error
+      if ! error=$(tmux-popup-session scratch 2>&1); then
+        [[ "$error" == "open terminal failed:"* ]] || { echo "$error" >&2; return 1; }
+      fi
+    }
+    open_scratch
+    shell_pid=$(tmux display -p -t "=$scratch:" '#{pane_pid}')
+    test -n "$shell_pid"
+    test "$(tmux display -p -t "=$scratch:" '#{prefix}')" = "$(tmux show-options -gv prefix)"
+    popups=("$scratch")
     for name in lazyvim lazyvim_capture taskmd lazygit; do
       session="_''${name}_''${window#@}"
       popups+=("$session")
@@ -122,6 +135,8 @@ runCommand "tmux-palette-check"
     test "$(tmux display -p -t other '#W')" = spare
     FZF_DEFAULT_OPTS=--filter=notes tmux-palette restore
     test "$(tmux display -p -t outer '#{window_id}')" = "$window"
+    open_scratch
+    test "$(tmux display -p -t "=$scratch:" '#{pane_pid}')" = "$shell_pid"
     tmux link-window -s "$window" -t other:3
     tmux unlink-window -t other:3
     for session in "''${popups[@]}"; do

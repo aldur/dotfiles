@@ -1,9 +1,9 @@
-# Usage: tmux-popup-session NAME [--send-keys KEY... --] COMMAND [ARG...]
+# Usage: tmux-popup-session NAME [--send-keys KEY... --] [COMMAND [ARG...]]
 # Hiding the popup detaches its client. Reuse the session until COMMAND exits.
 name=$1
 shift
 keys=()
-if [[ $1 == --send-keys ]]; then
+if [[ ${1:-} == --send-keys ]]; then
     shift
     while [[ $1 != -- ]]; do
         keys+=("$1")
@@ -23,8 +23,11 @@ if ! tmux has-session -t "=${session}" 2>/dev/null; then
     # Use absolute paths. The command inherits the server environment.
     tmux new-session -d -s "${session}" -c "${start_dir}" "$@" \; \
         set-option -w remain-on-exit off \; \
-        set-option status off \; \
-        set-option prefix None
+        set-option status off
+    # Keep the prefix in a shell so the same key can hide it.
+    if (( $# )); then
+        tmux set-option -t "$session" prefix None
+    fi
 elif (( ${#keys[@]} )); then
     tmux send-keys -t "=$session:" "${keys[@]}"
 fi

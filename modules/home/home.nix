@@ -44,6 +44,7 @@ let
     taskmd-ui
     taskmd-ui-popup
     tmux-palette
+    tmux-popup-session
   ];
 
   customTools =
