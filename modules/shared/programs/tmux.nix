@@ -166,9 +166,10 @@ in
     set -g status-left "#[fg=#{BBLACK},bg=#{BLUE},bold] #{?client_prefix,󰠠 ,#[dim]󰤂 }#[bold,nodim]#S#{E:HIDDEN_WINDOWS} "
 
     # Windows
+    %hidden SYNC_FLAG="#{?pane_synchronized,#[fg=#{YELLOW}] SYNC#[fg=#{FG}],}"
     %hidden LOG_FLAG="#{?#{P:#{?pane_pipe,#{@palette_logging},}}, ●,}"
-    set -g window-status-current-format "#[fg=#{FG},bg=#{BG},nobold,noitalics,nounderscore,nodim]#[fg=#{GREEN},bg=#{BBLACK}] #{?#{==:#{pane_current_command},ssh},󰣀 , }#[fg=#{FG},bold,nodim]#I #W#{E:LOG_FLAG}#{?window_zoomed_flag, 󰍉 , }"
-    set -g window-status-format "#[fg=#{FG},bg=#{BG},nobold,noitalics,nounderscore,nodim]#[fg=#{FG}] #{?#{==:#{pane_current_command},ssh},󰣀 , }#[fg=#{FG},bg=#{BG},nobold,noitalics,nounderscore,nodim]#I #W#{E:LOG_FLAG}#{?window_zoomed_flag, 󰍉 ,}#[fg=#{GREEN}]#{?window_silence_flag, 󰂞 , }"
+    set -g window-status-current-format "#[fg=#{FG},bg=#{BG},nobold,noitalics,nounderscore,nodim]#[fg=#{GREEN},bg=#{BBLACK}] #{?#{==:#{pane_current_command},ssh},󰣀 , }#[fg=#{FG},bold,nodim]#I #W#{E:SYNC_FLAG}#{E:LOG_FLAG}#{?window_zoomed_flag, 󰍉 , }"
+    set -g window-status-format "#[fg=#{FG},bg=#{BG},nobold,noitalics,nounderscore,nodim]#[fg=#{FG}] #{?#{==:#{pane_current_command},ssh},󰣀 , }#[fg=#{FG},bg=#{BG},nobold,noitalics,nounderscore,nodim]#I #W#{E:SYNC_FLAG}#{E:LOG_FLAG}#{?window_zoomed_flag, 󰍉 ,}#[fg=#{GREEN}]#{?window_silence_flag, 󰂞 , }"
     set -g window-status-separator ""
 
     # Status right (date/time)

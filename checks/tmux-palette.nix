@@ -91,6 +91,17 @@ runCommand "tmux-palette-check"
       return 1
     }
 
+    FZF_DEFAULT_OPTS=--filter=synchronize tmux-palette
+    wait_for_pane '#{pane_synchronized}' 1
+    [[ $(tmux display -p -t outer '#{E:window-status-current-format}') == *SYNC* ]]
+    tmux select-window -t outer:main
+    [[ $(tmux display -p -t outer '#{E:window-status-current-format}') != *SYNC* ]]
+    [[ $(tmux display -p -t outer:notes '#{E:window-status-format}') == *SYNC* ]]
+    tmux select-window -t outer:notes
+    FZF_DEFAULT_OPTS=--filter=synchronize tmux-palette
+    wait_for_pane '#{pane_synchronized}' 0
+    [[ $(tmux display -p -t outer '#{E:window-status-current-format}') != *SYNC* ]]
+
     FZF_DEFAULT_OPTS=--filter=timestamped tmux-palette
     wait_for_pane '#{E:LOG_FLAG}' " ●"
     for session in "''${popups[@]}"; do
