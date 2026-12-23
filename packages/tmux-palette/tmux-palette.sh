@@ -51,6 +51,18 @@ case ${1:-} in
             | fzf --reverse --prompt='restore> ') || exit 0
         exec tmux move-window -s "=_hidden:${choice%% *}" -t "$origin:"
         ;;
+    edit-selection)
+        selection=$(mktemp "$runtime_dir/tmux-selection.XXXXXX")
+        trap 'rm -f -- "$selection"' EXIT
+        cat > "$selection"
+        tmux display-popup -c "$2" -E -w 85% -h 70% -T ' Enter to copy · q to cancel ' \
+            nvim -u NONE -i NONE -n --cmd 'set nomodeline' \
+            -c 'set buftype=nofile' \
+            -c 'nnoremap q <Cmd>qa!<CR>' \
+            -c 'nnoremap <CR> <Cmd>lua require("vim.ui.clipboard.osc52").copy("+")(vim.fn.getline(1, "$"))<CR><Cmd>qa!<CR>' \
+            "$selection"
+        exit 0
+        ;;
     capture)
         capture=$(mktemp "$runtime_dir/tmux-capture.XXXXXX")
         trap 'rm -f -- "$capture"' EXIT

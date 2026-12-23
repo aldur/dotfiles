@@ -71,9 +71,22 @@ in
     bind-key s split-window -v -c "#{pane_current_path}"
     bind-key v split-window -h -c "#{pane_current_path}"
 
-    # v, c-v to select and vertically select
-    bind -T copy-mode-vi v send-keys -X begin-selection
-    bind -T copy-mode-vi C-v send-keys -X rectangle-toggle
+    # Rectangle mode stays on after a yank.
+    bind -T copy-mode-vi v {
+      send-keys -X rectangle-off
+      send-keys -X begin-selection
+    }
+    bind -T copy-mode-vi C-v if-shell -F '#{selection_active}' {
+      send-keys -X rectangle-toggle
+    } {
+      send-keys -X begin-selection
+      send-keys -X rectangle-on
+    }
+    bind-key -T copy-mode-vi e if-shell -F '#{selection_present}' {
+      send-keys -X pipe-and-cancel 'tmux-palette edit-selection #{q:client_name}'
+    } {
+      send-keys -X next-word-end
+    }
     # escape to exit copy mode
     bind -T copy-mode-vi Escape send-keys -X cancel
 
