@@ -152,7 +152,8 @@
     set -g popup-border-style "fg=#{BLUE}"
 
     # Status left (session)
-    set -g status-left "#[fg=#{BBLACK},bg=#{BLUE},bold] #{?client_prefix,󰠠 ,#[dim]󰤂 }#[bold,nodim]#S "
+    %hidden HIDDEN_WINDOWS="#{S:#{?#{==:#{session_name},_hidden}, 󰈉 #{session_windows},}}"
+    set -g status-left "#[fg=#{BBLACK},bg=#{BLUE},bold] #{?client_prefix,󰠠 ,#[dim]󰤂 }#[bold,nodim]#S#{E:HIDDEN_WINDOWS} "
 
     # Windows
     set -g window-status-current-format "#[fg=#{FG},bg=#{BG},nobold,noitalics,nounderscore,nodim]#[fg=#{GREEN},bg=#{BBLACK}] #{?#{==:#{pane_current_command},ssh},󰣀 , }#[fg=#{FG},bold,nodim]#I #W#{?window_zoomed_flag, 󰍉 , }"
