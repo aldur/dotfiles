@@ -318,17 +318,26 @@ class Policy:
             line = path.read_text().strip()
             if not line.startswith("gitdir: "):
                 fail(f"invalid Git directory pointer: {path}")
-            git_dir = (path.parent / line[8:]).resolve(strict=True)
-            candidates = {git_dir}
-            common = git_dir / "commondir"
-            if common.exists():
-                candidates.add((git_dir / common.read_text().strip()).resolve(strict=True))
-            for target in candidates:
+
+            def add_directory(directory):
+                try:
+                    target = directory.resolve(strict=True)
+                except FileNotFoundError:
+                    # A worktree can outlive its temporary repository.
+                    return None
                 if within(self.home.resolve(), target) or target in (Path("/tmp"), Path("/run"), Path("/persist")):
                     fail(f"refusing broad Git directory pointer: {path}")
                 if not target.is_dir() or not (target / "HEAD").is_file():
                     fail(f"invalid external Git directory: {target}")
                 git_dirs.add(target)
+                return target
+
+            git_dir = add_directory(path.parent / line[8:])
+            if git_dir is None:
+                return
+            common = git_dir / "commondir"
+            if common.exists():
+                add_directory(git_dir / common.read_text().strip())
 
         def protect(path, reserve=False):
             if path.is_symlink() or path.resolve().parent != path.parent:

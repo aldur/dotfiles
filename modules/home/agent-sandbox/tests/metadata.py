@@ -204,10 +204,27 @@ denied(lambda: Path({str(repo / '.git/config')!r}).write_text('changed'))
     assert result.returncode != 0 and "hard links" in result.stderr
     (empty / ".git").unlink()
 
+    Policy = runpy.run_path("@launcher@")["Policy"]
+    stale = base / "stale-worktrees"
+    external = base / "external"
+    external.mkdir()
+    (external / "HEAD").write_text("ref: refs/heads/main\n")
+    (external / "commondir").write_text("../removed\n")
+    for target in (external, base / "removed"):
+        worktree = stale / target.name
+        worktree.mkdir(parents=True)
+        (worktree / ".git").write_text(f"gitdir: {target}\n")
+    policy = Policy(Path.home(), False)
+    try:
+        mounts = policy.metadata([(stale, stale)], [])
+        for path in (stale / "removed/.git", stale / "external/.git", external):
+            assert mounts[mounts.index(str(path)) - 2] == "--ro-bind-fd"
+    finally:
+        policy.close()
+
     # Other processes can remove entries while the launcher scans a grant.
     # Change the tree after the walk lists a directory and before the
     # launcher reads the entries. This removes the timing from the race.
-    Policy = runpy.run_path("@launcher@")["Policy"]
     churn = base / "churn"
     walk = os.walk
 
