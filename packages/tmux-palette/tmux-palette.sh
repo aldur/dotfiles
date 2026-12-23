@@ -3,6 +3,32 @@ if [[ -z "${TMUX:-}" ]]; then
     exit 1
 fi
 
+# Use the caller's session even if a popup was active more recently.
+origin="\$${TMUX##*,}"
+case ${1:-} in
+    hide)
+        if [[ $(tmux display-message -p -t "$origin" '#{session_windows}') == 1 ]]; then
+            tmux display-message -t "$origin" "Cannot hide the last window"
+        elif tmux has-session -t =_hidden 2>/dev/null; then
+            tmux move-window -d -s "$origin:" -t =_hidden:
+        else
+            # Replace only the temporary window that new-session creates.
+            placeholder=$(tmux new-session -d -s _hidden -P -F '#{window_id}' 'sleep 10')
+            tmux move-window -dk -s "$origin:" -t "=_hidden:$placeholder"
+        fi
+        exit 0
+        ;;
+    restore)
+        if ! tmux has-session -t =_hidden 2>/dev/null; then
+            tmux display-message -t "$origin" "No hidden windows"
+            exit 0
+        fi
+        choice=$(tmux list-windows -t =_hidden -F '#{window_id} #{window_name}  #{pane_current_path}' \
+            | fzf --reverse --prompt='restore> ') || exit 0
+        exec tmux move-window -s "=_hidden:${choice%% *}" -t "$origin:"
+        ;;
+esac
+
 # Pane logs and captures contain whatever is on screen — routinely secrets.
 # Keep them in a per-user 0700 dir instead of world-readable,
 # symlink-attackable /tmp. XDG_RUNTIME_DIR (Linux) and TMPDIR (macOS) are
@@ -32,6 +58,8 @@ entries=(
     $'Kill other panes\tkill-pane -a'
     $'Clear scrollback + screen\tsend-keys C-l \\; clear-history'
     $'Rename window\tcommand-prompt -p "window:" "rename-window %%"'
+    $'Hide window\trun-shell "tmux-palette hide"'
+    $'Restore hidden window\tdisplay-popup -E -w 60% -h 50% "tmux-palette restore"'
     $'Rename session\tcommand-prompt -p "session:" "rename-session %%"'
     $'Rename pane (sticky, empty clears)\tcommand-prompt -p "pane:" "set-option -p @pane_name \'%%\'"'
     $'Toggle pane border labels\tif-shell -F \'#{==:#{E:pane-border-status},off}\' \'set-window-option pane-border-status bottom ; display-message "Pane border labels: on"\' \'set-window-option pane-border-status off ; display-message "Pane border labels: off"\''

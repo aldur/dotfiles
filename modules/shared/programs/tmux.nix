@@ -76,6 +76,8 @@
 
     # Fuzzy command palette for seldom-used tmux actions
     bind-key / display-popup -E -w 60% -h 50% tmux-palette
+    bind-key u run-shell 'tmux-palette hide'
+    bind-key U display-popup -E -w 60% -h 50% 'tmux-palette restore'
 
     # Lazyvim in a big popup. `lazyvim-popup` attaches to a detached, per-window
     # tmux session that owns the nvim process, so the popup is persistent: `q`
