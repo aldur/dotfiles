@@ -40,7 +40,7 @@ in
   remarks = prev.callPackage ../packages/remarks { };
   tmux-palette = prev.callPackage ../packages/tmux-palette { };
   tcopy = prev.callPackage ../packages/tcopy { };
-  lazyvim-popup = prev.callPackage ../packages/lazyvim-popup { };
+  lazyvim-popup = final.callPackage ../packages/lazyvim-popup { };
   tmux-popup-session = prev.callPackage ../packages/tmux-popup-session { };
   lazygit-popup = final.callPackage ../packages/lazygit-popup { };
   taskmd-ui = final.callPackage ../packages/taskmd-ui { };

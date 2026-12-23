@@ -70,10 +70,22 @@ runCommand "lazyvim-popup-check"
     # and the originating session's id.
     export TMUX="$sock,0,0"
 
-    printf 'original content\n' > "$TMPDIR/note.txt"
+    # Only the final attach can fail in a build without a terminal.
+    open_popup() {
+      local error
+      if error=$(lazyvim-popup "$@" 2>&1); then
+        return 0
+      fi
+      if [[ "$error" != "open terminal failed:"* ]]; then
+        echo "$error" >&2
+        return 1
+      fi
+    }
+
+    printf 'original content\n' > "$TMPDIR/tmux-capture.first"
 
     # First summon: creates the session, then fails to attach (no tty).
-    lazyvim-popup capture "$TMPDIR/note.txt" || true
+    open_popup capture "$TMPDIR/tmux-capture.first"
 
     session=$(tmux -S "$sock" list-sessions -F '#{session_name}' | grep '^_lazyvim_capture_' || true)
     if [ -z "$session" ]; then
@@ -87,10 +99,10 @@ runCommand "lazyvim-popup-check"
     # A user mid-edit when the popup client dies: insert mode, unsaved junk.
     tmux -S "$sock" send-keys -t "$session" i "user typing"
 
-    printf 'fresh content\n' > "$TMPDIR/note.txt"
+    printf 'fresh content\n' > "$TMPDIR/tmux-capture.first"
 
     # Second summon: the reattach branch reloads FILE, then fails to attach.
-    lazyvim-popup capture "$TMPDIR/note.txt" || true
+    open_popup capture "$TMPDIR/tmux-capture.first"
 
     ${waitForPane "fresh content"}
     if tmux -S "$sock" capture-pane -t "$session" -p | grep -aq "user typing"; then
@@ -98,6 +110,18 @@ runCommand "lazyvim-popup-check"
       tmux -S "$sock" capture-pane -t "$session" -p
       exit 1
     fi
+
+    # Each palette capture uses a new file.
+    printf 'next capture\n' > "$TMPDIR/tmux-capture.second"
+    open_popup capture "$TMPDIR/tmux-capture.second"
+    ${waitForPane "next capture"}
+    tmux -S "$sock" send-keys -t "$session" \
+      ":call writefile([string(bufexists('$TMPDIR/tmux-capture.first'))], '$TMPDIR/result')" Enter
+    for attempt in {1..100}; do
+      test -s "$TMPDIR/result" && break
+      sleep 0.05
+    done
+    test "$(cat "$TMPDIR/result")" = 0
 
     tmux -S "$sock" kill-server || true
     touch $out

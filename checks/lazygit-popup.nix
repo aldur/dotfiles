@@ -91,8 +91,20 @@ runCommand "lazygit-popup-check"
     # and the originating session's id.
     export TMUX="$sock,0,0"
 
+    # Only the final attach can fail in a build without a terminal.
+    open_popup() {
+      local error
+      if error=$(lazygit-popup "$@" 2>&1); then
+        return 0
+      fi
+      if [[ "$error" != "open terminal failed:"* ]]; then
+        echo "$error" >&2
+        return 1
+      fi
+    }
+
     # First summon: creates the session, then fails to attach (no tty).
-    lazygit-popup || true
+    open_popup
 
     session=$(tmux -S "$sock" list-sessions -F '#{session_name}' | grep '^_lazygit_' || true)
     if [ -z "$session" ]; then
@@ -117,7 +129,7 @@ runCommand "lazygit-popup-check"
     fi
 
     # Second summon: reattaches to the same session, then fails to attach.
-    lazygit-popup || true
+    open_popup
     if [ "$(${popupSessions})" -ne 1 ]; then
       echo "the second summon did not reuse the popup session"
       tmux -S "$sock" list-sessions
@@ -127,13 +139,13 @@ runCommand "lazygit-popup-check"
     tmux -S "$sock" send-keys -t "$session" Q
     ${waitFor "Q to quit lazygit" ''! tmux -S "$sock" has-session -t "=$session" 2>/dev/null''}
 
-    lazygit-popup || true
+    open_popup
     test "$(tmux -S "$sock" display -p -t "$session" '#{remain-on-exit}')" = off
     test "$(tmux -S "$sock" display -p -t outer '#{remain-on-exit}')" = failed
     kill -TERM "$(tmux -S "$sock" display -p -t "$session" '#{pane_pid}')"
     ${waitFor "terminated popup to disappear" ''! tmux -S "$sock" has-session -t "=$session" 2>/dev/null''}
 
-    lazygit-popup || true
+    open_popup
     tmux -S "$sock" new-session -ds other sleep 600
     tmux -S "$sock" link-window -s outer -t other:3
     tmux -S "$sock" unlink-window -t other:3

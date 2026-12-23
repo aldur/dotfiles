@@ -1,6 +1,8 @@
 {
   writeShellApplication,
-  tmux,
+  lib,
+  coreutils,
+  tmux-popup-session,
   lazyvim-bin ? "lazyvim",
 }:
 
@@ -8,10 +10,11 @@ writeShellApplication {
   name = "lazyvim-popup";
 
   runtimeInputs = [
-    tmux
+    tmux-popup-session
   ];
 
   runtimeEnv = {
+    ENV_BIN = lib.getExe' coreutils "env";
     LAZYVIM_BIN = lazyvim-bin;
   };
 

@@ -1,7 +1,16 @@
-# Usage: tmux-popup-session NAME COMMAND [ARG...]
+# Usage: tmux-popup-session NAME [--send-keys KEY... --] COMMAND [ARG...]
 # Hiding the popup detaches its client. Reuse the session until COMMAND exits.
 name=$1
 shift
+keys=()
+if [[ $1 == --send-keys ]]; then
+    shift
+    while [[ $1 != -- ]]; do
+        keys+=("$1")
+        shift
+    done
+    shift
+fi
 
 # A detached popup can be the most recent window. Target the caller by session ID.
 origin="\$${TMUX##*,}"
@@ -16,6 +25,8 @@ if ! tmux has-session -t "=${session}" 2>/dev/null; then
         set-option -w remain-on-exit off \; \
         set-option status off \; \
         set-option prefix None
+elif (( ${#keys[@]} )); then
+    tmux send-keys -t "=$session:" "${keys[@]}"
 fi
 
 exec env -u TMUX tmux -S "${TMUX%%,*}" attach-session -t "=${session}"

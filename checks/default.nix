@@ -104,6 +104,7 @@ in
 
   # The lazygit counterpart: `q` backgrounds the per-window session, `Q` ends it.
   lazygit-popup = pkgs.callPackage ./lazygit-popup.nix { };
+  tmux-palette = pkgs.callPackage ./tmux-palette.nix { };
 
   passage-yubikey = import ../modules/home/tests/secrets.nix { inherit pkgs; };
 

@@ -1,6 +1,13 @@
 # Shared tmux settings.
 # Consumed by home-manager (programs.tmux) in modules/home/home.nix.
 { lib }:
+let
+  closePopup = name: ''
+    if-shell -F '#{N/s:_${name}_#{s/^@//:hook_window}}' {
+      run-shell -C 'kill-session -t =_${name}_#{s/^@//:hook_window}'
+    }
+  '';
+in
 {
   terminal = "tmux-256color";
   baseIndex = 1;
@@ -79,28 +86,24 @@
     bind-key u run-shell 'tmux-palette hide'
     bind-key U display-popup -E -w 60% -h 50% 'tmux-palette restore'
 
-    # Lazyvim in a big popup. `lazyvim-popup` attaches to a detached, per-window
-    # tmux session that owns the nvim process, so the popup is persistent: `q`
-    # (normal mode) backgrounds it and the next summon reattaches with state
-    # intact, while quitting nvim (:qa) starts fresh. The session sets
-    # NVIM_POPUP=1 so the nvim config knows to map `q` accordingly.
+    # Press q to hide a persistent popup. Use :qa to exit LazyVim.
     bind-key e display-popup -E -w 95% -h 95% lazyvim-popup
 
-    # Lazygit in a big popup, persistent the same way: `q` backgrounds it,
-    # `Q` quits. The wrapper opens at the current pane's path.
-    # A linked window can still exist in another session.
+    # Close all popups on the last unlink, even if LazyVim has unsaved edits.
     set-hook -g window-unlinked {
-      if-shell -F '#{N/s:_lazygit_#{s/^@//:hook_window}}' {
-        run-shell -b 'tmux has-session -t #{hook_window} 2>/dev/null || tmux kill-session -t =_lazygit_#{s/^@//:hook_window}'
+      # A move or unlink can leave the window in another session.
+      if-shell -F '#{==:#{S:#{W:#{?#{==:#{window_id},#{hook_window}},1,}}},}' {
+        ${closePopup "lazygit"}
+        ${closePopup "lazyvim"}
+        ${closePopup "lazyvim_capture"}
+        ${closePopup "taskmd"}
       }
     }
     bind-key g display-popup -E -w 95% -h 95% lazygit-popup
-    # A plain lazygit at the current pane's path. It is not persistent, so
-    # `q` quits.
+    # Press Q to exit persistent Lazygit. Press q to exit plain Lazygit.
     bind-key G display-popup -E -w 95% -h 95% -d "#{pane_current_path}" lazygit
 
-    # Task browser for the current pane's project, persistent the same way:
-    # `q` backgrounds it, C-c quits. Shift-T keeps the clock.
+    # Press C-c to exit the task browser.
     bind-key t display-popup -E -w 95% -h 95% taskmd-ui-popup
     bind-key T clock-mode
 
@@ -156,8 +159,9 @@
     set -g status-left "#[fg=#{BBLACK},bg=#{BLUE},bold] #{?client_prefix,󰠠 ,#[dim]󰤂 }#[bold,nodim]#S#{E:HIDDEN_WINDOWS} "
 
     # Windows
-    set -g window-status-current-format "#[fg=#{FG},bg=#{BG},nobold,noitalics,nounderscore,nodim]#[fg=#{GREEN},bg=#{BBLACK}] #{?#{==:#{pane_current_command},ssh},󰣀 , }#[fg=#{FG},bold,nodim]#I #W#{?window_zoomed_flag, 󰍉 , }"
-    set -g window-status-format "#[fg=#{FG},bg=#{BG},nobold,noitalics,nounderscore,nodim]#[fg=#{FG}] #{?#{==:#{pane_current_command},ssh},󰣀 , }#[fg=#{FG},bg=#{BG},nobold,noitalics,nounderscore,nodim]#I #W#{?window_zoomed_flag, 󰍉 ,}#[fg=#{GREEN}]#{?window_silence_flag, 󰂞 , }"
+    %hidden LOG_FLAG="#{?#{P:#{?pane_pipe,#{@palette_logging},}}, ●,}"
+    set -g window-status-current-format "#[fg=#{FG},bg=#{BG},nobold,noitalics,nounderscore,nodim]#[fg=#{GREEN},bg=#{BBLACK}] #{?#{==:#{pane_current_command},ssh},󰣀 , }#[fg=#{FG},bold,nodim]#I #W#{E:LOG_FLAG}#{?window_zoomed_flag, 󰍉 , }"
+    set -g window-status-format "#[fg=#{FG},bg=#{BG},nobold,noitalics,nounderscore,nodim]#[fg=#{FG}] #{?#{==:#{pane_current_command},ssh},󰣀 , }#[fg=#{FG},bg=#{BG},nobold,noitalics,nounderscore,nodim]#I #W#{E:LOG_FLAG}#{?window_zoomed_flag, 󰍉 ,}#[fg=#{GREEN}]#{?window_silence_flag, 󰂞 , }"
     set -g window-status-separator ""
 
     # Status right (date/time)
