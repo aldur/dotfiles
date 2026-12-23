@@ -9,13 +9,13 @@
 
 stdenv.mkDerivation {
   pname = "shrink-pdf";
-  version = "1.2-unstable-2026-10-20";
+  version = "1.2-unstable-2026-12-17";
 
   src = fetchFromGitHub {
     owner = "aklomp";
     repo = "shrinkpdf";
-    rev = "cd157c2838607317ace3ad43821c29c0815c19ab";
-    hash = "sha256-yn7QW/hrOC+GWFFvLHYKCZLoXZJnqm1nvIgjAxGTYEc=";
+    rev = "12c8189f91e8ff3a038da4dc102877c0dc21f491";
+    hash = "sha256-pPtzCqTOpJg3Yt58IPTzDkfNGCg7U1LkevEAvwVfUp0=";
   };
 
   nativeBuildInputs = [ makeWrapper ];
