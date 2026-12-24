@@ -384,7 +384,8 @@ test("the real agent loop paints the footer while its SSE response is still open
   h.ctx.ui.setStatus = (key, text) => {
     setStatus(key, text);
     footerData.setExtensionStatus(key, text);
-    tui.requestRender();
+    // Render each status change while the test clock is fixed.
+    tui.renderNow();
   };
   h.ctx.getContextUsage = () => ({ tokens: 0, percent: 0, contextWindow: 32768 });
   h.ctx.sessionManager = { getCwd: () => "/", getBranch: () => [] };
