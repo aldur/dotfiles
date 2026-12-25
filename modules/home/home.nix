@@ -427,7 +427,6 @@ in
 
     atuin = {
       enable = workstation;
-      daemon.enable = true;
       settings = {
         enter_accept = false;
         update_check = false;
@@ -471,17 +470,6 @@ in
     };
   }
   // lib.optionalAttrs full { clipshare.enable = workstation; };
-
-  # `atuin daemon start` (18.15.2) does not remove a stale socket before it
-  # binds. After an unclean stop, the launchd KeepAlive restarts fail in a
-  # loop with EADDRINUSE. Remove the socket before exec.
-  launchd.agents = lib.mkIf (pkgs.stdenv.hostPlatform.isDarwin && config.programs.atuin.enable) {
-    atuin-daemon.config.ProgramArguments = lib.mkForce [
-      "/bin/sh"
-      "-c"
-      "rm -f ${config.programs.atuin.settings.daemon.socket_path} && exec ${lib.getExe config.programs.atuin.package} daemon start"
-    ];
-  };
 
   # NOTE: Pinentry configured by each respective module
   services.gpg-agent.enable = full;
