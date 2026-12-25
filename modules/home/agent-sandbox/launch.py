@@ -296,7 +296,6 @@ class Policy:
         protected = set()
         git_dirs = set()
         hardlinks = {}
-        devices = set()
 
         def walk_error(error, root):
             # Other processes can remove entries while the walk runs. A
@@ -362,7 +361,6 @@ class Policy:
                 info = source.lstat()
                 if stat.S_ISREG(info.st_mode):
                     hardlinks.setdefault((info.st_dev, info.st_ino), set()).add(source)
-                    devices.add(info.st_dev)
                 if source.name in names:
                     protect(source)
                 continue
@@ -383,7 +381,6 @@ class Policy:
                     continue
                 if any(os.path.samestat(info, root) for root in direnv_stats):
                     fail(f"writable grant includes host direnv state: {destination}")
-                devices.add(info.st_dev)
                 for name in names:
                     if name in dirs or name in files:
                         protect(parent / name)
@@ -429,9 +426,8 @@ class Policy:
         # A pre-existing hard link in an ordinary writable directory names the
         # same inode as protected metadata. Protect each admitted spelling too.
         # New links across the resulting mount boundary are rejected by Linux.
-        # Only a protected file with more than one link on a device of a
-        # writable grant can have such a name. Large workspaces have many
-        # files: examine their files only if such a protected file exists.
+        # OverlayFS can report different devices for a file and its parent.
+        # Compare file identities only when protected files have multiple links.
         linked = set()
         for root in list(restrictions):
             if root.is_dir():
@@ -452,7 +448,7 @@ class Policy:
                     continue
                 key = (info.st_dev, info.st_ino)
                 restrictions.update(hardlinks.get(key, ()))
-                if stat.S_ISREG(info.st_mode) and info.st_nlink > 1 and info.st_dev in devices:
+                if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
                     linked.add(key)
         for source, _ in writable:
             if not linked or not source.is_dir():

@@ -214,6 +214,10 @@ pkgs.runCommand "agent-sandbox-test"
     for persistence in present absent; do
       fixture=$PWD/$persistence
       user_state=$fixture/persist/home/tester
+      home=(--bind "$fixture/home" /home/tester)
+      if [ "$persistence" = absent ]; then
+        home=(--overlay-src "$fixture/home" --tmp-overlay /home/tester)
+      fi
       args=(
         --unshare-pid
         --tmpfs /
@@ -231,7 +235,7 @@ pkgs.runCommand "agent-sandbox-test"
         --proc /proc
         --tmpfs /tmp
         --dir "/run/user/$uid"
-        --bind "$fixture/home" /home/tester
+        "''${home[@]}"
         --bind "$user_state/.ssh" /home/tester/.ssh
         --bind "$user_state/Work" /home/tester/Work
         --bind "$user_state/.local/share/fish" /home/tester/.local/share/fish
