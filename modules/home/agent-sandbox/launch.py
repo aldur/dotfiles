@@ -10,6 +10,7 @@ import json
 import os
 import resource
 from pathlib import Path
+import shutil
 import signal
 import socket
 import stat
@@ -239,6 +240,7 @@ class Policy:
         ]
         self.build_store = home / ".cache/nix/agent-sandbox"
         self.state_roots.append(("nix", self.build_store))
+        self.state_roots.append(("clients", home / ".local/state/nix/agent-clients"))
         self.pi_dir = None
         if custom := os.environ.get(PI_DIR_ENV):
             # Resolve relative paths before Bubblewrap changes the workspace.
@@ -332,14 +334,12 @@ class Policy:
                 fail(f"agent state must use --profile, not a writable grant: {destination}")
 
     def agent_state(self, kind, override, managed, scratch, resources, key):
-        if not kind:
-            return []
         relative = AGENT_STATE[kind][0]
         path = override or self.home / relative
         source, _ = self.grant(path, must_exist=False)
         self.check_state(source, path, kind)
         directory(path)
-        private = directory(scratch / "agent")
+        private = directory(scratch / kind)
         # A read-only profile has a separate mount for atomic login updates.
         login = directory(path / ".sandbox-auth") if os.statvfs(path).f_flag & os.ST_RDONLY else path
         credentials(login, private, AUTH[kind], resources)
@@ -669,9 +669,7 @@ def main(resources):
     parent = os.getppid()
     parser = argparse.ArgumentParser()
     parser.add_argument("--home", required=True, type=Path)
-    parser.add_argument("--state-kind", choices=("", *AGENT_STATE), required=True)
-    parser.add_argument("--managed-home", type=Path)
-    parser.add_argument("--state-dir-env", choices=("", PI_DIR_ENV), default="")
+    parser.add_argument("--agent", action="append", nargs=3, default=[])
     parser.add_argument("--syd", action="store_true")
     parser.add_argument("--git-write", choices=("0", "1"), required=True)
     parser.add_argument("--docker-socket", type=Path)
@@ -783,14 +781,27 @@ def main(resources):
             mounts[index:index + 1] = start_daemon(resources, options, mounts, root, system, policy.build_store)
         grants = []
         pinned = []
-        override = policy.pi_dir if options.state_dir_env else None
-        if override:
-            mounts += ["--setenv", options.state_dir_env, str(override)]
         key = hashlib.sha256(os.fsencode(writable[0][0])).hexdigest()
-        if options.state_kind == "claude":
-            mounts += ["--setenv", "CLAUDE_CONFIG_DIR", str(options.home / ".claude"),
-                       "--setenv", "CLAUDE_CODE_PROJECT_DIR_NAME", key]
-        state = policy.agent_state(options.state_kind, override, options.managed_home, scratch, resources, key)
+        state, pi_mounts = [], []
+        pi_state = ()
+        selected = set()
+        for kind, managed, env in options.agent:
+            if kind not in AGENT_STATE or kind in selected:
+                fail(f"unknown or duplicate agent profile: {kind}")
+            selected.add(kind)
+            override = policy.pi_dir if env == PI_DIR_ENV else None
+            if override:
+                mounts += ["--setenv", env, str(override)]
+            if kind == "claude":
+                mounts += ["--setenv", "CLAUDE_CONFIG_DIR", str(options.home / ".claude"),
+                           "--setenv", "CLAUDE_CODE_PROJECT_DIR_NAME", key]
+            agent = policy.agent_state(kind, override, Path(managed) if managed else None, scratch, resources, key)
+            if kind == "pi":
+                path = override or options.home / ".pi/agent"
+                pi_state = ((path, path),)
+                pi_mounts = agent
+            else:
+                state += agent
         for source, destination in writable:
             grants.append(policy.bind(source, destination, readonly=False))
             info = os.fstat(policy.fds[-1])
@@ -798,10 +809,6 @@ def main(resources):
         if options.docker_socket is not None:
             index = mounts.index("--sandbox-docker")
             mounts[index:index + 1] = policy.rootless_docker(options.docker_socket)
-        pi_state = ()
-        if options.state_kind == "pi":
-            root = override or options.home / ".pi/agent"
-            pi_state = ((root, root),)
         protections = policy.metadata(writable, readonly, pi_state)
         for source, destination in policy.ancestors.difference(writable):
             grants.append(policy.bind(source, destination, readonly=False))
@@ -814,7 +821,7 @@ def main(resources):
         index = mounts.index("--sandbox-writable")
         # A Pi directory can be inside the workspace. A Codex or Claude
         # worktree can be inside the agent directory.
-        mounts[index:index + 1] = writable_mounts + state if pi_state else state + writable_mounts
+        mounts[index:index + 1] = state + writable_mounts + pi_mounts
         # --clearenv only clears the command's environment, not Bubblewrap's
         # initial environment exposed by its PID-1 supervisor through /proc.
         # The command's allowed variables are already supplied via --setenv.
@@ -828,8 +835,18 @@ def main(resources):
             stack = 60 * 1024 * 1024
             if 0 < soft < stack and (hard == resource.RLIM_INFINITY or hard >= stack):
                 resource.setrlimit(resource.RLIMIT_STACK, (stack, hard))
-        process = subprocess.Popen(mounts + protections + hides + child, env={}, pass_fds=(3, *policy.fds))
+        # Keep Syd diagnostics out of full-screen applications.
+        fds = [3, *policy.fds]
+        log = None
+        if options.syd and sys.stderr.isatty():
+            log = resources.enter_context((scratch / "syd.log").open("x+b"))
+            mounts += ["--setenv", "SYD_LOG_FD", str(log.fileno())]
+            fds.append(log.fileno())
+        process = subprocess.Popen(mounts + protections + hides + child, env={}, pass_fds=fds)
         result = process.wait()
+        if result and log is not None:
+            log.seek(0)
+            shutil.copyfileobj(log, sys.stderr.buffer)
         return result if result >= 0 else 128 - result
     finally:
         if process is not None and process.poll() is None:

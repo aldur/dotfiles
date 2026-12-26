@@ -10,6 +10,7 @@
   playwright-lazy ? null,
   modelsCatalog,
   selfUpdates ? true,
+  sandboxClient ? false,
   # Plugin derivations to bundle, keyed by name (see ./plugins). Each is
   # auto-loaded on every run through `pi -e <plugin>/index.ts` (a
   # position-independent repeatable flag; a plugin with a different entry
@@ -150,7 +151,7 @@ let
         fi
       ''}
 
-      run_pi ${lib.getExe pi-coding-agent} "$@"
+      run_pi ${if sandboxClient then "pi" else lib.getExe pi-coding-agent} "$@"
     '';
   };
   configSync = import ./config-sync {

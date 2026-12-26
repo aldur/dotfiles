@@ -104,6 +104,26 @@ let
           launchers = lib.mapAttrs (_: lib.getExe) homes.${name}.programs.agent-sandbox.launchers;
         }) cases;
         sandbox = lib.getExe all.package;
+        nix = "${pkgs.nix}/bin/nix";
+        updates =
+          lib.mapAttrs
+            (
+              agent: name:
+              runCommand "${name}-999.0.0" { } ''
+                mkdir -p "$out/bin"
+                cat > "$out/bin/${agent}" <<'SCRIPT'
+                #!${pkgs.bash}/bin/bash
+                test ! -e "$HOME/host-only" || exit 78
+                echo updated-${agent}
+                SCRIPT
+                chmod +x "$out/bin/${agent}"
+              ''
+            )
+            {
+              codex = "codex";
+              claude = "claude-code";
+              pi = "pi-coding-agent";
+            };
         withoutPi = lib.getExe defaults.programs.agent-sandbox.package;
         managed = {
           codex = homes.all.programs.aldur.codex.managedHome;

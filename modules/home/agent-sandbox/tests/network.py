@@ -149,6 +149,7 @@ def main():
         ("-n", "peer", "address", "add", "192.0.2.2/24", "dev", "peer0"),
         ("-n", "peer", "address", "add", "192.0.2.3/24", "dev", "peer0"),
         ("-n", "peer", "address", "add", "10.1.2.3/32", "dev", "peer0"),
+        ("-n", "peer", "address", "add", "10.1.2.4/32", "dev", "peer0"),
         ("-n", "peer", "link", "set", "peer0", "up"),
         ("-n", "peer", "link", "set", "lo", "up"),
         ("route", "replace", "default", "via", "192.0.2.2", "dev", "uplink"),
@@ -160,11 +161,12 @@ def main():
     (fixture / "answer").write_text("peer")
     processes = [
         subprocess.Popen(["ip", "netns", "exec", "peer", sys.executable, "-m", "http.server",
-                          "18080", "--bind", "192.0.2.2", "--directory", str(fixture)]),
+                          "18080", "--directory", str(fixture)]),
         subprocess.Popen(["ip", "netns", "exec", "peer", sys.executable, "-m", "http.server",
                           "443", "--directory", str(fixture)]),
         subprocess.Popen(["dnsmasq", "--no-daemon", "--no-resolv", "--bind-interfaces",
-                          "--listen-address=127.0.0.53", "--address=/custom.test/192.0.2.3",
+                          "--listen-address=127.0.0.53", "--address=/internal.test/10.1.2.3",
+                          "--address=/custom.test/192.0.2.3",
                           "--address=/fixture.test/192.0.2.2", "--address=/api.openai.com/192.0.2.2"]),
         subprocess.Popen(["ip", "netns", "exec", "peer", "dnsmasq", "--no-daemon",
                           "--no-resolv", "--bind-interfaces", "--listen-address=192.0.2.2",
@@ -208,8 +210,9 @@ def main():
         wait_for(peer_ready)
         Path("/home/tester/check").mkdir()
         os.chown("/home/tester/check", 1000, 100)
-        for address in ("192.0.2.3", "10.1.2.3"):
+        for address in ("192.0.2.3", "10.1.2.3", "10.1.2.4"):
             assert urlopen(f"http://{address}:443/answer", timeout=2).read() == b"peer"
+        assert urlopen("http://10.1.2.3:18080/answer", timeout=2).read() == b"peer"
         # A Git input is fetched by the client. A fixed-output build uses the daemon.
         command("git", "init", "-q", str(fixture))
         command("git", "-C", str(fixture), "add", "answer")
@@ -303,8 +306,11 @@ def main():
             ("internet", "offline", "api.openai.com"),
             ("private", "custom", "custom.test"),
             ("private", "offline", ""),
+            ("private", "offline", "internal.test"),
+            ("internet", "offline", "internal.test"),
         ]:
-            subprocess.run([wrapper, "--network", mode, "--profile", profile, "--workspace",
+            extra = ["--allow-host", hostname] if hostname == "internal.test" else []
+            subprocess.run([wrapper, "--network", mode, "--profile", profile, *extra, "--workspace",
                             "/home/tester/check", "--", sys.executable, "-c", """
 from urllib.request import urlopen
 import socket, sys
@@ -313,10 +319,11 @@ endpoint = (socket.gethostbyname(host), 443) if host else None
 if host:
     assert urlopen(f"http://{host}:443/answer", timeout=3).read() == b"peer"
 assert int(open('/proc/self/status').read().split('CapEff:')[1].split()[0], 16) == 0
-for addr in [('10.1.2.3', 443), ('192.0.2.3', 443), ('192.0.2.2', 443), ('192.0.2.2', 18080)]:
+for addr in [('10.1.2.3', 443), ('10.1.2.4', 443), ('10.1.2.3', 18080),
+             ('192.0.2.3', 443), ('192.0.2.2', 443), ('192.0.2.2', 18080)]:
     with socket.socket() as sock:
         sock.settimeout(2)
-        allowed = addr[0] != '10.1.2.3' if mode == 'internet' else addr == endpoint
+        allowed = addr == endpoint or (mode == 'internet' and addr[0].startswith('192.0.2.'))
         assert (sock.connect_ex(addr) == 0) == allowed, addr
 """, mode, hostname], env=env, preexec_fn=user, check=True, timeout=20)
         for number, stop in enumerate((None, signal.SIGTERM, signal.SIGKILL)):

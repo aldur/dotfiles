@@ -53,6 +53,27 @@ def run(command, **kwargs):
     return result
 
 
+def check_update(config, kind):
+    launcher = config['cases']['all']['launchers'][kind]
+    state = HOME / '.local/state/nix/agent-clients'
+    link_path = state / kind
+    rejected = subprocess.run([launcher, 'update', '--impure'], capture_output=True)
+    assert rejected.returncode and not link_path.exists(), rejected
+    run([launcher, 'update'])
+    assert link_path.readlink() == Path(config['updates'][kind])
+    failed = subprocess.run([launcher, 'update'], env=dict(os.environ, FAIL_BUILD='1'))
+    assert failed.returncode == 42, failed
+    result = run([launcher, '--version'])
+    assert result.stdout.strip() == f'updated-{kind}', result
+    denied = subprocess.run([launcher, '--rw', str(state), '--version'], capture_output=True)
+    assert denied.returncode and b'agent state' in denied.stderr, denied
+    link_path.unlink()
+    link(WORK / 'bin' / kind, Path(config['updates'][kind]) / 'bin' / kind)
+    link_path.symlink_to(WORK)
+    assert 'updated-' not in run([launcher, '--version']).stdout
+    link_path.unlink()
+
+
 def check_pi(config):
     sandbox = [config['sandbox'], '--network', 'host']
     state = HOME / '.pi/agent'
@@ -138,6 +159,7 @@ assert not (Path.home() / '.pi/agent').exists()
                               capture_output=True, text=True, timeout=10)
     assert disabled.returncode and 'unknown sandbox profile: pi' in disabled.stderr, disabled
     run([config['cases']['all']['launchers']['pi'], '--vsock', '--gpu', '--', '--version'])
+    check_update(config, "pi")
     state.rename(state.with_name('original'))
     state.symlink_to('/tmp')
     result = subprocess.run([*sandbox, '--profile', 'pi', '--', 'true'],
@@ -232,6 +254,12 @@ try:
     record['instructions_writable'] = True
 except OSError:
     record['instructions_writable'] = False
+if 'review' in sys.argv:
+    import subprocess
+    assert record['codex_state'] and not record['host_visible']
+    assert json.loads((state.parent / '.credentials.json').read_text()) == {'token': 'claude'}
+    assert not (Path.home() / '.pi/agent').exists()
+    assert subprocess.check_output(['claude', '--version']).strip() == b'fixture-1'
 if 'probe-devices' in sys.argv:
     for device in ('/dev/kvm', '/dev/vhost-vsock', '/dev/dri/renderD128'):
         fd = os.open(device, os.O_RDWR)
@@ -288,6 +316,7 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
     if group == 'refresh':
         check_refresh(config, invoke, env, stamp)
         return
+    check_update(config, group)
 
     for case in config['cases'].values():
         for kind, launcher in case['launchers'].items():
@@ -328,8 +357,8 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
             if not FLAGS.keys() <= case['launchers'].keys() or case['docker'] or case['journal']:
                 continue
             if case['sandbox']:
-                failed, records = invoke(launcher, ['update'], code=1)
-                assert 'pinned client' in failed.stderr and not records
+                failed, records = invoke(launcher, ["update", "--fixture"], code=1)
+                assert "usage:" in failed.stderr and not records
             else:
                 _, records = invoke(launcher, ['update', '--fixture'], environ=dict(
                     env, DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1'))
@@ -356,7 +385,7 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
                 assert records[-1]['argv'] == [*prefix, option, mode], records
                 failed, records = invoke(launcher, [option, mode, '--no-sandbox'], code=1)
                 assert 'sandbox options require' in failed.stderr and not records, failed
-            for option in ('--workspace', '--ro', '--rw', '--env', '--hide', '--profile', '--network'):
+            for option in ('--workspace', '--ro', '--rw', '--env', '--hide', '--profile', '--network', '--allow-host'):
                 result, records = invoke(launcher, [option], code=1)
                 assert 'requires a value' in result.stderr and not records, result
             _, records = invoke(launcher, ['--', '--ro', 'agent argument'])
@@ -374,7 +403,9 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
                 assert records[-1]['journal_visible'] and not records[-1]['host_visible'], records
                 _, records = invoke(launcher, ['--network', 'host', 'resume'])
                 assert records[-1]['argv'] == [*prefix, 'resume'], records
-                failed, records = invoke(launcher, ['--network', 'private', 'resume'], code=1)
+                failed, records = invoke(launcher, ['--network', 'private', '--allow-host', 'bad/name'], code=1)
+                assert 'invalid --allow-host' in failed.stderr and not records, failed
+                failed, records = invoke(launcher, ['--network', 'private', '--allow-host=peer.test', 'resume'], code=1)
                 assert '/dev/net/tun' in failed.stderr and not records, failed
                 _, records = invoke(launcher, ['--docker', 'probe-docker'])
                 assert records[-1]['argv'] == [*prefix, 'probe-docker'], records
@@ -428,6 +459,35 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
         return
 
     launcher = config['cases']['all']['launchers']['codex']
+    (HOME / '.claude/.credentials.json').write_text('{"token":"claude"}')
+    _, records = invoke(launcher, ['--profile', 'codex', '--profile=claude', 'review'])
+    assert records[-1]['argv'][-1] == 'review', records
+    failed, records = invoke(launcher, ['--profile', 'codex', '--profile', 'codex'], code=1)
+    assert 'duplicate agent profile' in failed.stderr and not records, failed
+    check = """
+import json
+from pathlib import Path
+home = Path.home()
+for kind in ['codex', 'claude']:
+    root = home / ('.' + kind)
+    assert (root / 'sessions/review').read_text() == kind
+    assert not (root / 'temp').exists()
+    assert not (root / '.agent-sandbox-auth.json').exists()
+    assert json.loads((root / ('auth.json' if kind == 'codex' else '.credentials.json')).read_text()) == {'token': kind}
+"""
+    run([config['sandbox'], '--profile', 'claude', '--profile', 'codex', '--', sys.executable, '-c', """
+from pathlib import Path
+import json
+for kind in ['codex', 'claude']:
+    root = Path.home() / ('.' + kind)
+    (root / 'sessions/review').write_text(kind)
+    (root / 'temp').touch()
+    (root / ('auth.json' if kind == 'codex' else '.credentials.json')).write_text(json.dumps({'token': kind}))
+"""])
+    run([config['sandbox'], '--profile', 'codex', '--profile', 'claude', '--', sys.executable, '-c', check])
+    run([config['sandbox'], '--profile', 'codex', '--', sys.executable, '-c',
+         "from pathlib import Path; assert not (Path.home() / '.claude').exists()"])
+    print('passed: shared profiles isolate state and retain independent credentials and sessions', flush=True)
     _, records = invoke(launcher, ['remote-control'])
     [remote] = records
     assert remote['argv'] == ['remote-control', '--no-daemon'], remote
@@ -689,6 +749,7 @@ result.with_suffix('.tmp').replace(result)
             continue
         version = run([launcher, '--version']).stdout.strip()
         print(f'testing real {kind}-yolo: {version}', flush=True)
+        previous_index = None
         for variable in ('EDITOR', 'VISUAL'):
             result = WORK / 'editor-result.json'
             result.unlink(missing_ok=True)
@@ -739,6 +800,11 @@ result.with_suffix('.tmp').replace(result)
                 assert termios.tcgetattr(terminal.slave) == terminal.saved, f'{kind} left terminal settings changed'
                 if kind == 'codex':
                     assert 'trust_level' not in (HOME / '.codex/config.toml').read_text()
+                    [index] = (HOME / '.codex/sessions').glob('*/.sqlite/state_*.sqlite')
+                    assert not list(index.parent.glob('logs_*.sqlite'))
+                    if previous_index is not None:
+                        assert index.stat().st_ino == previous_index
+                    previous_index = index.stat().st_ino
                 print(f'passed: real {kind}-yolo {variable} editor round trip and terminal cleanup', flush=True)
             finally:
                 terminal.close()
@@ -772,8 +838,9 @@ def run_fixture(config, manifest, mode, group):
             (home / name).mkdir(parents=True, exist_ok=True)
             (home / name / 'marker').write_text('fixture')
         (home / 'host-only').write_text('synthetic private host file')
+        managed = Path(config['managed']['codex']) / '.codex/config.toml'
         (home / '.codex/config.toml').write_text(
-            'model = "gpt-5"\ncheck_for_update_on_startup = false\n')
+            'model = "gpt-5"\ncheck_for_update_on_startup = false\n' + managed.read_text())
         (home / '.codex/auth.json').write_text('{"OPENAI_API_KEY":"sk-fixture-no-network"}')
         (home / '.claude/settings.json').write_text(json.dumps({
             'theme': 'dark', 'skipDangerousModePermissionPrompt': True,
@@ -808,6 +875,21 @@ def run_fixture(config, manifest, mode, group):
                    '--setenv', 'LANG', 'C.UTF-8',
                    '--', config['dbus'], f'--config-file={config["dbusConfig"]}', '--',
                    config['python'], '/test.py', manifest, mode, group]
+        if mode == "wrappers":
+            nix = fixture / "nix"
+            executable(nix, f"""import os, sys
+from pathlib import Path
+assert Path.cwd() == Path.home()
+assert sys.argv[1] == "build"
+link = Path(sys.argv[sys.argv.index("--out-link") + 1])
+package = Path({config["updates"]!r}[link.name])
+assert sys.argv[-2] == "--file" and sys.argv[-1].endswith("-update-" + link.name + ".nix")
+if os.getenv("FAIL_BUILD"):
+    sys.exit(42)
+link.symlink_to(package)
+""", config["python"])
+            index = command.index("--")
+            command[index:index] = ["--ro-bind", str(nix), str(Path(config["nix"]).resolve())]
         if mode == 'wrappers' and group != 'pi':
             probe = home / 'Work/probe'
             probe.touch()

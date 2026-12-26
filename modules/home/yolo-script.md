@@ -26,11 +26,24 @@ to end wrapper options explicitly; otherwise the first unrecognized argument
 starts the agent arguments. Sandbox options cannot be used with `--no-sandbox`
 or when the agent sandbox is disabled.
 
+For a shared review, run `codex-yolo --profile codex --profile claude`.
+Codex can then run `claude -p` in the same sandbox. All processes in this
+session can use both logins and read both agents’ sessions for this workspace.
+
 Interactive shells block `claude`, `codex`, and `pi` when the matching agent
 is enabled. Use its `-yolo` command instead. The guard is a shell alias; it
 does not block scripts or direct executable paths. Containers retain their
-existing commands. Update sandbox clients through Nix. Only launches
-outside the sandbox can use the host updater.
+existing commands.
+
+## Client updates
+
+On Linux, use `codex-yolo update`, `claude-yolo update`, or `pi-yolo update`.
+Nix downloads the latest upstream binary and checks its SHA-256 against
+the release metadata. This requires trust in the release service.
+The next session uses the newer of the downloaded and system versions.
+No system switch is necessary.
+To use the system package again, remove the link for the client under
+`~/.local/state/nix/agent-clients/` (`codex`, `claude`, or `pi`).
 
 ## Claude state
 

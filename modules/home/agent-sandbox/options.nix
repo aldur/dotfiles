@@ -3,9 +3,10 @@
 let
   inherit (lib) mkOption types;
   label = "[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?";
-  hostname = types.strMatching "${label}([.]${label})*";
+  hostnamePattern = "${label}([.]${label})*";
 in
 {
+  inherit hostnamePattern;
   managedHome =
     name: files:
     mkOption {
@@ -38,7 +39,8 @@ in
         journal = "Allow read-only access to the host systemd journal";
       };
       options = {
-        profile = "<NAME> Mount profile (default: ${defaultProfile})";
+        "profile*" = "<NAME> Mount profile (repeat to share credentials, default: ${defaultProfile})";
+        "allow-host*" = "<NAME> Allow TCP port 443 to this host, including private addresses";
         network = "<MODE> Network mode: private, internet or host (default: profile setting)";
         workspace = "<DIR> Writable workspace (default: launch directory)";
         "ro*" = "<PATH> Additional existing read-only file or directory";
@@ -83,7 +85,7 @@ in
       '';
     };
     allowedHosts = mkOption {
-      type = types.nullOr (types.listOf hostname);
+      type = types.nullOr (types.listOf (types.strMatching hostnamePattern));
       default = null;
       example = [
         "api.openai.com"

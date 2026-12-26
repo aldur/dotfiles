@@ -29,8 +29,8 @@ let
       };
   };
 
-  seccompProbe = pkgs.runCommandCC "agent-seccomp-probe" { } ''
-    $CC -Wall -Wextra -Werror ${./seccomp.c} -o "$out"
+  seccompProbe = pkgs.runCommandCC "agent-seccomp-probe" { buildInputs = [ pkgs.libseccomp ]; } ''
+    $CC -Wall -Wextra -Werror ${./seccomp.c} -lseccomp -o "$out"
   '';
   unavailableSeccomp =
     pkgs.runCommandCC "unavailable-seccomp.bpf"
@@ -217,6 +217,7 @@ pkgs.runCommand "agent-sandbox-test"
 
     # Each run changes the home directory and the worktree.
     cp -a "$fixture" "$PWD/absent"
+    ${seccompProbe} fixture > baseline.bpf
     pids=()
     for persistence in present absent; do
       fixture=$PWD/$persistence
@@ -259,7 +260,7 @@ pkgs.runCommand "agent-sandbox-test"
         done
         args+=(--bind "$fixture/home/.local/share/direnv" /persist/home/tester/.local/share/direnv)
       fi
-      bwrap "''${args[@]}" -- dbus-run-session \
+      bwrap "''${args[@]}" --seccomp 3 3<baseline.bpf -- dbus-run-session \
         --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
         python3 ${fixtureRunner} ${lib.getExe wrapper} &
       pids+=("$!")

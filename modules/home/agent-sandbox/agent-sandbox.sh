@@ -10,7 +10,8 @@ set -euo pipefail
 
 # Configuration and pinned tools are supplied by package.nix. Initialize
 # arrays even when an option is absent, as in the other argc-based wrappers.
-argc_profile=default
+argc_profile=()
+argc_allow_host=()
 argc_workspace=$PWD
 argc_ro=()
 argc_rw=()
@@ -35,7 +36,28 @@ die() {
 }
 
 [ "${#argc_cmd[@]}" -gt 0 ] || die "missing command; usage: $sandbox_name [--ro PATH] [--rw PATH] -- COMMAND..."
-select_profile "$argc_profile"
+allow_docker=0
+allow_journal=0
+allow_outbound_network=1
+host_args=()
+agent_args=()
+extra_read_only_paths=()
+extra_read_write_paths=()
+runtime_allowlist=()
+dbus_talk=()
+extra_environment_allowlist=()
+network_mode=host
+if [ "${#argc_profile[@]}" -eq 0 ]; then
+  argc_profile=(default)
+fi
+for profile in "${argc_profile[@]}"; do
+  select_profile "$profile"
+  case "$profile_network:$network_mode" in
+    private:* | internet:host) network_mode=$profile_network ;;
+    host:* | internet:*) ;;
+    *) die "unknown profile network mode: $profile_network" ;;
+  esac
+done
 if [ "$private_store" = 1 ]; then
   [ -n "$argc_store_seed" ] || die "--store-seed is required"
   [ -d "$argc_store_seed/nix/store" ] && [ -f "$argc_store_seed/nix/var/nix/db/db.sqlite" ] ||
@@ -48,6 +70,12 @@ case "$network_mode" in
   private | internet | host) ;;
   *) die "--network must be private, internet or host: $network_mode" ;;
 esac
+for name in "${argc_allow_host[@]}"; do
+  [ "$network_mode" != host ] && [ "$allow_outbound_network" = 1 ] ||
+    die "--allow-host requires an isolated network with outbound access"
+  [[ "$name" =~ $hostname_pattern ]] || die "invalid --allow-host name"
+  host_args+=("--extra-host=$name")
+done
 workspace=$argc_workspace
 extra_read_only_paths+=("${argc_ro[@]}")
 extra_read_write_paths+=("${argc_rw[@]}")
@@ -353,8 +381,7 @@ fi
 
 launch=(
   "$sandbox_python" -I "$sandbox_launcher"
-  --home "$home_dir" --state-kind "$agent_state_kind" --git-write "$argc_git_write"
-  --state-dir-env "$agent_state_dir_env" "${managed_home_args[@]}"
+  --home "$home_dir" --git-write "$argc_git_write" "${agent_args[@]}"
   "${store_args[@]}"
   "${hide_args[@]}"
   "${docker_args[@]}"

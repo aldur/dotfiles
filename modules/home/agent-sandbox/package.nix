@@ -25,6 +25,29 @@ let sandboxOptions = import ./options.nix { inherit lib pkgs; }; in
 }:
 let
   overrideUntilUpgrade = import ../../../utils/override-until-upgrade.nix;
+  sydbox = overrideUntilUpgrade {
+    package = pkgs.sydbox;
+    version = "3.60.0";
+    note = "Review SegvGuard thread counting and the builder checks. Run agent-sandbox.";
+    replacement = pkgs.sydbox.overrideAttrs (old: {
+      postPatch = (old.postPatch or "") + ''
+        # Count only the thread group leader. Keep the check if the lookup fails.
+        substituteInPlace src/kernel/ptrace/event/exit.rs \
+          --replace-fail 'if let Some(sig) = sig {' \
+            'if let Some(sig) = sig.filter(|_| proc_tgid(pid).unwrap_or(pid) == pid) {'
+      '';
+      preCheck = (old.preCheck or "") + ''
+        # These route tests require an IPv6 stack in the build namespace.
+        if [[ ! -e /proc/net/if_inet6 ]]; then
+          checkFlagsArray+=(--skip=fd::tests::test_route_src_{3,6,9})
+        fi
+        # The test writes 10001 bytes to a pipe before it starts the reader.
+        if (( $(${pkgs.python3}/bin/python3 -c 'import fcntl, os; print(fcntl.fcntl(os.pipe()[0], fcntl.F_GETPIPE_SZ))') < 10001 )); then
+          checkFlagsArray+=(--skip=mask::tests::test_proc_pid_status_18)
+        fi
+      '';
+    });
+  };
   passt = overrideUntilUpgrade {
     package = pkgs.passt;
     note = "Remove the UDP port fallback override and run agent-sandbox-network.";
@@ -82,19 +105,23 @@ let
         else cfg.allowedHosts;
     in
     ''
-      allow_docker=${if cfg.allowDocker then "1" else "0"}
-      allow_journal=${if cfg.allowJournal then "1" else "0"}
-      host_args=(${lib.escapeShellArgs (map (name: "--allow-host=${name}") hosts)})
-      network_mode=${lib.escapeShellArg cfg.network}
-      allow_outbound_network=${if cfg.allowOutboundNetwork then "1" else "0"}
-      agent_state_dir_env=${lib.escapeShellArg cfg.stateDirEnv}
-      managed_home_args=(${lib.optionalString (cfg.managedHome != null) "--managed-home ${lib.escapeShellArg cfg.managedHome}"})
-      agent_state_kind=${lib.escapeShellArg cfg.stateKind}
-      extra_read_only_paths=(${lib.escapeShellArgs cfg.readOnlyPaths})
-      extra_read_write_paths=(${lib.escapeShellArgs cfg.readWritePaths})
-      runtime_allowlist=(${lib.escapeShellArgs cfg.runtimeAllowlist})
-      dbus_talk=(${lib.escapeShellArgs cfg.extraDbusTalk})
-      extra_environment_allowlist=(${lib.escapeShellArgs cfg.extraEnvironmentAllowlist})
+      ${lib.optionalString cfg.allowDocker "allow_docker=1"}
+      ${lib.optionalString cfg.allowJournal "allow_journal=1"}
+      ${lib.optionalString (!cfg.allowOutboundNetwork) "allow_outbound_network=0"}
+      host_args+=(${lib.escapeShellArgs (map (name: "--allow-host=${name}") hosts)})
+      profile_network=${lib.escapeShellArg cfg.network}
+      ${lib.optionalString (cfg.stateKind != "") ''
+        agent_args+=(--agent ${lib.escapeShellArgs [
+          cfg.stateKind
+          (if cfg.managedHome == null then "" else toString cfg.managedHome)
+          cfg.stateDirEnv
+        ]})
+      ''}
+      extra_read_only_paths+=(${lib.escapeShellArgs cfg.readOnlyPaths})
+      extra_read_write_paths+=(${lib.escapeShellArgs cfg.readWritePaths})
+      runtime_allowlist+=(${lib.escapeShellArgs cfg.runtimeAllowlist})
+      dbus_talk+=(${lib.escapeShellArgs cfg.extraDbusTalk})
+      extra_environment_allowlist+=(${lib.escapeShellArgs cfg.extraEnvironmentAllowlist})
     '';
 
   # These are optional across hosts. Never include /etc, /run, /nix or
@@ -141,11 +168,12 @@ let
   cli = sandboxOptions.cli "generic tools, no agent state";
   shellConfig = ''
     sandbox_name=agent-sandbox
+    hostname_pattern='^${sandboxOptions.hostnamePattern}$'
     sandbox_shell=${lib.escapeShellArg "${if privateStore then pkgs.bashInteractive else pkgs.bash}/bin/bash"}
     sandbox_env=${lib.escapeShellArg "${pkgs.coreutils}/bin/env"}
     sandbox_python=${lib.escapeShellArg "${python}/bin/python3"}
     sandbox_nix=${pkgs.nix}/bin/nix
-    sandbox_syd=${pkgs.sydbox}/bin/syd
+    sandbox_syd=${sydbox}/bin/syd
     sandbox_bwrap=${lib.escapeShellArg "${pkgs.bubblewrap}/bin/bwrap"}
     sandbox_pasta=${lib.escapeShellArg "${passt}/bin/pasta"}
     sandbox_nft=${pkgs.nftables}/bin/nft

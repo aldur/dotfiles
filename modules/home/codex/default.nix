@@ -85,10 +85,12 @@ let
     inherit sandbox;
     text = ''
       if [ "''${#sandbox[@]}" -gt 0 ]; then
-        export PATH="${lib.getBin pkgsUnstable.codex}/bin:$PATH"
+        mode=--sandboxed-yolo
       elif [ "''${1-}" = update ]; then
         cd "$HOME"
         exec codex "$@"
+      else
+        mode=--yolo
       fi
       if [ "''${1-}" = remote-control ]; then
         if [ "''${#sandbox[@]}" -eq 0 ]; then
@@ -99,20 +101,10 @@ let
         shift
         exec "''${sandbox[@]}" codex remote-control --no-daemon "$@"
       fi
-      # Keep execution inside this sandbox instead of the shared host daemon.
-      # Its auto-install also needs writes to the read-only ~/.codex/packages.
-      # Older (including Nix-pinned) clients do not have this option.
-      daemon_args=()
-      if [ "''${#sandbox[@]}" -gt 0 ]; then
-        codex_help=$(cd "$HOME" && codex --help)
-        if [[ "$codex_help" == *--no-daemon* ]]; then
-          daemon_args+=(--no-daemon)
-        fi
-      fi
       # Supply workspace trust after --workspace handling without rewriting
       # the shared user config.toml.
       exec "''${sandbox[@]}" ${lib.getExe tomlPython} -I ${./merge-codex-config.py} \
-        --yolo codex --dangerously-bypass-approvals-and-sandbox "''${daemon_args[@]}" "$@"
+        "$mode" codex --dangerously-bypass-approvals-and-sandbox "$@"
     '';
   };
 in
@@ -126,7 +118,14 @@ in
   options.programs.aldur.codex.managedHome =
     (import ../agent-sandbox/options.nix { inherit pkgs lib; }).managedHome "codex"
       {
-        ".codex/config.toml" = codexSettingsFile;
+        # Reuse the transcript index for this workspace. Keep diagnostic logs temporary.
+        ".codex/config.toml" = tomlFormat.generate "sandbox-codex-config" (
+          config.programs.codex.writableSettings
+          // {
+            sqlite_home = "sessions/.sqlite";
+            log_dir = "log";
+          }
+        );
 
         ".codex/AGENTS.md" = ../agents/AGENTS.md;
         ".agents/skills" = skillTree;

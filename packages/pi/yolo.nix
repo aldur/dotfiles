@@ -6,15 +6,21 @@
 }:
 let
   inherit (pkgs) lib;
-  client =
-    if sandbox && pkgs.stdenv.hostPlatform.isLinux then pi.override { selfUpdates = false; } else pi;
+  launcher =
+    if sandbox && pkgs.stdenv.hostPlatform.isLinux then
+      pi.override {
+        selfUpdates = false;
+        sandboxClient = true;
+      }
+    else
+      pi;
   wrapper = import ../../modules/home/yolo-script.nix {
     inherit pkgs sandboxPackage sandbox;
     agent = "pi";
-    inherit client;
+    client = pkgs.pi-coding-agent;
     describe = "Run Pi in the agent sandbox";
     text = ''
-      exec "''${sandbox[@]}" ${lib.getExe client} "$@"
+      exec "''${sandbox[@]}" ${lib.getExe launcher} "$@"
     '';
   };
 in

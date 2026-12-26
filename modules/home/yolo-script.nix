@@ -20,6 +20,65 @@
 let
   inherit (pkgs) lib;
   sandboxed = sandbox && pkgs.stdenv.hostPlatform.isLinux;
+  pin = (lib.importJSON ../../flake.lock).nodes.nixpkgs-unstable.locked;
+  # Evaluate release metadata only on an explicit update.
+  updater = pkgs.writeText "update-${agent}.nix" ''
+    let
+      source = builtins.getFlake "github:NixOS/nixpkgs/${pin.rev}?narHash=${pin.narHash}";
+      pkgs = import source {
+        overlays = [];
+        config.allowUnfreePredicate = p: p.pname == "claude-code";
+      };
+      read = url: builtins.readFile (builtins.fetchurl url);
+      json = url: builtins.fromJSON (read url);
+      version = value:
+        assert builtins.match "[0-9]+[.][0-9]+[.][0-9]+" value != null;
+        value;
+      github = repo: prefix: file:
+        let
+          release = json "https://api.github.com/repos/''${repo}/releases/latest";
+          asset = pkgs.lib.findSingle (a: a.name == file) null null release.assets;
+          tag = release.tag_name;
+        in {
+          version = version (pkgs.lib.removePrefix prefix tag);
+          src = pkgs.fetchurl {
+            url = "https://github.com/''${repo}/releases/download/''${tag}/''${file}";
+            sha256 = pkgs.lib.removePrefix "sha256:" asset.digest;
+          };
+        };
+      binary = pname: release: attrs: pkgs.stdenvNoCC.mkDerivation ({
+        inherit pname;
+        inherit (release) version src;
+        dontUnpack = true;
+        dontStrip = true;
+        doInstallCheck = true;
+        nativeInstallCheckInputs = [ pkgs.writableTmpDirAsHomeHook pkgs.versionCheckHook ];
+        versionCheckKeepEnvironment = [ "HOME" ];
+        versionCheckProgramArg = "--version";
+        meta.mainProgram = "${agent}";
+      } // attrs);
+      base = "https://downloads.claude.ai/claude-code-releases";
+      latest = version (pkgs.lib.trim (read (base + "/latest")));
+      manifest = json (base + "/" + latest + "/manifest.zst.json");
+    in {
+      claude = assert manifest.version == latest; pkgs.claude-code.override { inherit manifest; };
+      codex = binary "codex"
+        (github "openai/codex" "rust-v" "codex-package-${pkgs.stdenv.hostPlatform.parsed.cpu.name}-unknown-linux-musl.tar.zst") {
+          nativeBuildInputs = [ pkgs.zstd ];
+          installPhase = "mkdir -p $out && tar -xf $src -C $out";
+        };
+      pi = binary "pi-coding-agent"
+        (github "earendil-works/pi" "v" "pi-linux-${pkgs.stdenv.hostPlatform.node.arch}.tar.gz") {
+          nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+          buildInputs = [ pkgs.libxcb ];
+          installPhase = "
+            mkdir -p $out/bin
+            tar -xf $src -C $out
+            ln -s ../pi/pi $out/bin/pi
+          ";
+        };
+    }.${agent}
+  '';
   allFlags = flags // {
     no-sandbox = "Run on the host, outside the agent sandbox";
   };
@@ -95,15 +154,44 @@ pkgs.writeArgcApplication {
       }" >&2
     ${lib.optionalString sandboxed ''
       else
-        if [ "''${1-}" = update ]; then
-          echo "${agent}-yolo: update the pinned client through Nix" >&2
-          exit 1
-        fi
+        ${
+          if client == null then
+            ''
+              if [ "''${1-}" = update ]; then
+                echo "${agent}-yolo: update the pinned client through Nix" >&2
+                exit 1
+              fi
+            ''
+          else
+            ''
+              state="$HOME/.local/state/nix/agent-clients"
+              link="$state/${agent}"
+              if [ "''${1-}" = update ]; then
+                if [ "$#" -ne 1 ]; then
+                  echo "usage: ${agent}-yolo update" >&2
+                  exit 1
+                fi
+                cd "$HOME"
+                ${pkgs.coreutils}/bin/install -d -m 700 "$state"
+                exec ${pkgs.nix}/bin/nix build --refresh --impure --print-out-paths --out-link "$link" --file ${updater}
+              fi
+              client_bin=${lib.getBin client}/bin
+              candidate=$(${pkgs.coreutils}/bin/readlink "$link" || true)
+              if [[ "$candidate" =~ ^/nix/store/[a-z0-9]{32}-${lib.getName client}-([0-9.]+)$ ]] &&
+                 [[ -x "$candidate/bin/${agent}" ]] &&
+                 printf '%s\n' '${lib.getVersion client}' "''${BASH_REMATCH[1]}" | ${pkgs.coreutils}/bin/sort -VCu; then
+                client_bin="$candidate/bin"
+              fi
+            ''
+        }
         sandbox=(${lib.getExe sandboxPackage} "''${sandbox_args[@]}")
         if [ -z "''${argc_profile+x}" ]; then
           sandbox+=(--profile ${agent})
         fi
         sandbox+=(--)
+        ${lib.optionalString (client != null) ''
+          sandbox+=(${pkgs.coreutils}/bin/env "PATH=$client_bin:$PATH")
+        ''}
     ''}fi
     ${lib.optionalString (client != null) ''export PATH="$PATH:${lib.getBin client}/bin"''}
     ${text}

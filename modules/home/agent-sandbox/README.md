@@ -27,7 +27,12 @@ agent-sandbox --workspace ~/Work/project --ro ~/Documents/reference --rw ~/Work/
 | `--docker` | Expose the current user's rootless Docker socket and set `DOCKER_HOST`. |
 | `--journal` | Mount host systemd journal files read-only for `journalctl`. |
 | `--hide PATH` | Show this existing file or directory empty. Repeatable. |
+| `--allow-host NAME` | Allow TCP port 443 to this host for one session, including private addresses. |
 | `--network private\|internet\|host` | Override the profile network mode. The default is `internet`. |
+
+Repeat `--profile` to combine grants and host lists. All processes can
+read and change the credentials and sessions of each selected agent.
+The most restrictive network mode applies unless you use `--network`.
 
 Private mode permits TCP port 443 to the provider and development sites
 in [package.nix](package.nix). Set `allowedHosts` to replace the full list.
@@ -47,6 +52,9 @@ Home Manager's `programs.pi.sandbox`.
 The default `internet` mode allows public destinations and DNS. Both modes
 isolate loopback and block private address ranges, including Tailscale IPv4
 and IPv6. They require `pasta`, TUN and nftables. Setup errors stop the launch.
+Use `--allow-host "$REVIEW_HOST"` in either mode. The launcher resolves
+the name once. All sites on the same addresses share the grant. Keep
+the name outside the repository. Processes can see it in arguments.
 The rules do not filter host services reached through Unix sockets.
 `--network host` removes network isolation.
 
@@ -149,6 +157,8 @@ host processes. Extra grants and the two Git exceptions reduce protection.
   keeps the controlling terminal, so it receives `SIGWINCH` on resize. Open
   files of the parent shell are closed. The sandbox stops when the launcher
   stops. Terminal output is not filtered.
+  With a terminal, the launcher saves Syd diagnostics in the private scratch
+  directory until exit. It prints them if the command fails.
 - **Network.** Internet access by default through `pasta`.
   `--network host` shares the host network. The network supervisor stops
   the helper and its children when the launcher exits.
@@ -222,6 +232,9 @@ directories persist by default.
 - Claude uses `~/.claude/{sessions,projects}`. The launcher disables auto
   memory because Claude stores it under `projects`.
 - Pi uses `sessions` under `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
+
+Codex keeps SQLite state under `sessions/.sqlite` to avoid indexing the
+same transcripts at each launch. Diagnostic logs stay temporary.
 
 Each host directory has a subdirectory per workspace. Its name is the
 SHA-256 hash of the resolved workspace path. The client sees only that

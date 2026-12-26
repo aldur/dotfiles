@@ -175,6 +175,8 @@ def configure(kind, port, hostname="fixture.test"):
         config = Path.home() / ".codex/config.toml"
         config.write_text(f'''model = "gpt-5"
 model_provider = "fixture"
+sqlite_home = "sessions/.sqlite"
+log_dir = "log"
 check_for_update_on_startup = false
 [analytics]
 enabled = false
@@ -338,8 +340,9 @@ WRITES = {
             "create-statusline", "imagegen", "match-settings-to-the-task", "openai-docs",
             "review-agent", "skill-creator", "skill-installer")),
         *(f"{db}.sqlite{suffix}" for db in (
-            "goals_1", "logs_2", "memories_1", "queue_1", "state_5", "thread_history_1",
-            "turn_metadata_1") for suffix in ("", "-shm", "-wal")),
+            "sessions/.sqlite/goals_1", "log/logs_2", "sessions/.sqlite/memories_1",
+            "sessions/.sqlite/queue_1", "sessions/.sqlite/state_5", "sessions/.sqlite/thread_history_1",
+            "sessions/.sqlite/turn_metadata_1") for suffix in ("", "-shm", "-wal")),
     ],
     "claude": [
         ".claude.json",

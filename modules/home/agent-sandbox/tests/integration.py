@@ -318,6 +318,32 @@ result = run([
 ], env=dict(os.environ, BASH_ENV=str(startup), ENV=str(startup)), capture_output=True)
 assert result.returncode == 0, result.stderr
 
+# Syd must deny the link. Show the diagnostic only if the command fails.
+link_probe = """
+import os, sys
+assert 'SYD_LOG_FD' not in os.environ
+with open('/tmp/source', 'w') as source:
+    os.fchmod(source.fileno(), 0o400)
+try:
+    os.link('/tmp/source', '/tmp/link')
+except PermissionError:
+    print('link denied', file=sys.stderr)
+    sys.exit(int(sys.argv[1]))
+raise AssertionError('Syd permitted a hardlink to a read-only file')
+"""
+for code in (0, 23):
+    master, slave = pty.openpty()
+    try:
+        result = run([wrapper, "--", "@python@", "-c", link_probe, str(code)], stderr=slave)
+        assert result.returncode == code, result
+        os.set_blocking(master, False)
+        output = os.read(master, 65536)
+        assert b"link denied" in output, output
+        assert (b"trusted_hardlinks" in output) == bool(code), output
+    finally:
+        os.close(slave)
+        os.close(master)
+
 # Exercise a real PTY, including raw input, window-size ioctls and a resize
 # after start. The child retains the caller's controlling terminal, so it
 # receives SIGWINCH, while dangerous operations on it and the inherited

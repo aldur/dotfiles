@@ -41,23 +41,35 @@ def resolver(text):
 
 
 # Resolve once so the client and the firewall use the same addresses.
-def endpoints(names):
+def endpoints(names, *, explicit=False):
     hosts = []
     addresses = {4: set(), 6: set()}
     for name in names:
         try:
             records = socket.getaddrinfo(name, 443, type=socket.SOCK_STREAM)
         except socket.gaierror:
+            if explicit:
+                raise SystemExit("agent-sandbox: cannot resolve --allow-host")
             print(f"agent-sandbox: cannot resolve {name}", file=sys.stderr)
             continue
         for *_, address in records:
             ip = ipaddress.ip_address(address[0])
+            if explicit and (ip.is_loopback or ip.is_link_local or ip.is_multicast
+                             or ip.is_unspecified or ip.is_reserved or address[0].startswith("0.")):
+                raise SystemExit("agent-sandbox: invalid --allow-host address")
             addresses[ip.version].add(str(ip))
             hosts.append(f"{ip} {name}\n")
     return addresses, "".join(hosts)
 
 
-def firewall(addresses):
+def allow_https(addresses):
+    for version, family in ((4, "ip"), (6, "ip6")):
+        if addresses[version]:
+            ips = ", ".join(sorted(addresses[version]))
+            yield f"{family} daddr {{ {ips} }} tcp dport 443 accept"
+
+
+def firewall(addresses, extra):
     rules = [
         'oifname "lo" accept',
         'icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept',
@@ -65,14 +77,12 @@ def firewall(addresses):
     if addresses is None:
         for family, address in (("ip", "169.254.1.53"), ("ip6", "fd00::53")):
             rules.append(f"{family} daddr {address} meta l4proto {{ udp, tcp }} th dport 53 accept")
+    rules.extend(allow_https(extra))
     rules.append('include "@rejectPrivate@"')
     if addresses is None:
         rules.append("accept")
     else:
-        for version, family in ((4, "ip"), (6, "ip6")):
-            if addresses[version]:
-                ips = ", ".join(sorted(addresses[version]))
-                rules.append(f"{family} daddr {{ {ips} }} tcp dport 443 accept")
+        rules.extend(allow_https(addresses))
         rules.append("reject")
     return ("table inet agent {\nchain output {\ntype filter hook output priority filter; policy drop;\n"
             + "\n".join(rules) + "\n}\n}\n")
@@ -122,6 +132,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--nft", required=True)
     parser.add_argument("--allow-host", action="append", default=[])
+    parser.add_argument("--extra-host", action="append", default=[])
     parser.add_argument("--internet", action="store_true")
     parser.add_argument("--pasta")
     parser.add_argument("--bwrap")
@@ -172,16 +183,20 @@ def main():
         path = directory / "resolv.conf"
         host = Path("/etc/resolv.conf")
         addresses = None
+        extra, pinned = endpoints(options.extra_host, explicit=True)
         if options.internet:
+            entries = Path("/etc/hosts").read_text() if pinned else ""
             text, dns = resolver(host.read_text() if host.exists() else "")
         else:
             addresses, entries = endpoints(options.allow_host)
+            entries = "127.0.0.1 localhost\n::1 localhost\n" + entries
+            text, dns = "", []
+        if entries or pinned:
             hosts = directory / "hosts"
-            hosts.write_text("127.0.0.1 localhost\n::1 localhost\n" + entries)
+            hosts.write_text(pinned + entries)
             index = command.index("--")
             command[index:index] = ["--hosts", str(hosts)]
-            text, dns = "", []
-        (directory / "rules").write_text(firewall(addresses))
+        (directory / "rules").write_text(firewall(addresses, extra))
         path.write_text(text)
         index = command.index("--")
         command[index:index] = ["--resolv-conf", str(path)]
@@ -217,9 +232,15 @@ def main():
             (directory / "go").touch()
             while process.poll() is None:
                 if pasta.poll() is not None:
+                    # pasta can exit before bubblewrap reports the launcher's status.
+                    if pasta.returncode == 0:
+                        try:
+                            os.kill(pid, 0)
+                        except ProcessLookupError:
+                            break
                     raise RuntimeError("private network helper stopped")
                 time.sleep(0.02)
-            result = process.returncode
+            result = process.wait()
             return result if result >= 0 else 128 - result
         finally:
             for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):

@@ -1,6 +1,7 @@
 /* Harmless policy probes: no real terminal or keyring is ever accessed. */
 #include <errno.h>
 #include <linux/ioprio.h>
+#include <seccomp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -10,7 +11,18 @@
 #include <unistd.h>
 
 int main(int argc, char **argv) {
-    int expected = argc == 2 && strcmp(argv[1], "baseline") == 0 ? EBADF : EPERM;
+    /* The builder can already return EPERM. Give ioctl(-1) a distinct
+     * error so that only the inner filter can produce the expected EPERM. */
+    if (argc == 2 && strcmp(argv[1], "fixture") == 0) {
+        scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_ALLOW);
+        if (!ctx || seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EACCES), SCMP_SYS(ioctl), 1,
+                                    SCMP_A0_64(SCMP_CMP_MASKED_EQ, UINT32_MAX, UINT32_MAX)) < 0 ||
+            seccomp_export_bpf(ctx, STDOUT_FILENO) < 0)
+            return 1;
+        seccomp_release(ctx);
+        return 0;
+    }
+    int expected = argc == 2 && strcmp(argv[1], "baseline") == 0 ? EACCES : EPERM;
     const unsigned long requests[] = {
         TIOCSTI, TIOCLINUX, TIOCSPGRP,
 #if UINTPTR_MAX > UINT32_MAX

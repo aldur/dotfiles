@@ -113,9 +113,7 @@ let
     runtimeInputs = [ pkgs.coreutils ];
     text = ''
       ${lib.optionalString needsPathPrefix ''export PATH="$HOME/.local/bin:$PATH"''}
-      if [ "''${#sandbox[@]}" -gt 0 ]; then
-        export PATH="${lib.getBin cfg.package}/bin:$PATH"
-      elif [ "''${1-}" = update ]; then
+      if [ "''${#sandbox[@]}" -eq 0 ] && [ "''${1-}" = update ]; then
         cd "$HOME"
         exec env -u DISABLE_AUTOUPDATER -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC claude "$@"
       fi
