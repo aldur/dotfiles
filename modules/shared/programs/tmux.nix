@@ -83,10 +83,10 @@ in
       send-keys -X begin-selection
       send-keys -X rectangle-on
     }
-    bind-key -T copy-mode-vi e if-shell -F '#{selection_present}' {
+    bind-key -T copy-mode-vi E if-shell -F '#{selection_present}' {
       send-keys -X pipe-and-cancel 'tmux-palette edit-selection #{q:client_name}'
     } {
-      send-keys -X next-word-end
+      send-keys -X next-space-end
     }
     # escape to exit copy mode
     bind -T copy-mode-vi Escape send-keys -X cancel
