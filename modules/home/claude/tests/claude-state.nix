@@ -60,7 +60,12 @@ pkgs.runCommand "claude-state-test" { nativeBuildInputs = [ pkgs.gettext ]; } ''
     test -f "$HOME/.claude/skills/frontend-design/SKILL.md"
     if touch "$HOME/.claude/skills/unmanaged"; then exit 1; fi
     ${pkgs.jq}/bin/jq -e '.theme == "dark"' "$HOME/.claude/settings.json"
+    touch -d @1 "$HOME/.claude/settings.json" "$HOME/.claude.json"
+    chmod 644 "$HOME/.claude.json"
     ${activation}
+    test "$(stat -c %Y "$HOME/.claude/settings.json")" = 1
+    test "$(stat -c %Y "$HOME/.claude.json")" = 1
+    test "$(stat -c %a "$HOME/.claude.json")" = 600
     test ! -e "$HOME/.claude/plugins"
 
     cat > "$HOME/.claude/settings.json" <<'JSON'

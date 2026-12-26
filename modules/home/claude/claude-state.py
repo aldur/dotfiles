@@ -27,6 +27,7 @@ def validate(fd, directory=False, *, path="state file"):
             f"unsafe state: {path}: group/other-writable mode {stat.S_IMODE(info.st_mode):04o}; "
             "review existing state and remove group/other write access before retrying"
         )
+    return info
 
 
 @contextmanager
@@ -81,14 +82,41 @@ def write(fd, content):
         stream.truncate()
 
 
+def update(fd, command, *, skip_empty=False):
+    original = read(fd)
+    if skip_empty and not original:
+        return
+    result = subprocess.run(command, input=original or b"{}", stdout=subprocess.PIPE, check=True)
+    if result.stdout != original:
+        write(fd, result.stdout)
+    elif stat.S_IMODE(validate(fd).st_mode) != 0o600:
+        os.fchmod(fd, 0o600)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--home", required=True)
     parser.add_argument("--skip-empty", action="store_true")
-    parser.add_argument("operation", choices=("read", "write", "update"))
-    parser.add_argument("target", choices=(".claude/yolo-refresh", ".claude/settings.json", ".claude.json"))
-    parser.add_argument("command", nargs=argparse.REMAINDER)
+    operations = parser.add_subparsers(dest="operation", required=True)
+    merge = operations.add_parser("merge")
+    merge.add_argument("jq")
+    merge.add_argument("settings")
+    merge.add_argument("mcp")
+    for name in ("read", "write", "update"):
+        operation = operations.add_parser(name)
+        operation.add_argument("target", choices=(".claude/yolo-refresh", ".claude/settings.json", ".claude.json"))
+        if name == "update":
+            operation.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.operation == "merge":
+        # Replace all hooks. Keep unrelated client state and the bind-mounted files.
+        with state_file(args.home, ".claude/settings.json", write=True, create=True) as fd:
+            settings = 'if (.[1] | has("hooks")) then .[0].hooks = null else del(.[0].hooks) end'
+            update(fd, [args.jq, "-s", settings + " | .[0] * .[1]", "-", args.settings])
+        with state_file(args.home, ".claude.json", write=True, create=True) as fd:
+            update(fd, [args.jq, "-s", ".[0] * .[1]", "-", args.mcp])
+        return
+
     writing = args.operation != "read"
     with ExitStack() as stack:
         try:
@@ -103,12 +131,7 @@ def main():
         elif args.operation == "write":
             write(fd, sys.stdin.buffer.read())
         else:
-            original = read(fd)
-            if args.skip_empty and not original:
-                return
-            result = subprocess.run(args.command, input=original or b"{}",
-                                    stdout=subprocess.PIPE, check=True)
-            write(fd, result.stdout)
+            update(fd, args.command, skip_empty=args.skip_empty)
 
 
 if __name__ == "__main__":

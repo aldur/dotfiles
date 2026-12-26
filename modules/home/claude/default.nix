@@ -33,16 +33,6 @@ let
 
   claudeState = "${pkgs.python3}/bin/python3 -I ${./claude-state.py} --home \"$HOME\"";
 
-  # Replace all user hooks. Keep unrelated client state and the bind-mounted inode.
-  mergeJsonActivation = name: target: source: ''
-    if [[ -v DRY_RUN ]]; then
-      echo "Would merge ${name} from ${source} into $HOME/${target}"
-    else
-      ${claudeState} update ${lib.escapeShellArg target} ${lib.getExe pkgs.jq} \
-        -s '${lib.optionalString (name == "settings") "del(.[0].hooks) | "}.[0] * .[1]' - ${source}
-    fi
-  '';
-
   claude-statusline = pkgs.callPackage ../../../packages/claude-statusline {
     git = pkgs.gitMinimal-runtime;
   };
@@ -294,8 +284,11 @@ in
         # Create .claude with checked 0700 permissions before linkGeneration
         # creates the skills parents using the host's potentially permissive umask.
         lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
-          ${mergeJsonActivation "settings" ".claude/settings.json" claudeSettings}
-          ${mergeJsonActivation "mcp" ".claude.json" claudeMcpConfig}
+          if [[ -v DRY_RUN ]]; then
+            echo "Would merge Claude settings into $HOME/.claude/settings.json and $HOME/.claude.json"
+          else
+            ${claudeState} merge ${lib.getExe pkgs.jq} ${claudeSettings} ${claudeMcpConfig}
+          fi
         ''
       );
 
