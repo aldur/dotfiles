@@ -167,6 +167,13 @@ in
             };
         };
         home = {
+          # bat includes the default themes and syntaxes. Rebuild only for custom files.
+          activation.batCache =
+            let
+              inherit (config.programs.bat) enable themes syntaxes;
+            in
+            lib.mkIf (enable && themes == { } && syntaxes == { }) (lib.mkForce "");
+
           packages = with pkgs; [
             age-plugin-yubikey
             yubikey-manager
