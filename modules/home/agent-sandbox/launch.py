@@ -647,7 +647,7 @@ def start_daemon(resources, options, mounts, root, system, build_store):
 extra-substituters = $store&priority=1&trusted=true"
                 fi
                 export LISTEN_PID=$$ LISTEN_FDS=1
-                exec "$1" --quiet daemon --extra-experimental-features daemon-trust-override --force-untrusted 3<&"$2"
+                exec "$1" --quiet daemon --force-untrusted 3<&"$2"
                 """,
                 "agent-nix", options.nix, str(listener.fileno()), Path(options.store_shell).parents[1],
             ]
