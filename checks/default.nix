@@ -170,6 +170,7 @@ in
   avf-display = vmTest ../base_hosts/avf/tests/display.nix;
   avf-smartcard = vmTest ../base_hosts/avf/tests/smartcard.nix;
   network-hardening = vmTest ../modules/nixos/tests/network-hardening.nix;
+  read-only-home = import ../modules/nixos/tests/read-only-home.nix { inherit self inputs pkgs; };
 
   codex-settings = pkgs.callPackage ../modules/home/codex/tests/codex-settings.nix {
     inherit self inputs system;

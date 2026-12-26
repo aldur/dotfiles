@@ -7,29 +7,12 @@ let
   cfg = config.aldur.preservation-user;
   paths = import ../shared/preservation-paths.nix;
 
-  # The full persist list (concatenated here so the tmpfiles auto-
-  # derivation below sees the same entries the preservation module
-  # gets).
   persistedDirs =
     paths.base
     ++ lib.optionals cfg.persistLazyvim paths.lazyvim
     ++ lib.optionals cfg.persistLlm paths.llm
     ++ lib.optionals cfg.persistClaudeCode paths.claudeDirectories
     ++ lib.optionals cfg.persistCodex paths.codexDirectories;
-
-  # Each entry is either "rel/path[/]" or { directory = "rel/path"; ... }.
-  toRelPath = entry: lib.removeSuffix "/" (entry.directory or entry);
-
-  # Parents of "a/b/c" → [ "a" "a/b" ]; "a" → [ ]; "" → [ ].
-  parentsOf =
-    relPath:
-    let
-      parts = lib.splitString "/" relPath;
-      n = lib.length parts;
-    in
-    lib.genList (i: lib.concatStringsSep "/" (lib.take (i + 1) parts)) (lib.max 0 (n - 1));
-
-  intermediateParents = lib.unique (lib.concatMap (e: parentsOf (toRelPath e)) persistedDirs);
 in
 {
   options.aldur.preservation-user = {
@@ -78,37 +61,12 @@ in
       files = lib.optionals cfg.persistClaudeCode paths.claudeFiles;
     };
 
-    # tmpfiles for the user's home and intermediate parent dirs of each
-    # persisted path. Leaves (`.claude`, `.ssh`, etc.) are handled by
-    # preservation itself when it sets up the bind-mount target — only
-    # the parents need explicit entries here so the chain exists when
-    # preservation tries to create the leaves.
-    systemd.tmpfiles.settings.preservation =
-      let
-        # Intermediate parents (e.g. .config, .local/share). They live inside
-        # the 0700 home, so their mode is moot for other users anyway.
-        parentDefaults = {
-          user = cfg.username;
-          group = "users";
-          mode = "0755";
-        };
-        # The home root must stay 0700 to match users.users.<u>.homeMode.
-        # tmpfiles `d` rules *adjust* an existing dir's mode and run on boot
-        # AFTER activation's chmod, so a 0755 here would silently re-open the
-        # home to o+rx on every boot.
-        homeDefaults = parentDefaults // {
-          mode = "0700";
-        };
-      in
-      {
-        "/home/${cfg.username}".d = homeDefaults;
-      }
-      // lib.listToAttrs (
-        map (p: {
-          name = "/home/${cfg.username}/${p}";
-          value.d = parentDefaults;
-        }) intermediateParents
-      );
+    # Preservation creates the intermediate directories inside the home.
+    systemd.tmpfiles.settings.preservation."/home/${cfg.username}".d = {
+      user = cfg.username;
+      group = "users";
+      mode = "0700";
+    };
 
     # user@.service must wait for home-manager activation; otherwise user
     # services start against a half-built home dir.

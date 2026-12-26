@@ -388,6 +388,7 @@
             ./modules/nixos/preservation-system.nix
           ];
         };
+        read-only-home = ./modules/nixos/read-only-home.nix;
         preservation-user = {
           imports = [
             inputs.preservation.nixosModules.preservation

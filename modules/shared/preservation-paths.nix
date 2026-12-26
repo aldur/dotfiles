@@ -1,7 +1,26 @@
-# Single source of truth for user-level state crostini and bee both
-# preserve across a tmpfs/wipe of /home. Pure data; consumers build
-# their preservation block from it.
+let
+  fish = ".local/state/fish";
+  fishData = ".local/share/fish";
+in
 {
+  inherit fish fishData;
+  # Paths also occur as fields in tmpfiles rules.
+  statePattern = "[a-zA-Z0-9._+@-]+(/[a-zA-Z0-9._+@-]+)*";
+  # Protect these directories, their parents and their contents.
+  protected = [
+    ".ssh"
+    ".config/autostart"
+    ".config/direnv"
+    ".config/fish"
+    ".config/systemd"
+    ".cache/fish"
+    ".local/bin"
+    ".local/share/direnv"
+    fishData
+    ".local/share/systemd"
+  ];
+
+  # A writable ephemeral home can retain more state than a read-only home.
   base = [
     "Documents/"
     "Work/"
@@ -14,7 +33,7 @@
     }
     ".local/share/atuin"
     ".local/share/direnv"
-    ".local/share/fish"
+    fishData
     {
       directory = ".ssh";
       mode = "0700";
@@ -37,8 +56,4 @@
       mode = "0700";
     }
   ];
-
-  # tmpfiles entries for parent directories under /home/<user> are
-  # derived from the persisted-paths list in preservation-user.nix.
-  # No need to enumerate them here.
 }

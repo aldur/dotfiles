@@ -10,6 +10,12 @@ let
   # Set the profile in extraSpecialArgs before Nix selects the modules.
   profile = args.profile or "workstation";
   full = profile != "minimal";
+  # The user manager and sshd must use the same path before the first login.
+  authSocket =
+    if builtins.hasAttr config.home.username (args.osConfig.aldur.readOnlyHome.users or { }) then
+      "/run/user/$(${pkgs.coreutils}/bin/id -u)/forwarded-ssh-agent"
+    else
+      "$HOME/.ssh/auth_sock";
   gpgKeys = pkgs.fetchurl {
     url = "https://github.com/aldur.gpg";
     sha256 = "sha256-x1H++Oqax/ZacnsTgurRFWI9I+/E7wb5pj8PXf7fhmw=";
@@ -154,8 +160,8 @@ in
       executable = true;
       text = ''
         #!/bin/sh
-        if [ -n "$SSH_AUTH_SOCK" ] && [ "$SSH_AUTH_SOCK" != "$HOME/.ssh/auth_sock" ]; then
-            ln -sf -- "$SSH_AUTH_SOCK" "$HOME/.ssh/auth_sock"
+        if [ -n "$SSH_AUTH_SOCK" ] && [ "$SSH_AUTH_SOCK" != "${authSocket}" ]; then
+            ${pkgs.coreutils}/bin/ln -sfT -- "$SSH_AUTH_SOCK" "${authSocket}"
         fi
       '';
     };
@@ -183,13 +189,13 @@ in
         # Inside an SSH session, point at the stable symlink that ~/.ssh/rc
         # keeps fresh. Falls through to whatever SSH_AUTH_SOCK was set to
         # (e.g. local yubikey-agent) if the symlink isn't a live socket.
-        if set -q SSH_CONNECTION; and test -S "$HOME/.ssh/auth_sock"
-            set -gx SSH_AUTH_SOCK "$HOME/.ssh/auth_sock"
+        if set -q SSH_CONNECTION; and test -S "${authSocket}"
+            set -gx SSH_AUTH_SOCK "${authSocket}"
         else if set -q TMUX; and not set -q SSH_AUTH_SOCK
             # Panes born under the linger-started tmux server (cold boot)
             # have no SSH context yet; adopt the symlink without a liveness
             # test — it resolves once a forwarded agent connects.
-            set -gx SSH_AUTH_SOCK "$HOME/.ssh/auth_sock"
+            set -gx SSH_AUTH_SOCK "${authSocket}"
         end
 
         # gw completions

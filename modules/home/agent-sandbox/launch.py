@@ -333,8 +333,12 @@ class Policy:
         self.check_state(source, path, kind)
         directory(path)
         private = directory(scratch / "agent")
-        credentials(path, private, AUTH[kind], resources)
+        # A read-only profile has a separate mount for atomic login updates.
+        login = directory(path / ".sandbox-auth") if os.statvfs(path).f_flag & os.ST_RDONLY else path
+        credentials(login, private, AUTH[kind], resources)
         mounts = self.bind(private, path, readonly=False)
+        if kind == "pi" and not self.git_write and not (path / ".git").exists():
+            mounts += self.bind(directory(scratch / "pi-git"), path / ".git")
         for name in HISTORY[kind]:
             mounts += self.bind(directory(path / name), path / name, readonly=False)
 
@@ -445,7 +449,8 @@ class Policy:
                     protect(source)
                 continue
             for name in names:
-                protect(source / name, reserve=True)
+                # Pi uses a private root. Only workspace grants need placeholders.
+                protect(source / name, reserve=(source, destination) not in pi_state)
             # Discover existing nested repositories/instructions without following
             # symlinks or descending into the metadata we are about to protect.
             direnv_stats = [root.stat() for root in self.direnv_roots if root.exists()]

@@ -45,12 +45,7 @@ in
     # already authoritative, and the commit would just fail noisily.
     systemd.suppressedSystemUnits = [ "systemd-machine-id-commit.service" ];
 
-    # NOTE: when /persist is a NixOS fileSystems entry (e.g. its own
-    # btrfs subvolume on bee), the host must set
-    #   fileSystems."/persist".neededForBoot = true;
-    # otherwise preservation's inInitrd files write to the ephemeral
-    # rootfs at /sysroot/persist instead of the persist mount. Set
-    # per-host because crostini's /persist comes from the LXC host
-    # and isn't a NixOS fileSystems entry at all.
+    # If NixOS mounts /persist, set fileSystems."/persist".neededForBoot
+    # to true. The initrd must see the mount before it writes state.
   };
 }

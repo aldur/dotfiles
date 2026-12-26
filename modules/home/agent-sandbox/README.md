@@ -216,7 +216,10 @@ directories persist by default.
 The client and its subprocesses can read and change credentials. The
 launcher seeds `auth.json` or Claude's `.credentials.json` from the host.
 At exit it saves changes in `.agent-sandbox-auth.json` in the agent
-directory. A change to the host login takes priority. Conflicting updates
+directory. On read-only homes, put the login file in the agent directory's
+`.sandbox-auth/` subdirectory. The launcher saves updates there too.
+Only the launcher needs this directory. The sandbox receives a private copy
+of the login file. A change to the host login takes priority. Conflicting updates
 keep the first result and report an error. SIGKILL can lose a refresh. Token rotation can invalidate the host
 login.
 
