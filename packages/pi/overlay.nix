@@ -10,7 +10,7 @@ in
   # Node 24, which strips TS types by default.
   pi-coding-agent = import ../../utils/override-until-upgrade.nix {
     package = unstable.pi-coding-agent;
-    version = "1.10.1";
+    version = "1.11.1";
     note = "Review packages/pi/pi-availability-race.patch. Check if model selection waits for the latest refresh.";
     replacement =
       (unstable.pi-coding-agent.override { inherit (prev) buildNpmPackage; }).overrideAttrs

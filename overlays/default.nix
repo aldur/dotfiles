@@ -15,7 +15,7 @@
     prev.lib.composeManyExtensions overlays final prev
   )
 
-  (import ./direnv { inherit self; })
+  (import ./direnv)
 
   (import ./argc.nix { inherit self; })
   (import ./mlx.nix { nixpkgs = self.inputs.nixpkgs-darwin; })

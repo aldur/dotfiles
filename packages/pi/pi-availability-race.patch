@@ -1,16 +1,10 @@
 --- a/packages/coding-agent/src/core/model-runtime.ts
 +++ b/packages/coding-agent/src/core/model-runtime.ts
-@@ -195,6 +195,7 @@
- 	private availabilityErrorSeq = 0;
- 	private readonly providerAvailabilitySeq = new Map<string, number>();
+@@ -197,2 +197,3 @@
  	private availabilityError: string | undefined;
 +	private latestAvailabilityPass: Promise<void> | undefined;
  	private readonly credentialOperations = new Map<string, Promise<unknown>>();
- 
- 	private constructor(
-@@ -371,19 +372,27 @@
- 		if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
- 	}
+@@ -373,15 +374,23 @@
  
 -	private queueAvailabilityRefresh(signal?: AbortSignal): Promise<void> {
 +	private async queueAvailabilityRefresh(signal?: AbortSignal): Promise<void> {
@@ -36,5 +30,3 @@
 +			pass = this.latestAvailabilityPass!;
 +		}
  	}
- 
- 	private async refreshProviderAvailability(providerId: string, signal: AbortSignal): Promise<void> {

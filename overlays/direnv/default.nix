@@ -1,14 +1,10 @@
-{ self }:
-final: _prev:
-let
-  package = final.callPackage (self.inputs.nixpkgs-unstable + "/pkgs/by-name/di/direnv/package.nix") { };
-in
+final: prev:
 {
   direnv = import ../../utils/override-until-upgrade.nix {
-    inherit package;
+    package = prev.direnv;
     version = "2.39.0";
     note = "Review the local require_allowed fixes against the new direnv release.";
-    replacement = package.overrideAttrs (old: {
+    replacement = prev.direnv.overrideAttrs (old: {
       patches = (old.patches or [ ]) ++ [
         # Propagate checker failures instead of evaluating empty output.
         ./require-allowed-fail-closed.patch
