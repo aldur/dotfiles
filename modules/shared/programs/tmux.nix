@@ -127,8 +127,9 @@ in
     bind-key t display-popup -E -w 95% -h 95% taskmd-ui-popup
     bind-key T clock-mode
 
-    # y to yank in copy mode, remaining in copy mode
+    # Both keys stay in copy mode. Y removes whitespace at both ends.
     bind -T copy-mode-vi y send-keys -X copy-selection
+    bind -T copy-mode-vi Y send-keys -X pipe 'jq -Rsj trim | tmux load-buffer -w -t #{q:client_name} -'
 
     # --- Theming ---
     set -g @tokyo-night-tmux_transparent 1
