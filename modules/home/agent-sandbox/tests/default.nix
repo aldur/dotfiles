@@ -45,7 +45,6 @@ let
   securityProbe = pkgs.replaceVars ./isolation.py {
     inherit seccompProbe;
     gpg = "${pkgs.gnupg}/bin/gpg";
-    bwrap = "${pkgs.bubblewrap}/bin/bwrap";
     bash = "${pkgs.bash}/bin/bash";
   };
 

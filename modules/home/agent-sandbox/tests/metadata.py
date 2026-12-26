@@ -69,27 +69,59 @@ Path('.lazygit.yml').unlink()
 for name in ('.agents', '.codex', '.claude', '.pi'):
     denied(lambda: (Path(name) / 'fixture').write_text('project configuration'))
     denied(lambda: Path(name).rename(name + '-moved'))
-for name in ('AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md', '.mcp.json'):
-    denied(lambda: Path(name).rename('moved'))
-    denied(lambda: Path(name).unlink() if Path(name).is_file() else Path(name).rmdir())
-    if Path(name).is_file():
-        denied(lambda: Path(name).write_text('changed'))
-        Path('instructions.tmp').write_text('changed')
-        denied(lambda: Path('instructions.tmp').replace(name))
-        Path('instructions.tmp').unlink()
-    else:
-        denied(lambda: (Path(name) / 'new').touch())
+for name in ('AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md'):
+    Path('instructions.tmp').write_text('changed')
+    Path('instructions.tmp').replace(name)
+    assert Path(name).read_text() == 'changed'
+    if name != 'AGENTS.md':
+        Path(name).unlink()
+denied(lambda: Path('.mcp.json').rename('moved'))
 Path('file').write_text('edited\\n')
 for args in (['status', '--short'], ['diff'], ['log', '-1', '--oneline']):
     subprocess.run([GIT, *args], check=True, capture_output=True)
 assert subprocess.run([GIT, 'add', 'file'], capture_output=True).returncode != 0
 '''.replace("GIT", repr(git)))
     assert (repo / "file").read_text() == "edited\n"
-    assert (repo / "AGENTS.md").read_text() == "fixture instructions"
+    assert (repo / "AGENTS.md").read_text() == "changed"
     assert not (repo / "CLAUDE.md").exists()
     assert not (repo / "CLAUDE.local.md").exists()
     assert not (repo / ".mcp.json").exists()
     sandbox(repo, "denied(lambda: Path('AGENTS.md').write_text('changed'))", "--ro", str(repo / "AGENTS.md"))
+
+    (repo / "AGENTS.md").write_text("fixture instructions")
+    result = sandbox(repo, "pass", "--git-write", check=False)
+    assert result.returncode and "--no-syd" in result.stderr
+    sandbox(repo, """
+import os, socket, subprocess
+from pathlib import Path
+for root in (Path.cwd(), Path.home() / 'Shared code'):
+    new = root / 'new/tree'
+    new.mkdir(parents=True)
+    file = new / 'source'
+    file.write_text('ok')
+    git = new / '.git'
+    denied(git.mkdir)
+    denied(git.touch)
+    denied(lambda: file.rename(git))
+    denied(lambda: git.symlink_to(file))
+    denied(lambda: git.hardlink_to(file))
+    denied(lambda: os.mkfifo(git))
+    with socket.socket(socket.AF_UNIX) as sock:
+        try:
+            sock.bind(str(git))
+        except OSError as error:
+            assert error.errno in (errno.EACCES, errno.EADDRNOTAVAIL), error
+        else:
+            raise AssertionError('socket at reserved name')
+    assert subprocess.run([GIT, 'init', str(new)], capture_output=True).returncode
+    assert not git.exists()
+    file.unlink()
+    new.rename(new.with_name('moved'))
+    new.with_name('moved').rmdir()
+    (root / 'new').rmdir()
+""".replace("GIT", repr(git)), "--profile", "codex")
+    assert not (repo / 'new').exists()
+    print("passed: Syd reserves new Git names in writable grants", flush=True)
 
     instructions = repo / "docs"
     instructions.mkdir()
@@ -98,7 +130,7 @@ assert subprocess.run([GIT, 'add', 'file'], capture_output=True).returncode != 0
     for link in (lambda path: path.symlink_to("guide.md"), lambda path: os.link(guide, path)):
         path = instructions / "AGENTS.md"
         link(path)
-        result = sandbox(repo, "raise AssertionError('must not run')", check=False)
+        result = sandbox(repo, "raise AssertionError('must not run')", "--no-syd", check=False)
         assert result.returncode and ("symlink" in result.stderr or "hard links" in result.stderr)
         path.unlink()
     (instructions / "AGENTS.md").write_text("nested")
@@ -106,13 +138,13 @@ assert subprocess.run([GIT, 'add', 'file'], capture_output=True).returncode != 0
     sandbox(repo, """
 for name in ('docs/AGENTS.md', 'docs/.mcp.json'):
     denied(lambda: Path(name).write_text('changed'))
-""", "--rw", str(instructions / "AGENTS.md"))
+""", "--no-syd", "--rw", str(instructions / "AGENTS.md"))
     result = sandbox(repo, '''
 import subprocess
 subprocess.run([GIT, 'add', 'file'], check=True)
 subprocess.run([GIT, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'sandbox edit'], check=True)
 denied(lambda: Path('.codex/fixture').write_text('project configuration'))
-'''.replace("GIT", repr(git)), "--git-write")
+'''.replace("GIT", repr(git)), "--no-syd", "--git-write")
     assert "WARNING: --git-write" in result.stderr
 
     sandbox(instructions,
@@ -120,7 +152,7 @@ denied(lambda: Path('.codex/fixture').write_text('project configuration'))
             "--rw", str(repo / ".claude/fixture"))
     # Additional grants and resolved aliases cannot override these restrictions.
     os.link(repo / '.claude/fixture', repo / 'settings-alias')
-    sandbox(repo, "denied(lambda: Path('settings-alias').write_text('changed'))", "--git-write")
+    sandbox(repo, "denied(lambda: Path('settings-alias').write_text('changed'))", "--no-syd", "--git-write")
     (repo / 'settings-alias').unlink()
     sandbox(repo, "denied(lambda: Path('.git/config').write_text('changed'))", "--rw", str(repo / ".git"))
     os.link(repo / '.git/config', repo / 'git-config-alias')
@@ -129,12 +161,14 @@ denied(lambda: Path('.codex/fixture').write_text('project configuration'))
     alias = base / "git-alias"
     alias.symlink_to(repo / ".git")
     sandbox(repo, f"denied(lambda: Path({str(alias / 'config')!r}).write_text('changed'))", "--rw", str(alias))
-    sandbox(repo, "denied(lambda: Path('.git/config').write_text('changed'))", "--git-write", "--ro", str(repo / ".git"))
+    sandbox(repo, "denied(lambda: Path('.git/config').write_text('changed'))", "--no-syd", "--git-write", "--ro", str(repo / ".git"))
 
     # Worktrees need both the gitdir target and its common directory to read Git.
     worktree = base / "worktree"
     call([git, "-C", str(repo), "worktree", "add", "--quiet", "--detach", str(worktree)])
     gitdir = Path((worktree / ".git").read_text().strip().removeprefix("gitdir: "))
+    result = sandbox(worktree, "raise AssertionError('must not run')", check=False)
+    assert result.returncode and 'Git metadata outside grants' in result.stderr
     sandbox(worktree, f'''
 import subprocess
 subprocess.run([{git!r}, 'status', '--short'], check=True)
@@ -142,22 +176,31 @@ subprocess.run([{git!r}, 'log', '-1', '--oneline'], check=True)
 denied(lambda: Path('.git').write_text('changed'))
 denied(lambda: Path({str(gitdir / 'HEAD')!r}).write_text('changed'))
 denied(lambda: Path({str(repo / '.git/config')!r}).write_text('changed'))
-''', "--rw", str(repo / ".git/hooks"))
-    sandbox(worktree, f"import subprocess; Path('file').write_text('worktree edit'); subprocess.run([{git!r}, 'add', 'file'], check=True)", "--git-write")
+''', "--rw", str(repo / ".git/hooks"), "--ro", str(repo / ".git"))
+    sandbox(worktree, f"import subprocess; Path('file').write_text('worktree edit'); subprocess.run([{git!r}, 'add', 'file'], check=True)", "--no-syd", "--git-write", "--rw", str(repo / ".git"))
 
     # Nested repositories and submodules, plus launching below a repository root.
-    nested = repo / "nested"
+    nested = repo / "deps/nested"
     repository(nested)
+    os.link(nested / ".git/config", repo / "alias")
+    sandbox(repo, """
+assert not list(Path('deps/nested').iterdir())
+denied(lambda: Path('deps/nested/file').touch())
+denied(lambda: Path('deps').rename('changed'))
+denied(lambda: Path('alias').write_text('changed'))
+""")
+    (repo / "alias").unlink()
     sandbox(repo, '''
 import subprocess
-denied(lambda: Path('nested/.git/config').write_text('changed'))
-denied(lambda: Path('nested/.claude/settings.json').touch())
-denied(lambda: Path('nested/AGENTS.md').rmdir())
-assert not subprocess.check_output([GIT, '-C', 'nested', 'status', '--porcelain'])
-'''.replace("GIT", repr(git)))
+denied(lambda: Path('deps/nested/.git/config').write_text('changed'))
+denied(lambda: Path('deps/nested/.claude/settings.json').touch())
+denied(lambda: Path('deps/nested').rename('deps/replaced'))
+denied(lambda: Path('deps').rename('changed'))
+assert not subprocess.check_output([GIT, '-C', 'deps/nested', 'status', '--porcelain'])
+'''.replace("GIT", repr(git)), "--rw", str(nested))
     assert not (nested / 'AGENTS.md').exists()
     call([git, "-C", str(repo), "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", str(nested), "module"])
-    sandbox(repo / "module", f"import subprocess; subprocess.run([{git!r}, 'status', '--short'], check=True); denied(lambda: Path('.git').unlink())")
+    sandbox(repo / "module", f"import subprocess; subprocess.run([{git!r}, 'status', '--short'], check=True); denied(lambda: Path('.git').unlink())", '--ro', str(repo / '.git/modules/module'))
     subdir = repo / "src"
     subdir.mkdir()
     sandbox(subdir, f"import subprocess; subprocess.run([{git!r}, 'log', '-1'], check=True); denied(lambda: Path({str(repo / '.git/config')!r}).write_text('changed')); assert not Path({str(repo / 'file')!r}).exists()")
@@ -180,7 +223,7 @@ assert not subprocess.check_output([GIT, '-C', 'nested', 'status', '--porcelain'
     (outside / "guide.md").write_text("unrelated fixture")
     for name in ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"):
         instruction = instruction_repo / name
-        for git_options in ((), ("--git-write",)):
+        for git_options in ((), ("--no-syd", "--git-write")):
             instruction.symlink_to(outside / "guide.md")
             result = sandbox(child, "raise AssertionError('must not run')",
                              "--ro", str(allowed), *git_options, check=False)
@@ -238,7 +281,7 @@ assert not subprocess.check_output([GIT, '-C', 'nested', 'status', '--porcelain'
         (worktree / ".git").write_text(f"gitdir: {target}\n")
     policy = Policy(Path.home(), False)
     try:
-        mounts = policy.metadata([(stale, stale)], [])
+        mounts = policy.metadata([(stale, stale)], [(path, path) for path in (external, stale / "removed", stale / "external")])
         for path in (stale / "removed/.git", stale / "external/.git", external):
             assert mounts[mounts.index(str(path)) - 2] == "--ro-bind-fd"
     finally:
@@ -250,7 +293,7 @@ assert not subprocess.check_output([GIT, '-C', 'nested', 'status', '--porcelain'
     churn = base / "churn"
     walk = os.walk
 
-    def scan(trigger, change):
+    def scan(trigger, change, grant_tree=False):
         if churn.exists():
             shutil.rmtree(churn)
         (churn / "tree/.git").mkdir(parents=True)
@@ -258,14 +301,14 @@ assert not subprocess.check_output([GIT, '-C', 'nested', 'status', '--porcelain'
 
         def changing_walk(top, *args, **kwargs):
             for entry in walk(top, *args, **kwargs):
-                if Path(entry[0]) == trigger:
+                if top == churn and Path(entry[0]) == trigger:
                     change()
                 yield entry
 
         os.walk = changing_walk
         policy = Policy(Path.home(), False)
         try:
-            return policy.metadata([(churn, churn)], [])
+            return policy.metadata([(churn, churn)], [(tree, tree)] if grant_tree else [])
         finally:
             os.walk = walk
             policy.close()
@@ -276,7 +319,7 @@ assert not subprocess.check_output([GIT, '-C', 'nested', 'status', '--porcelain'
         (tree, lambda: (tree / "file").unlink(), tree / ".git"),
         (tree, lambda: shutil.rmtree(tree), churn / ".git"),
     ):
-        assert str(kept) in scan(trigger, change)
+        assert str(kept) in scan(trigger, change, kept == tree / ".git")
     # A replaced entry and a removed grant still fail closed.
     for trigger, change, error, message in (
         (tree, lambda: (shutil.rmtree(tree / ".git"), (tree / ".git").symlink_to(repo / ".git")),
@@ -284,7 +327,7 @@ assert not subprocess.check_output([GIT, '-C', 'nested', 'status', '--porcelain'
         (churn, lambda: shutil.rmtree(churn), FileNotFoundError, repr(str(churn))),
     ):
         try:
-            scan(trigger, change)
+            scan(trigger, change, trigger == tree)
         except error as raised:
             assert message in str(raised), raised
         else:
@@ -393,7 +436,8 @@ with sqlite3.connect(root / 'fixture.sqlite') as db:
     db.execute("INSERT INTO fixture VALUES ('A')")
 assert not (root / 'bin/tool').exists()
 ''', '--profile', kind)
-        assert (host / 'sessions/thread').read_text() == 'A session'
+        assert not (host / 'sessions/thread').exists()
+        sandbox(repo, f"assert (Path.home() / '.{kind}/sessions/thread').read_text() == 'A session'", '--profile', kind)
         assert json.loads((host / auth_name).read_text()) == {'token': 'fixture'}
         assert (host / '.agent-sandbox-auth.json').stat().st_mode & 0o777 == 0o600
         assert not (host / 'future-client-state').exists()
@@ -408,7 +452,7 @@ assert json.loads((root / {auth_name!r}).read_text())['token'] == 'refresh'
 import json
 root = Path.home() / '.{kind}'
 assert json.loads((root / {auth_name!r}).read_text())['token'] == 'renewed-on-host'
-assert (root / 'sessions/thread').read_text() == 'A session'
+assert not (root / 'sessions/thread').exists()
 assert not (root / 'fixture.sqlite').exists()
 assert not (root / 'hooks/test').exists()
 ''', '--profile', kind)
@@ -434,12 +478,12 @@ subprocess.run([{git!r}, 'status', '--short'], check=True)
 subprocess.run([{git!r}, 'log', '-1', '--oneline'], check=True)
 denied(lambda: Path({str(managed_worktree / '.git')!r}).write_text('changed'))
 denied(lambda: Path({str(repo / '.git/config')!r}).write_text('changed'))
-''', *options)
+''', '--ro', str(repo / '.git'), *options)
                 assert (workspace / 'edit').read_text() == 'worktree edit'
         sandbox(repo, f"Path({str(managed_worktree / 'file')!r}).write_text('explicit grant')",
-                '--rw', str(managed_worktree))
+                '--rw', str(managed_worktree), '--ro', str(repo / '.git'))
         sandbox(managed_worktree, f"import subprocess; subprocess.run([{git!r}, 'add', 'file'], check=True)",
-                '--profile', kind, '--git-write')
+                '--profile', kind, '--no-syd', '--git-write', '--rw', str(repo / '.git'))
 
         lookalike = state / 'worktrees-other'
         lookalike.mkdir(exist_ok=True)
@@ -462,7 +506,7 @@ Path('edit').write_text('alias edit')
 subprocess.run([{git!r}, 'status', '--short'], check=True)
 denied(lambda: Path('.git').write_text('changed'))
 denied(lambda: Path({str(managed_worktree / '.git')!r}).write_text('changed'))
-''', '--profile', kind)
+''', '--profile', kind, '--ro', str(repo / '.git'))
             assert (managed_worktree / 'edit').read_text() == 'alias edit'
         print(f'passed: {kind} worktree grants and state boundaries', flush=True)
 
@@ -575,4 +619,4 @@ assert json.loads(token.read_text()) == {'token': 'rotated'}
 token.unlink()
 """, "--profile", "codex")
     sandbox(empty, "assert not (Path.home() / '.codex/auth.json').exists()", "--profile", "codex")
-    print('passed: private settings, shared history and concurrency', flush=True)
+    print('passed: private settings, workspace history and concurrency', flush=True)

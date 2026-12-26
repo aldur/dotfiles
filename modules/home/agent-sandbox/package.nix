@@ -144,6 +144,8 @@ let
     sandbox_shell=${lib.escapeShellArg "${if privateStore then pkgs.bashInteractive else pkgs.bash}/bin/bash"}
     sandbox_env=${lib.escapeShellArg "${pkgs.coreutils}/bin/env"}
     sandbox_python=${lib.escapeShellArg "${python}/bin/python3"}
+    sandbox_nix=${pkgs.nix}/bin/nix
+    sandbox_syd=${pkgs.sydbox}/bin/syd
     sandbox_bwrap=${lib.escapeShellArg "${pkgs.bubblewrap}/bin/bwrap"}
     sandbox_pasta=${lib.escapeShellArg "${passt}/bin/pasta"}
     sandbox_nft=${pkgs.nftables}/bin/nft

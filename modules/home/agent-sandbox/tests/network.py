@@ -242,21 +242,62 @@ def main():
         fetch("public-restart", "fixture.test", True)
 
         # Reuse the VM store without exposing the daemon or publishing outputs.
-        sandbox = [wrapper, "--network", "private", "--profile", "offline",
-                   "--workspace", "/home/tester/check", "--"]
+        checkout = Path("/home/tester/check")
+        sandbox = [wrapper, "--network", "private", "--profile", "offline", "--workspace"]
         assert Path("/nix/var/nix/daemon-socket/socket").is_socket()
-        def local(*args):
-            return subprocess.check_output(sandbox + list(args), env=env, preexec_fn=user,
+        def local(*args, workspace=checkout):
+            return subprocess.check_output([*sandbox, workspace, "--", *args], env=env, preexec_fn=user,
                                            text=True, timeout=30).strip()
-        assert local("sh", "-ec", 'test ! -e /nix/var/nix/daemon-socket/socket; echo "$NIX_REMOTE"') == "local"
+        assert local("sh", "-ec", 'test ! -e /nix/var/nix/daemon-socket/socket; echo "$NIX_REMOTE"') == "unix:///run/agent-nix.sock"
+        assert json.loads(local("nix", "store", "info", "--json"))["trusted"] is False
         existing = str(Path(sys.executable).resolve().parents[1])
         assert local("nix", "path-info", "--offline", existing) == existing
         expr = """derivation { name = "agent-local"; system = builtins.currentSystem;
-                  builder = "/bin/sh"; args = [ "-c" "echo private > $out" ]; }"""
-        output = local("sh", "-ec", 'out=$(nix build --offline --impure --no-link --print-out-paths --expr "$1"); '
-                       'test "$(cat "$out")" = private; echo "$out"', "test", expr)
+                  requiredSystemFeatures = [ "nixos-test" "big-parallel" ];
+                  builder = "/bin/sh"; args = [ "-ec" "
+                    test ! -e /home/tester/check
+                    test ! -e /run/agent-nix.sock
+                    test ! -e /etc/nix/nix.conf
+                    test ! -e /build-store
+                    echo private-$RANDOM$RANDOM$RANDOM > $out
+                  " ]; }"""
+        (checkout / "flake.nix").write_text(
+            '{ outputs = { self }: { packages.${builtins.currentSystem}.default = ' + expr + '; }; }'
+        )
+        for args in (["init", "-q"], ["add", "flake.nix"],
+                     ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"]):
+            subprocess.run(["git", *args], cwd=checkout, env=env, preexec_fn=user, check=True)
+        # A new random value distinguishes a rebuild from reuse of the same store path.
+        build = ["sh", "-ec", 'out=$(nix build --offline --impure --no-link --print-out-paths "$@"); cat "$out"', "test"]
+        with subprocess.Popen([*sandbox, checkout, "--", *build, "."], env=env, preexec_fn=user,
+                              text=True, stdout=subprocess.PIPE) as peer:
+            output, value = local("sh", "-ec", 'out=$(nix build --offline --impure --print-out-paths .); '
+                                  'test ! -e /build-store; '
+                                  'if touch /nix/store/agent-marker; then exit 1; fi; '
+                                  'mkdir new; if mkdir new/.git; then exit 1; fi; echo "$out"; cat result').splitlines()
+            assert value.startswith("private-")
+            assert peer.communicate(timeout=30)[0].strip() == value and peer.returncode == 0
+        local(sys.executable, "-c", "import os; os.mkdir('new/sub'); os.rename('new/sub', 'moved')")
+        assert (checkout / "moved").is_dir()
+        assert (checkout / "result").readlink() == Path(output)
+        (checkout / "result").unlink()
         assert output.startswith("/nix/store/") and not Path(output).exists()
         local("test", "!", "-e", output)
+        assert local(*build, ".") == value
+        other = Path("/home/tester/other")
+        other.mkdir()
+        os.chown(other, 1000, 100)
+        # A second workspace can reuse the output without a builder or network.
+        assert local("sh", "-ec", 'nix build --option substitute true --builders "" -j0 --no-link --impure --expr "$2"; '
+                     'cat "$1"', "test", output, expr, workspace=other) == value
+        assert subprocess.check_output([*sandbox, other, "--rw", checkout, "--", *build, "--expr", expr],
+                                       env=env, preexec_fn=user, text=True, timeout=30).strip() == value
+        cache = Path("/home/tester/.cache/nix/agent-sandbox")
+        assert (cache / output.lstrip("/")).read_text().strip() == value
+        for grant in ("--ro", "--rw"):
+            refused = subprocess.run([*sandbox, checkout, grant, str(cache), "--", "true"],
+                                     env=env, preexec_fn=user, text=True, capture_output=True, timeout=20)
+            assert refused.returncode and "cannot grant the agent Nix store" in refused.stderr
         for mode, profile, hostname in [
             ("private", "codex", "api.openai.com"),
             ("internet", "offline", "api.openai.com"),

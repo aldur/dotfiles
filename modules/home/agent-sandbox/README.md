@@ -18,7 +18,8 @@ agent-sandbox --workspace ~/Work/project --ro ~/Documents/reference --rw ~/Work/
 | `--ro PATH` | Also mount this file or directory, read-only. Repeatable. |
 | `--rw PATH` | Also mount this file or directory, writable. Repeatable. |
 | `--env NAME` | Also pass this environment variable. Repeatable. |
-| `--git-write` | Let the command write Git metadata for this launch. Prints a warning. |
+| `--no-syd` | Disable Syd for one launch. This permits new nested repositories. |
+| `--no-syd --git-write` | Also permit changes to existing Git metadata. |
 | `--kvm` | Forward `/dev/kvm` for hardware-accelerated VMs, including NixOS test drivers. |
 | `--tun` | Forward `/dev/net/tun` for nested private networks. |
 | `--vsock` | Forward `/dev/vhost-vsock` for VM communication. |
@@ -106,8 +107,8 @@ Treat the workspace and session history as untrusted. Stop writers and
 review the source before host execution. For unfamiliar code, run
 `agent-sandbox -- bash` without an agent profile.
 
-The sandbox trusts the kernel, `bubblewrap`, the launcher and the other host
-processes. Each extra grant and `--git-write` makes the protection weaker.
+The sandbox trusts the kernel, Bubblewrap, Syd, Nix, the launcher and other
+host processes. Extra grants and the two Git exceptions reduce protection.
 
 ## What the command sees
 
@@ -129,18 +130,21 @@ processes. Each extra grant and `--git-write` makes the protection weaker.
   `HOME`, `TMPDIR`, `XDG_*`, `SHELL` and `GNUPGHOME` point into the sandbox.
   Bubblewrap itself starts with an empty environment, so its PID-1 supervisor
   does not expose inherited host variables through `/proc/1/environ`.
-- **Nix.** The host daemon socket stays outside. On hosts with a Nix store
-  database, the launcher copies the database and mounts a private writable
-  overlay on the store. Builds use the sandbox network policy. New paths
-  and logs disappear at exit. Use `nix build --no-link` to avoid stale links.
-  Host garbage collection can remove inputs during a session. Without a
-  database the store is read-only.
+- **Nix.** With a store database, a separate unprivileged Nix daemon runs
+  for this launch. It has a private copy of the database, a writable store
+  overlay and the same network policy. It cannot see the workspace. The
+  client sends inputs through `/run/agent-nix.sock` and reads the store.
+  The host daemon socket stays outside. Builds use the Nix sandbox.
+  Use `nix build --no-link` to avoid stale links on the host.
+  Host garbage collection can remove inputs during a session.
+  Without a database, only the read-only store is available.
 - **Services.** A session bus proxy that reaches only the listed bus names
   (`extraDbusTalk`). Selected sockets from the runtime directory
   (`extraRuntimeDirAllowlist`).
   The Docker socket when enabled (`allowDocker` or `--docker`).
-- **Isolation.** Own user, PID, IPC and UTS namespaces. No capabilities. A
-  seccomp filter denies terminal input injection, foreground-terminal
+- **Isolation.** Own user, PID, IPC and UTS namespaces. Syd uses
+  `CAP_SYS_PTRACE` in the private user namespace. The client has no
+  effective capabilities. A seccomp filter denies terminal input injection, foreground-terminal
   reassignment and operations on the inherited process group. The command
   keeps the controlling terminal, so it receives `SIGWINCH` on resize. Open
   files of the parent shell are closed. The sandbox stops when the launcher
@@ -149,32 +153,36 @@ processes. Each extra grant and `--git-write` makes the protection weaker.
   `--network host` shares the host network. The network supervisor stops
   the helper and its children when the launcher exits.
 
-## Nix daemon follow-up
+## Nix build reuse
 
-When the host firewall uses nftables, replace the separate
-[daemon rules](../../nixos/nix-daemon-firewall.nix) with `nix.firewall`.
-Test DNS, local address filtering and daemon restarts. Before sharing
-the socket, restrict garbage collection and root access, and preserve
-the network policy of each profile.
+All workspaces for one user share a Nix build store at
+`~/.cache/nix/agent-sandbox`. The `--rw` and `--ro` grants do not change
+the store. Agents can reuse outputs offline. Other projects can read
+sources and outputs in the store. Session history stays separate.
+
+Each launch has a private daemon and a temporary store overlay. Only
+the private daemon trusts unsigned outputs from the shared store.
+Builds in the overlay and evaluations with `--store-seed` do not add
+outputs to the shared store.
+
+Host garbage collection skips this store. To clear it, stop all agents
+and remove `~/.cache/nix/agent-sandbox`.
 
 ## Protected Git metadata
 
-The launcher mounts existing Git metadata read-only:
+Syd blocks writes to `.git` at any depth, including new names. Bubblewrap
+mounts existing metadata and hard links read-only. The launcher reserves
+missing names at grant roots until the last sandbox exits.
 
-- at the root of each writable grant and in each nested repository,
-- in worktrees and submodules, through the `gitdir:` pointer,
-- through hard links, so a second name for the same file is protected too.
+Nested repositories and submodules appear empty. Use `--ro DIR` or
+`--rw DIR` to include one. A Git pointer cannot add a mount. For linked
+worktrees, grant the common Git directory with `--ro /path/to/repo/.git`.
 
-When one of these files does not exist, the launcher creates an empty
-placeholder, so the agent cannot create it. The placeholder is removed when
-the last sandbox that uses it exits.
-
-`--git-write` disables this protection for one launch. `--rw .git` does not.
-
-An agent can create a new nested repository. The Linux home session
-disables Git hooks and file system monitors even if a repository enables
-them. Other repository settings still apply. Review new repositories before
-you use host tools in them.
+Syd requires a fixed filesystem root. Use `--no-syd` only for trusted tools
+that must change it, such as a second Bubblewrap. Nix builds need no
+exception. If Syd cannot start, the launch fails. Use `--no-syd --git-write`
+to permit writes to existing Git metadata, including hooks and configuration.
+The Linux home session overrides Git hooks and file system monitors.
 
 The shared Lazygit package ignores automatically discovered repository and
 parent-directory configuration (`.lazygit.yml` and `.git/lazygit.yml`). User
@@ -186,10 +194,12 @@ this protection. See [the patch](../../../overlays/overrides/lazygit-user-config
 
 ## Project configuration
 
-The sandbox mounts existing agent instructions and configuration read-only.
-This includes `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`,
-`.mcp.json`, `.agents`, `.claude`, `.codex` and `.pi`. Neither `--rw` nor
-`--git-write` permits edits. Change these paths outside the sandbox.
+Agents can edit `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` and
+`CLAUDE.local.md` in the workspace. Use `--ro PATH` to protect a file.
+With `--no-syd`, these files have the same protection as project settings.
+
+The sandbox protects `.mcp.json`, `.agents`, `.claude`, `.codex` and `.pi`
+from writes.
 
 At each writable directory root and nested Git repository, the launcher
 reserves missing names with empty directories until the last launch exits.
@@ -212,6 +222,10 @@ directories persist by default.
 - Claude uses `~/.claude/{sessions,projects}`. The launcher disables auto
   memory because Claude stores it under `projects`.
 - Pi uses `sessions` under `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
+
+Each host directory has a subdirectory per workspace. Its name is the
+SHA-256 hash of the resolved workspace path. The client sees only that
+subdirectory. Old unscoped sessions stay on disk outside the sandbox.
 
 The client and its subprocesses can read and change credentials. The
 launcher seeds `auth.json` or Claude's `.credentials.json` from the host.
@@ -254,7 +268,8 @@ after real model turns against a local provider. Review new paths in
 in [launch.py](launch.py) if a later launch needs the data.
 
 `agent-sandbox-network` runs in a disposable VM, with software emulation when
-KVM is unavailable. It checks a host-loopback DNS resolver, outbound HTTP to
+KVM is unavailable. It checks concurrent Nix builds and reuse across projects.
+It checks DNS, outbound HTTP to
 a separate network, port isolation, an allowed Unix activity socket, exit
 status, and cleanup after normal exit, TERM and KILL. It uses no public
 endpoint. Test application hooks separately on each host.

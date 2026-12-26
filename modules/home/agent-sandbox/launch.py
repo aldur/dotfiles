@@ -8,6 +8,7 @@ import hashlib
 import http.client
 import json
 import os
+import resource
 from pathlib import Path
 import signal
 import socket
@@ -25,7 +26,7 @@ BROAD_PATHS = {Path(path) for path in (
 PROJECT_DIRS = (".agents", ".claude", ".codex", ".pi")
 DIRECTORIES = (".git", *PROJECT_DIRS)
 INSTRUCTION_FILES = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md")
-PROJECT_CONTROLS = (*PROJECT_DIRS, *INSTRUCTION_FILES, ".mcp.json")
+PROJECT_CONTROLS = (*PROJECT_DIRS, ".mcp.json")
 # Only these directories are shared with the host client.
 HISTORY = {
     "codex": ("sessions", "archived_sessions"),
@@ -225,15 +226,19 @@ def credentials(host, private, name, resources):
 
 
 class Policy:
-    def __init__(self, home, git_write):
+    def __init__(self, home, git_write, syd=False):
         self.home = home
         resolved = home.resolve(strict=True)
         self.broad_paths = BROAD_PATHS.union((home, *home.parents, resolved, *resolved.parents))
         self.git_write = git_write
+        self.controls = PROJECT_CONTROLS if syd else (*PROJECT_CONTROLS, *INSTRUCTION_FILES)
         self.state_aliases = set()
+        self.ancestors = set()
         self.state_roots = [
             (kind, home / name) for kind, names in AGENT_STATE.items() for name in names
         ]
+        self.build_store = home / ".cache/nix/agent-sandbox"
+        self.state_roots.append(("nix", self.build_store))
         self.pi_dir = None
         if custom := os.environ.get(PI_DIR_ENV):
             # Resolve relative paths before Bubblewrap changes the workspace.
@@ -302,6 +307,8 @@ class Policy:
             fail(f"path does not exist: {path}")
         if path in self.broad_paths or source in self.broad_paths:
             fail(f"refusing broad filesystem grant: {path}")
+        if within(source, self.build_store) or within(self.build_store, source):
+            fail(f"cannot grant the agent Nix store: {path}")
         return source, path
 
     def check_state(self, source, destination, profile="", mounted=()):
@@ -324,7 +331,7 @@ class Policy:
             if within(source, state_root) or within(state_root, source):
                 fail(f"agent state must use --profile, not a writable grant: {destination}")
 
-    def agent_state(self, kind, override, managed, scratch, resources):
+    def agent_state(self, kind, override, managed, scratch, resources, workspace):
         if not kind:
             return []
         relative = AGENT_STATE[kind][0]
@@ -337,10 +344,11 @@ class Policy:
         login = directory(path / ".sandbox-auth") if os.statvfs(path).f_flag & os.ST_RDONLY else path
         credentials(login, private, AUTH[kind], resources)
         mounts = self.bind(private, path, readonly=False)
-        if kind == "pi" and not self.git_write and not (path / ".git").exists():
+        if kind == "pi" and not self.git_write:
             mounts += self.bind(directory(scratch / "pi-git"), path / ".git")
+        key = hashlib.sha256(os.fsencode(workspace)).hexdigest()
         for name in HISTORY[kind]:
-            mounts += self.bind(directory(path / name), path / name, readonly=False)
+            mounts += self.bind(directory(path / name / key), path / name, readonly=False)
 
         # Only the Nix generation supplies configuration. Never enumerate
         # an existing user directory to decide which files to trust.
@@ -362,12 +370,15 @@ class Policy:
             for state in pair:
                 if within(path, state / "worktrees"):
                     path = path.relative_to(state)
-        return path.name in PROJECT_CONTROLS or any(part in PROJECT_DIRS for part in path.parts)
+        return path.name in self.controls or any(part in PROJECT_DIRS for part in path.parts)
 
     def metadata(self, writable, readonly, pi_state=()):
         for source, destination in writable:
             self.check_state(source, destination, mounted=pi_state)
-        writable = [*writable, *pi_state]
+        for source, destination in (*writable, *readonly):
+            for root, grant in writable:
+                if within(destination, grant) and not within(source, root):
+                    fail(f"grant crosses a symlink outside {grant}: {destination}")
         # Snapshot caller grants: automatically discovered files must not become
         # authority for further instruction-file symlinks.
         admitted_roots = tuple(root for root, _ in (*writable, *readonly))
@@ -375,6 +386,7 @@ class Policy:
         protected = set()
         git_dirs = set()
         hardlinks = {}
+        hidden = {}
 
         def walk_error(error, root):
             # Other processes can remove entries while the walk runs. A
@@ -403,6 +415,8 @@ class Policy:
                 except FileNotFoundError:
                     # A worktree can outlive its temporary repository.
                     return None
+                if not any(within(target, root) for root in admitted_roots):
+                    fail(f"Git metadata outside grants: {target} (grant it with --ro)")
                 if within(self.home.resolve(), target) or target in (Path("/tmp"), Path("/run"), Path("/persist")):
                     fail(f"refusing broad Git directory pointer: {path}")
                 if not target.is_dir() or not (target / "HEAD").is_file():
@@ -436,9 +450,8 @@ class Policy:
             managed = self.reservations.root
             if within(source, managed) or within(managed, source):
                 fail(f"cannot grant sandbox lifecycle state: {destination}")
-            controls = () if (source, destination) in pi_state else PROJECT_CONTROLS
-            names = (*git, *controls)
-            if controls and any(self.project_control(path) for path in (source, destination)):
+            names = (*git, *self.controls)
+            if any(self.project_control(path) for path in (source, destination)):
                 protect(source)
                 continue
             if not source.is_dir():
@@ -449,8 +462,7 @@ class Policy:
                     protect(source)
                 continue
             for name in names:
-                # Pi uses a private root. Only workspace grants need placeholders.
-                protect(source / name, reserve=(source, destination) not in pi_state)
+                protect(source / name, reserve=True)
             # Discover existing nested repositories/instructions without following
             # symlinks or descending into the metadata we are about to protect.
             direnv_stats = [root.stat() for root in self.direnv_roots if root.exists()]
@@ -458,6 +470,9 @@ class Policy:
                 source, followlinks=False, onerror=lambda error: walk_error(error, source)
             ):
                 parent = Path(directory_name)
+                if (parent, parent) in pi_state:
+                    dirs.clear()
+                    continue
                 try:
                     info = os.stat(directory_name)
                 except FileNotFoundError as error:
@@ -466,13 +481,23 @@ class Policy:
                     continue
                 if any(os.path.samestat(info, root) for root in direnv_stats):
                     fail(f"writable grant includes host direnv state: {destination}")
+                if parent != source and (".git" in dirs or ".git" in files):
+                    # The repository mount alone does not pin its ancestors.
+                    pinned = parent.parent
+                    while pinned != source:
+                        self.ancestors.add((pinned, destination / pinned.relative_to(source)))
+                        pinned = pinned.parent
+                    if parent not in admitted_roots:
+                        hidden[destination / parent.relative_to(source)] = parent
+                        dirs.clear()
+                        continue
                 for name in names:
                     if name in dirs or name in files:
                         protect(parent / name)
                 if ".git" in dirs or ".git" in files:
                     git_pointer(parent / ".git")
                     if parent != source:
-                        for name in controls:
+                        for name in self.controls:
                             protect(parent / name, reserve=True)
                 dirs[:] = [name for name in dirs if name not in DIRECTORIES]
             # A command launched in a subdirectory still needs the parent's Git
@@ -514,7 +539,7 @@ class Policy:
         # OverlayFS can report different devices for a file and its parent.
         # Compare file identities only when protected files have multiple links.
         linked = set()
-        for root in list(restrictions):
+        for root in restrictions.union(hidden.values()):
             if root.is_dir():
                 entries = (
                     os.path.join(parent, name)
@@ -572,12 +597,71 @@ class Policy:
             if source == destination and destination in destinations:
                 continue
             mounts += self.bind(source, destination)
+        for path in sorted(hidden):
+            mounts += ["--tmpfs", str(path), "--remount-ro", str(path)]
         return mounts
 
     def close(self):
         self.reservations.close()
         for fd in self.fds:
             os.close(fd)
+
+
+def start_daemon(resources, options, mounts, root, system, build_store):
+    # The daemon and agent have separate roots and PID namespaces. Only
+    # the daemon can write the overlay. It cannot see the workspace.
+    # Nix locks outputs in the shared store across concurrent launches.
+    # Only the daemon can use this store. Seeded evaluations stay disposable.
+    builder = []
+    if not options.store_seed:
+        builder = ["--bind", directory(build_store), "/build-store"]
+    address = root / "socket"
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(address))
+        listener.listen()
+        # Bubblewrap consumes its filter. Open an independent file description.
+        with open("/proc/self/fd/3", "rb") as seccomp:
+            command = [
+                mounts[0], "--die-with-parent", "--unshare-user", "--unshare-pid",
+                "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL",
+                "--seccomp", str(seccomp.fileno()), "--tmpfs", "/", "--dev", "/dev",
+                "--proc", "/proc", "--tmpfs", "/tmp", "--chdir", "/tmp",
+                "--setenv", "HOME", "/tmp", "--symlink", options.store_shell, "/bin/sh",
+                "--bind", root / "store", "/nix/store",
+                "--bind", root / "state", "/nix/var/nix",
+                "--bind", directory(root / "logs"), "/nix/var/log/nix",
+                "--ro-bind", root / "nix.conf", "/etc/nix/nix.conf",
+                *system, *builder,
+                # Use Nix socket activation so clients can connect immediately.
+                "--", "/bin/sh", "-ec",
+                """
+                if test -d /build-store; then
+                    # The pinned host shell can have an unsigned local build.
+                    "$1" --quiet copy --offline --no-check-sigs --from local --to /build-store "$3"
+                    features=$("$1" --offline config show system-features)
+                    jobs=$("$1" --offline config show max-jobs)
+                    # Check this builder for outputs before fetching build inputs.
+                    store=local?root=/build-store
+                    export NIX_CONFIG="builders = $store - - $jobs 1 ${features// /,}
+extra-substituters = $store&priority=1&trusted=true"
+                fi
+                export LISTEN_PID=$$ LISTEN_FDS=1
+                exec "$1" --quiet daemon --extra-experimental-features daemon-trust-override --force-untrusted 3<&"$2"
+                """,
+                "agent-nix", options.nix, str(listener.fileno()), Path(options.store_shell).parents[1],
+            ]
+            if "--unshare-net" in mounts:
+                command.insert(1, "--unshare-net")
+            daemon = resources.enter_context(subprocess.Popen(
+                command, env={}, pass_fds=(listener.fileno(), seccomp.fileno()),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            ))
+            resources.callback(daemon.terminate)
+    return [
+        "--ro-bind", str(root / "store"), "/nix/store",
+        "--ro-bind", str(address), "/run/agent-nix.sock",
+        "--ro-bind", str(root / "nix.conf"), "/etc/nix/nix.conf",
+    ]
 
 
 def main(resources):
@@ -587,6 +671,7 @@ def main(resources):
     parser.add_argument("--state-kind", choices=("", *AGENT_STATE), required=True)
     parser.add_argument("--managed-home", type=Path)
     parser.add_argument("--state-dir-env", choices=("", PI_DIR_ENV), default="")
+    parser.add_argument("--syd", action="store_true")
     parser.add_argument("--git-write", choices=("0", "1"), required=True)
     parser.add_argument("--docker-socket", type=Path)
     parser.add_argument("--system", type=Path, action="append", default=[])
@@ -598,13 +683,15 @@ def main(resources):
     parser.add_argument("--resolv-conf", type=Path)
     parser.add_argument("--store-seed", type=Path)
     parser.add_argument("--store-shell")
+    parser.add_argument("--nix")
+    parser.add_argument("--scratch", type=Path)
     options, command = parser.parse_known_args()
     command = command[1:]
     separator = command.index("--")
     mounts, child = command[:separator], command[separator:]
     if options.git_write == "1":
         print("agent-sandbox: WARNING: --git-write permits repository metadata, hooks and configuration writes.", file=sys.stderr)
-    policy = Policy(options.home, options.git_write == "1")
+    policy = Policy(options.home, options.git_write == "1", options.syd)
     process = None
 
     def interrupted(signum, _frame):
@@ -621,7 +708,18 @@ def main(resources):
             raise OSError(ctypes.get_errno(), "cannot set parent death signal")
         if os.getppid() != parent:
             interrupted(signal.SIGTERM, None)
-        scratch = policy.reservations.scratch(resources)
+        scratch = options.scratch or policy.reservations.scratch(resources)
+        if options.store_shell and not options.scratch:
+            # Mount the overlay once before the two sandboxes split.
+            root = directory(scratch / "nix")
+            seed = options.store_seed.resolve(strict=True) if options.store_seed else Path("/")
+            process = subprocess.Popen([
+                mounts[0], "--die-with-parent", "--unshare-user", "--dev-bind", "/", "/",
+                "--overlay-src", seed / "nix/store", "--overlay",
+                directory(root / "upper"), directory(root / "work"), directory(root / "store"),
+                "--", sys.executable, "-I", __file__, "--scratch", scratch, *sys.argv[1:],
+            ], pass_fds=(3,))
+            return process.wait()
 
         def private(name, target):
             return policy.bind(directory(scratch / name), target, readonly=False)
@@ -635,7 +733,10 @@ def main(resources):
             *private("cache", options.home / ".cache"),
         ]
         system = []
+        network = {Path("/etc/hosts"): options.hosts, Path("/etc/resolv.conf"): options.resolv_conf}
         for path in options.system:
+            if network.get(path):
+                continue
             source, destination = policy.grant(path)
             # Keep account snapshots available across host rebuilds.
             if path in (Path("/etc/passwd"), Path("/etc/group")):
@@ -643,8 +744,13 @@ def main(resources):
                 snapshot.write_bytes(source.read_bytes())
                 source = snapshot
             system += ["--ro-bind", str(source), str(destination)]
+        for path, source in network.items():
+            if source:
+                system += ["--ro-bind", str(source), str(path)]
         index = mounts.index("--sandbox-system")
         mounts[index:index + 1] = system
+        writable = [policy.grant(path) for path in options.writable]
+        readonly = [policy.grant(path) for path in options.readonly]
         if options.store_shell:
             root = directory(scratch / "nix")
             seed = options.store_seed.resolve(strict=True) if options.store_seed else Path("/")
@@ -658,12 +764,6 @@ def main(resources):
                 with closing(sqlite3.connect(db / "db.sqlite")) as local:
                     host.backup(local)
             (db / "schema").write_bytes((source / "schema").read_bytes())
-            overlays = [
-                "--overlay-src", str(seed / "nix/store"),
-                "--overlay", str(directory(root / "upper")), str(directory(root / "work")), "/nix/store",
-                "--bind", str(state), "/nix/var/nix",
-                *private("nix-logs", "/nix/var/log/nix"),
-            ]
             config = root / "nix.conf"
             config.write_text(
                 "experimental-features = nix-command flakes\n"
@@ -679,17 +779,17 @@ def main(resources):
                 "max-jobs = auto\n"
             )
             index = mounts.index("--sandbox-store")
-            mounts[index:index + 1] = overlays + ["--ro-bind", str(config), "/etc/nix/nix.conf"]
-        writable_mounts = []
+            mounts[index:index + 1] = start_daemon(resources, options, mounts, root, system, policy.build_store)
+        grants = []
         pinned = []
-        writable = [policy.grant(path) for path in options.writable]
-        readonly = [policy.grant(path) for path in options.readonly]
         override = policy.pi_dir if options.state_dir_env else None
         if override:
             mounts += ["--setenv", options.state_dir_env, str(override)]
-        state = policy.agent_state(options.state_kind, override, options.managed_home, scratch, resources)
+        state = policy.agent_state(
+            options.state_kind, override, options.managed_home, scratch, resources, writable[0][0]
+        )
         for source, destination in writable:
-            writable_mounts += policy.bind(source, destination, readonly=False)
+            grants.append(policy.bind(source, destination, readonly=False))
             info = os.fstat(policy.fds[-1])
             pinned.append((source, info.st_dev, info.st_ino))
         if options.docker_socket is not None:
@@ -700,6 +800,11 @@ def main(resources):
             root = override or options.home / ".pi/agent"
             pi_state = ((root, root),)
         protections = policy.metadata(writable, readonly, pi_state)
+        for source, destination in policy.ancestors.difference(writable):
+            grants.append(policy.bind(source, destination, readonly=False))
+        # A parent bind would hide an earlier child mount.
+        grants.sort(key=lambda mount: len(Path(mount[-1]).parts))
+        writable_mounts = [arg for mount in grants for arg in mount]
         for source, device, inode in pinned:
             if identity(source)[:2] != [device, inode]:
                 fail(f"writable grant changed during setup: {source}")
@@ -712,12 +817,14 @@ def main(resources):
         # The command's allowed variables are already supplied via --setenv.
         # Hidden paths come after every other mount: none can show them again.
         hides = []
-        if options.hosts is not None:
-            hides += policy.bind(options.hosts, Path("/etc/hosts"))
-        if options.resolv_conf is not None:
-            hides += policy.bind(options.resolv_conf, Path("/etc/resolv.conf"))
         for path in options.hide:
             hides += ["--tmpfs", str(path)] if path.is_dir() else ["--ro-bind", str(options.empty_file), str(path)]
+        if options.syd and options.store_shell:
+            # Nix requests a 60 MiB stack. Syd blocks later limit changes.
+            soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+            stack = 60 * 1024 * 1024
+            if 0 < soft < stack and (hard == resource.RLIM_INFINITY or hard >= stack):
+                resource.setrlimit(resource.RLIMIT_STACK, (stack, hard))
         process = subprocess.Popen(mounts + protections + hides + child, env={}, pass_fds=(3, *policy.fds))
         result = process.wait()
         return result if result >= 0 else 128 - result

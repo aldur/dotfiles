@@ -129,11 +129,20 @@ run([
     "assert all(not Path(name).exists() for name in ('/dev/kvm', '/dev/vhost-vsock', '/dev/dri', '/run/opengl-driver', '/sys')); "
     "assert 'PROFILE_VALUE' not in os.environ; "
     "assert 'HOST_SECRET' not in os.environ; "
-    "assert Path('/proc/1/environ').read_bytes() == b''; "
     "Path('generic-result').write_text('edited')",
     "two words", "--literal",
 ], check=True)
 assert Path('/home/tester/Work/generic-result').read_text() == 'edited'
+
+# Nested Bubblewrap needs a real pivot_root. The outer sandbox still applies.
+run([wrapper, "--no-syd", "--", sys.executable, "-c", """
+from pathlib import Path
+import subprocess
+assert Path('/proc/1/comm').read_text().strip() == 'bwrap'
+assert Path('/proc/1/environ').read_bytes() == b''
+subprocess.run(['@seccompProbe@'], check=True)
+subprocess.run(['@bwrap@', '--ro-bind', '/', '/', '--unshare-pid', '--', '@bash@', '-c', 'true'], check=True)
+"""], check=True)
 
 # NixOS CA bundles use an intermediate /etc/static path. TLS clients must
 # be able to load both conventional names without exposing the rest of it.
@@ -182,7 +191,8 @@ for agent in ["claude", "codex"]:
         for name in ("service", "timer"):
             assert not Path(f"/home/tester/.config/systemd/user/probe.{name}").exists()
         assert not Path("/home/tester/.local/share/nix/probe").exists()
-        assert Path(f"/home/tester/.{agent}/sessions/probe-session").read_text() == "session\n"
+        session, = Path(f"/home/tester/.{agent}/sessions").glob("*/probe-session")
+        assert session.read_text() == "session\n"
         if Path("/persist").exists():
             assert Path("/persist/home/tester/Work/result").read_text() == "edited\n"
             assert Path("/persist/system-state").read_text() == "system\n"
@@ -213,6 +223,10 @@ for agent in ["claude", "codex"]:
          else "path does not exist: /persist"),
         (["--ro", "/home/tester/root-link"], "refusing broad filesystem grant: /home/tester/root-link"),
         (["--rw", "/home/tester/does-not-exist"], "path does not exist: /home/tester/does-not-exist"),
+        (["--rw", "outside"], "grant crosses a symlink"),
+        (["--ro", "outside"], "grant crosses a symlink"),
+        (["--env", "SYD_LOG"], "cannot pass SYD_LOG"),
+        (["--env", "LD_PRELOAD"], "cannot pass LD_PRELOAD"),
         (["--ro"], "incorrect number of values for `--ro"),
         (["--env", "INVALID=VALUE"], "invalid environment variable name: INVALID=VALUE"),
         (["--env", "BAD-NAME"], "invalid environment variable name: BAD-NAME"),
@@ -252,7 +266,7 @@ for agent in ["claude", "codex"]:
     (repository / ".git/config").write_text("[core]\n")
     run([
         *launch, "--ro", str(hidden_file), "--hide", str(hidden_file),
-        "--hide", str(repository / ".git"), "--",
+        "--rw", str(repository), "--hide", str(repository / ".git"), "--",
         sys.executable, "-c",
         "from pathlib import Path; "
         f"assert Path({str(hidden_file)!r}).read_text() == ''; "
@@ -278,7 +292,7 @@ for agent in ["claude", "codex"]:
     assert result.returncode != 0 and "must be private, internet or host" in result.stderr
 
     help_result = run([wrapper, "--help"], capture_output=True, text=True, check=True)
-    for option in ["--profile", "--workspace", "--ro", "--rw", "--env", "--git-write", *devices, "--docker", "--journal",
+    for option in ["--profile", "--workspace", "--ro", "--rw", "--env", "--no-syd", "--git-write", *devices, "--docker", "--journal",
                    "--hide", "--network"]:
         assert option in help_result.stdout + help_result.stderr
 
@@ -324,17 +338,17 @@ for request, argument in (
     try:
         fcntl.ioctl(0, request, argument)
     except OSError as error:
-        assert error.errno == errno.EPERM, error
+        assert error.errno == errno.ENOTTY, error
     else:
         raise AssertionError(f'terminal ioctl {request:#x} was allowed')
-for operation in (
-    lambda: os.kill(0, 0),
-    lambda: os.setpriority(os.PRIO_PGRP, 0, 0),
+for operation, expected in (
+    (lambda: os.kill(0, 0), errno.EPERM),
+    (lambda: os.setpriority(os.PRIO_PGRP, 0, 0), errno.ENOSYS),
 ):
     try:
         operation()
     except OSError as error:
-        assert error.errno == errno.EPERM, error
+        assert error.errno == expected, error
     else:
         raise AssertionError('inherited process-group operation was allowed')
 saved = termios.tcgetattr(0)

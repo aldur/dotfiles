@@ -28,7 +28,8 @@ in
     defaultProfile:
     let
       flags = {
-        git-write = "Allow Git metadata writes for this launch (including hooks/config)";
+        no-syd = "Disable the Syd filename policy for nested sandboxes that change the root";
+        git-write = "Allow writes to Git metadata, hooks and configuration (requires --no-syd)";
         kvm = "Forward /dev/kvm for hardware-accelerated virtual machines";
         tun = "Forward /dev/net/tun for nested private networks";
         vsock = "Forward /dev/vhost-vsock for VM communication";
@@ -116,8 +117,8 @@ in
           Additional existing files or directories to expose read/write,
           beyond the launch directory and the selected agent's state.
           Use absolute paths or ~/. Changes affect the host directly.
-          Repository metadata protections still apply. Use --git-write for an
-          explicit per-launch Git metadata exception; --rw cannot override it.
+          Use --no-syd --git-write to permit Git metadata writes for one launch.
+          The --rw option cannot override this protection.
           The agent-sandbox command applies these paths with the matching
           --profile; it also accepts repeated --rw PATH and --workspace DIR
           to replace the default launch directory.

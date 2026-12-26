@@ -16,6 +16,7 @@ argc_ro=()
 argc_rw=()
 argc_env=()
 argc_git_write=0
+argc_no_syd=0
 argc_kvm=0
 argc_tun=0
 argc_vsock=0
@@ -228,8 +229,8 @@ filesystem_args=(
 store_args=()
 if [ "$private_store" = 1 ] || [ -f /nix/var/nix/db/db.sqlite ]; then
   filesystem_args+=(--sandbox-store)
-  nix_environment=(--setenv NIX_REMOTE local)
-  store_args=(--store-shell "$sandbox_shell")
+  nix_environment=(--setenv NIX_REMOTE unix:///run/agent-nix.sock)
+  store_args=(--store-shell "$sandbox_shell" --nix "$sandbox_nix")
   if [ "$private_store" = 1 ]; then
     store_args+=(--store-seed "$argc_store_seed")
   fi
@@ -258,6 +259,9 @@ environment_allowlist=(
 environment_args=(--clearenv)
 for name in "${environment_allowlist[@]}" "${extra_environment_allowlist[@]}"; do
   [[ "$name" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || die "invalid environment variable name: $name"
+  if [ "$argc_no_syd" = 0 ] && [[ "$name" = SYD_* || "$name" = LD_* ]]; then
+    die "cannot pass $name to the Syd supervisor"
+  fi
   if [[ -v "$name" ]]; then
     environment_args+=(--setenv "$name" "${!name}")
   fi
@@ -289,6 +293,32 @@ isolation_args=(
   --unshare-user --unshare-pid --unshare-ipc --unshare-uts --cap-drop ALL
   --seccomp 3
 )
+
+if [ "$argc_no_syd" = 0 ]; then
+  [ "$argc_git_write" = 0 ] || die "--git-write requires --no-syd"
+  # Yama requires this in the private user namespace. Syd drops it for the client.
+  isolation_args+=(--cap-add CAP_SYS_PTRACE)
+  policy_args+=(--syd)
+  environment_args+=(--setenv GIT_OPTIONAL_LOCKS 0)
+  # Keep the filtered environment and TMPDIR. Node and Bun use JIT.
+  # Claude uses a non-PIE binary and project names that start with '-'.
+  syd_args=(
+    -mtrace/allow_unsafe_env:1 -mtrace/allow_unsafe_exec_libc:1
+    -mtrace/allow_unsafe_exec_memory:1 -mtrace/allow_unsafe_exec_nopie:1
+    -mtrace/allow_unsafe_filename:1 -mtrace/allow_unsafe_proc_pid_status:1
+  )
+  if [ "$network_mode" != host ]; then
+    syd_args+=(-mtrace/allow_unsafe_any_addr:1)
+  fi
+  if [ "$allow_journal" = 1 ] || [ "$argc_journal" = 1 ]; then
+    syd_args+=(-mtrace/allow_unsafe_machine_id:1)
+  fi
+  operations=wpath,cpath,tpath,symlink,mkfifo,net/bind
+  set -- "$sandbox_syd" -poff "-msandbox/$operations:on" "-mdefault/$operations:allow" \
+    "-mfilter/$operations+/**/.git/***" "${syd_args[@]}" -mlock:on -- "$@"
+else
+  printf '%s\n' 'agent-sandbox: WARNING: --no-syd permits new nested Git repositories.' >&2
+fi
 
 # Hidden paths are mounted empty. The launcher mounts them last, after its
 # own protection mounts, so that no other mount shows them again.

@@ -157,7 +157,7 @@ eval "$(direnv export bash)"
 test "$PROJECT_VALUE" = edited
 printf sandbox-cache > "$PROJECT_CACHE/marker"
 '''
-    run([wrapper, "--workspace", str(project), "--", "@bash@", "-c", script], cwd=project)
+    run([wrapper, "--workspace", str(project), "--ro", "vendor", "--", "@bash@", "-c", script], cwd=project)
     assert snapshot() == original
     load(project)
     assert "PROJECT_VALUE" not in env and env.get("DIRENV_REQUIRED")
@@ -169,7 +169,8 @@ printf sandbox-cache > "$PROJECT_CACHE/marker"
     alias.symlink_to(data, target_is_directory=True)
     for grant in (data, data.parent, alias):
         result = run([wrapper, "--workspace", str(project), "--rw", str(grant), "--", "true"], cwd=project, check=False)
-        assert result.returncode and "host direnv" in result.stderr
+        message = "grant crosses a symlink" if grant == alias else "host direnv"
+        assert result.returncode and message in result.stderr
     alias.unlink()
 
     # A custom host XDG_DATA_HOME receives the same protection, even before
@@ -195,7 +196,7 @@ printf sandbox-cache > "$PROJECT_CACHE/marker"
     original = snapshot()
     approval = next((data / "allow").iterdir())
     os.link(approval, project / "approval-alias")
-    run([wrapper, "--workspace", str(project), "--", "@bash@", "-c",
+    run([wrapper, "--workspace", str(project), "--ro", "vendor", "--", "@bash@", "-c",
          "if echo changed > approval-alias; then exit 1; fi"], cwd=project)
     assert snapshot() == original
     (project / "approval-alias").unlink()

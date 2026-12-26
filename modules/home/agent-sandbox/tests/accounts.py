@@ -13,7 +13,9 @@ contents = {
 }
 registry = Path(f"/tmp/agent-sandbox-reservations-{os.getuid()}")
 snapshots = set(registry.glob("scratch-*"))
-with tempfile.TemporaryDirectory(prefix="account-fixture-") as temporary:
+
+
+def replace_accounts(temporary, *flags):
     directory = Path(temporary)
     for name, data in contents.items():
         (directory / name).write_bytes(data)
@@ -37,6 +39,9 @@ import sys
 print('ready', flush=True)
 assert sys.stdin.readline() == 'continue\\n'
 exec({check!r})
+"""
+    if flags:
+        script += f"""
 subprocess.run([
     '@bwrap@', '--ro-bind', '/', '/',
     '--ro-bind', '/etc/passwd', '/etc/passwd',
@@ -46,7 +51,7 @@ subprocess.run([
 """
     process = subprocess.Popen([
         "@bwrap@", "--dev-bind", "/", "/", "--bind", str(directory), "/etc",
-        "--", wrapper, "--", sys.executable, "-c", script,
+        "--", wrapper, *flags, "--", sys.executable, "-c", script,
     ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         assert select.select([process.stdout], [], [], 20)[0], "sandbox did not start"
@@ -63,5 +68,10 @@ subprocess.run([
         if process.poll() is None:
             process.kill()
         process.communicate(timeout=5)
+
+
+for flags in ((), ("--no-syd",)):
+    with tempfile.TemporaryDirectory(prefix="account-fixture-") as temporary:
+        replace_accounts(temporary, *flags)
 assert set(registry.glob("scratch-*")) == snapshots
 print("passed: read-only account snapshots survive host replacement and nested mounts", flush=True)

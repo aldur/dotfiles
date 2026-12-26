@@ -10,10 +10,13 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, timeout=15, **kwargs)
 
 
-# Bubblewrap itself starts empty, independently of the command's allowlist.
-# Checking os.environ alone would miss its supervisor's initial environment.
-assert Path("/proc/1/comm").read_text().strip() == "bwrap"
-assert Path("/proc/1/environ").read_bytes() == b"", "supervisor inherited an environment"
+# Syd hides the supervisor's environment.
+try:
+    Path("/proc/1/environ").read_bytes()
+except PermissionError:
+    pass
+else:
+    raise AssertionError("Syd exposed the supervisor environment")
 
 for name in (
     "HOST_SECRET", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "GPG_TTY",
@@ -69,19 +72,17 @@ run("@gpg@", "--batch", "--list-keys", capture_output=True)
 status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
 assert status["NoNewPrivs"].strip() == "1"
 assert status["Seccomp"].strip() == "2"
-assert int(status["CapEff"], 16) == 0
+for field in ("CapEff", "CapPrm", "CapInh", "CapAmb"):
+    assert int(status[field], 16) == 0, field
 # This fixture has no terminal. The PTY integration test below verifies the
 # intentionally retained controlling terminal.
 assert int(Path("/proc/self/stat").read_text().split(") ", 1)[1].split()[4]) == 0
-run("@seccompProbe@")
+run("@seccompProbe@", "syd")
 # A grandchild must inherit the filter too.
-run("@bash@", "-c", 'exec "$1"', "probe", "@seccompProbe@")
+run("@bash@", "-c", 'exec "$1" syd', "probe", "@seccompProbe@")
 
-# Normal development still supports subprocesses, pipes, Git and an inner
-# bubblewrap sandbox. Repository metadata has separate integration coverage.
 run("@bash@", "-c", "printf hello | cat > pipe-result")
 assert Path("pipe-result").read_text() == "hello"
-run("@bwrap@", "--ro-bind", "/", "/", "--unshare-pid", "--", "@bash@", "-c", "true")
 
 assert not Path("/nix/var/nix/daemon-socket/socket").exists()
 assert os.environ.get("NIX_REMOTE") != "daemon"

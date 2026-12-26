@@ -79,7 +79,7 @@ assert (state / 'auth.json').read_text() == '{"token":"initial"}'
 (state / 'new').replace(state / 'auth.json')
 assert os.statvfs(state / 'AGENTS.md').f_flag & os.ST_RDONLY
 assert os.statvfs(state / '.git').f_flag & os.ST_RDONLY
-assert (state / 'sessions/example').read_text() == 'session'
+assert not (state / 'sessions/example').exists()
 (state / 'sessions/example').write_text('resumed')
 assert os.environ['PI_OPENAI_API_KEY'] == 'fixture'
 assert os.environ['LLAMA_BASE_URL'] == 'http://localhost:8080'
@@ -87,11 +87,12 @@ assert not (Path.home() / '.codex').exists()
 assert not (Path.home() / '.claude').exists()
 assert not (Path.home() / 'host-only').exists()
 """], env=env)
-    assert (state / 'sessions/example').read_text() == 'resumed'
+    assert (state / 'sessions/example').read_text() == 'session'
     assert json.loads((state / 'auth.json').read_text()) == {'token': 'initial'}
     run([*sandbox, '--profile', 'pi', '--', sys.executable, '-c', """
 import json
 from pathlib import Path
+assert (Path.home() / '.pi/agent/sessions/example').read_text() == 'resumed'
 assert json.loads((Path.home() / '.pi/agent/auth.json').read_text()) == {'token': 'next'}
 """])
     custom = HOME / 'custom state'
@@ -391,7 +392,7 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
                 for git_write in (False, True):
                     workspace_args = (['--workspace=~/Other workspace'] if git_write else
                                       ['--workspace', '../Other workspace'])
-                    _, records = invoke(launcher, workspace_args + grant_args[2:] + (['--git-write'] if git_write else []) + ['--', 'probe-grants'])
+                    _, records = invoke(launcher, workspace_args + grant_args[2:] + (['--no-syd', '--git-write'] if git_write else []) + ['--', 'probe-grants'])
                     record = records[-1]
                     assert record['argv'] == [*prefix, 'probe-grants'], record
                     assert record['cwd'] == str(HOME / 'Other workspace'), record
