@@ -9,7 +9,7 @@
   node.specialArgs = { inherit inputs; };
   nodes.machine = { lib, ... }: {
     specialisation.writable.configuration = {
-      aldur.readOnlyHome.users = lib.mkForce { };
+      aldur.readOnlyHome.users = lib.mkForce { aldur.enable = false; };
       systemd.tmpfiles.rules = map (name: "d /home/${name} 0700 ${name} users -") [ "aldur" "plain" "tester" ];
     };
     imports = [
@@ -30,11 +30,14 @@
     users.users.plain.isNormalUser = true;
     aldur.readOnlyHome.users = {
       aldur = {
-        interactive = true;
+        enable = true;
         state = [ "Work" ];
-        temporary = [ ".scratch/nested" ];
       };
-      tester.state = [ ".config/example" ];
+      tester = {
+        enable = true;
+        state = [ ".config/example" ];
+      };
+      plain.state = [ "Work" ];
     };
     virtualisation.emptyDiskImages = [ 256 ];
     virtualisation.fileSystems."/home" = {
@@ -59,6 +62,8 @@
     machine.wait_for_unit("home-manager-aldur.service")
     machine.succeed(run("aldur", """
         set -eu
+        SSH_AUTH_SOCK=/tmp/old-socket sh ~/.ssh/rc
+        test "$(readlink ~/.ssh/auth_sock)" = /tmp/old-socket
         echo original > ~/old-file
         echo project > ~/Work/project
         echo original > ~/.cache/nvim/old
@@ -121,7 +126,7 @@
         assert disk != ram
         for path in [".cache/nix", ".cache/nvim/probe"]:
             assert device(f"/home/aldur/{path}") == disk
-        for path in [".cache/gnupg", ".ssh/agent", ".local/share/direnv", ".scratch/nested"]:
+        for path in [".cache/gnupg", ".ssh/agent", ".local/share/direnv"]:
             assert device(f"/home/aldur/{path}") == ram
         machine.fail(run("aldur", "ls /var/cache/managed-homes"))
         machine.fail(run("tester", "touch /home/aldur/.cache/nvim/probe"))
@@ -151,13 +156,13 @@
         machine.succeed(f"cd {root} && unlink .config && mv saved .config")
         machine.succeed(check)
     machine.succeed(run("plain", "echo kept > ~/probe"))
-    machine.succeed(run("aldur", "touch ~/.scratch/nested/probe"))
+    machine.succeed(run("aldur", "touch ~/.ssh/agent/probe"))
     machine.fail(run("tester", "mkdir ~/Work"))
     machine.fail(run("tester", "mkdir -p ~/.local/state/fish"))
     for user in ["aldur", "tester"]:
         home = f"/home/{user}"
         machine.fail(f"mountpoint -q /run/managed-homes/view/{user}/Work")
-        writable = ["Work", ".local/state/fish", ".scratch/nested"] if user == "aldur" else [".config/example"]
+        writable = ["Work", ".local/state/fish", ".ssh/agent"] if user == "aldur" else [".config/example"]
         for path, mode in [(home, "ro")] + [(home + "/" + directory, "rw") for directory in writable]:
             flags = machine.succeed(f"findmnt -n -M {path} -o VFS-OPTIONS").strip().split(",")
             assert {mode, "nodev", "nosuid"}.issubset(flags), (path, flags)

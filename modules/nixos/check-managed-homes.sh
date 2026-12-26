@@ -5,7 +5,6 @@ shopt -s dotglob nullglob
 check_home() {
     local home=$1 root=/home path entry
     local -A selected=() parents=()
-    shift
     if mountpoint -q /run/managed-homes/disk; then
         root=/run/managed-homes/disk
     fi

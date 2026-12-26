@@ -6,9 +6,9 @@
   ...
 }:
 let
-  cfg = config.aldur.readOnlyHome;
+  enabled = lib.filterAttrs (_: profile: profile.enable) config.aldur.readOnlyHome.users;
   normal = lib.filterAttrs (_: user: user.isNormalUser) config.users.users;
-  accounts = builtins.intersectAttrs cfg.users normal;
+  accounts = builtins.intersectAttrs normal enabled;
   base = "/run/managed-homes";
   disk = "${base}/disk";
   homes = config.home-manager.users or { };
@@ -32,34 +32,38 @@ let
     unitConfig.RequiresMountsFor = "/home";
   };
   users = lib.mapAttrsToList (
-    name: user:
+    name: profile:
     let
-      inherit (cfg.users.${name}) interactive fishHistory;
-      temporary = lib.unique cfg.users.${name}.temporary;
-      cache = lib.unique cfg.users.${name}.cache;
-      inherit (user) home group;
+      inherit (normal.${name}) home group;
+      hasHomeManager = homes ? ${name};
       programs = homes.${name}.programs or { };
+      fish = programs.fish.enable or false;
+      gpg = programs.gpg.enable or false;
+      cache = lib.unique profile.cache;
+      runtime =
+        lib.optional hasHomeManager ".ssh/agent"
+        ++ lib.optional gpg ".cache/gnupg"
+        ++ lib.optional (programs.direnv.enable or false) ".local/share/direnv";
       view = "${base}/view/${name}";
       original = "${disk}/${name}";
       # Fish replaces its history by rename. Keep the vendor search path read-only.
       state =
-        lib.genAttrs cfg.users.${name}.state (dir: dir)
-        // lib.optionalAttrs fishHistory { "${paths.fish}" = paths.fishData; };
+        lib.genAttrs profile.state (dir: dir)
+        // lib.optionalAttrs fish { "${paths.fish}" = paths.fishData; };
       persistent = lib.mapAttrsToList (dir: src: bind "${original}/${src}" "${home}/${dir}" "rw") state;
       cached = map (dir: bind "/var/cache/managed-homes/${name}/${dir}" "${home}/${dir}" "rw") cache;
-      writable = lib.attrNames state ++ cache ++ temporary;
+      writable = lib.attrNames state ++ cache ++ runtime;
       targets =
         writable
-        ++ lib.optionals fishHistory [
+        ++ lib.optionals fish [
           ".config/fish"
           ".cache/fish/generated_completions"
           paths.fishData
         ]
-        ++ lib.optional interactive ".local/share/nvim"
-        ++ lib.optional (
-          interactive && (programs.aldur.lazyvim.enable or false)
-        ) ".local/share/lazyvim/lazy";
-      sources = [ original ] ++ map (dir: "${original}/${dir}") (directories (lib.attrValues state));
+        ++ lib.optional hasHomeManager ".local/share/nvim"
+        ++ lib.optional (programs.aldur.lazyvim.enable or false) ".local/share/lazyvim/lazy";
+      sourceDirs = directories (lib.attrValues state);
+      sources = [ original ] ++ map (dir: "${original}/${dir}") sourceDirs;
       views = [ view ] ++ map (dir: "${view}/${dir}") (directories targets);
       prepare = [ "prepare-managed-homes.service" ];
       homeMount = bind view home "ro" // {
@@ -69,16 +73,14 @@ let
     in
     {
       inherit sources;
-      check = lib.escapeShellArgs ([ name ] ++ map (lib.removePrefix "${disk}/") sources);
+      check = lib.escapeShellArgs ([ name ] ++ map (dir: "${name}/${dir}") sourceDirs);
       # A colon applies permissions and ownership only to new directories.
       rules =
         map (path: "d ${path} :0700 :${name} :${group} -") (sources ++ views)
         # Clear only the dedicated cache directories. Keep the original home intact.
         ++ map (m: "D ${m.what} 0700 ${name} ${group} -") cached
-        ++ lib.optional (
-          interactive && (programs.gpg.enable or false)
-        ) "L ${view}/.gnupg/random_seed - - - - ${home}/.cache/gnupg/random_seed"
-        ++ lib.optionals fishHistory [
+        ++ lib.optional gpg "L ${view}/.gnupg/random_seed - - - - ${home}/.cache/gnupg/random_seed"
+        ++ lib.optionals fish [
           "f ${original}/${paths.fishData}/fish_history :0600 :${name} :${group} -"
           "L ${view}/${paths.fishData}/fish_history - - - - ${home}/${paths.fish}/fish_history"
         ];
@@ -87,13 +89,11 @@ let
       ]
       ++ persistent
       ++ cached
-      ++ map (dir: bind "${view}/${dir}" "${home}/${dir}" "rw") temporary;
+      ++ map (dir: bind "${view}/${dir}" "${home}/${dir}" "rw") runtime;
       # Only Home Manager needs write access to the view during activation.
-      services = lib.optionalAttrs (homes ? ${name}) {
+      services = lib.optionalAttrs hasHomeManager {
         "home-manager-${name}".serviceConfig = {
-          BindReadOnlyPaths = lib.optional (
-            interactive && (programs.gpg.enable or false)
-          ) "${original}/.gnupg:/run/managed-home-gnupg";
+          BindReadOnlyPaths = lib.optional gpg "${original}/.gnupg:/run/managed-home-gnupg";
           BindPaths = [
             "${view}:${home}"
           ]
@@ -127,86 +127,28 @@ let
       + lib.concatMapStrings (u: "check_home ${u.check}\n") users;
   };
   rules = pkgs.writeText "managed-homes.conf" (lib.concatLines (lib.concatMap (u: u.rules) users));
-  relative = lib.types.addCheck (lib.types.strMatching paths.statePattern) validState;
+  directoryList =
+    description:
+    lib.mkOption {
+      inherit description;
+      type = lib.types.listOf (lib.types.addCheck (lib.types.strMatching paths.statePattern) validState);
+      default = [ ];
+    };
+  mounts = lib.concatMap (u: u.mounts) users;
 in
 {
   options.aldur.readOnlyHome.users = lib.mkOption {
-    description = "Only the listed normal accounts get a read-only home.";
+    description = "Read-only homes for normal accounts. Home Manager adds application paths.";
     default = { };
     type = lib.types.attrsOf (
       lib.types.submodule (
-        { name, config, ... }:
-        let
-          programs = homes.${name}.programs or { };
-          lazyvim = programs.aldur.lazyvim.enable or false;
-        in
-        {
+        { name, ... }: {
           options = {
-            interactive = lib.mkEnableOption "shell, editor and enabled Home Manager application state";
-            state = lib.mkOption {
-              type = lib.types.listOf relative;
-              default = [ ];
-              description = "Writable directories to keep across reboots, relative to the home.";
-            };
-            cache = lib.mkOption {
-              type = lib.types.listOf relative;
-              default = [ ];
-              description = "Disk-backed cache directories to clear at boot.";
-            };
-            temporary = lib.mkOption {
-              type = lib.types.listOf (
-                lib.types.either relative (
-                  lib.types.enum [
-                    ".local/share/direnv"
-                    ".ssh/agent"
-                  ]
-                )
-              );
-              default = [ ];
-              description = "Small runtime directories in /run. Clear at boot.";
-            };
-            fishHistory = lib.mkEnableOption "persistent Fish history in a separate state directory";
+            enable = lib.mkEnableOption "a read-only home for ${name}";
+            state = directoryList "Writable directories in the original home.";
+            cache = directoryList "Disk-backed cache directories to clear at boot.";
           };
-          config = lib.mkIf config.interactive {
-            fishHistory = lib.mkDefault true;
-            state = [
-              ".local/state/nvim"
-              ".local/state/nix"
-            ]
-            ++ lib.optionals lazyvim paths.lazyvim
-            ++ lib.optional (programs.gpg.enable or false) ".gnupg/private-keys-v1.d"
-            ++ lib.optional (programs.lazygit.enable or false) ".local/state/lazygit"
-            ++ lib.optional (programs.aldur.secrets.enable or false) ".local/state/gh-token"
-            ++ lib.optional (programs.atuin.enable or false) ".local/share/atuin"
-            ++ lib.optional (programs.zoxide.enable or false) ".local/share/zoxide"
-            ++ lib.optionals (programs.aldur.claude-code.enable or false) [
-              ".claude/.sandbox-auth"
-              ".claude/projects"
-              ".claude/sessions"
-            ]
-            ++ lib.optionals (programs.pi.enable or false) [
-              ".pi/agent/.sandbox-auth"
-              ".pi/agent/sessions"
-            ]
-            ++ lib.optionals (programs.aldur.codex.enable or false) [
-              ".codex/.sandbox-auth"
-              ".codex/sessions"
-              ".codex/archived_sessions"
-            ];
-            cache = [
-              ".cache/nix"
-              ".cache/nvim"
-            ]
-            ++ lib.optionals lazyvim [
-              ".cache/lazyvim"
-              ".cache/wiki.vim"
-            ];
-            temporary = [
-              ".ssh/agent"
-            ]
-            ++ lib.optional (programs.gpg.enable or false) ".cache/gnupg"
-            ++ lib.optional (programs.direnv.enable or false) ".local/share/direnv";
-          };
+          config = lib.mkIf (homes ? ${name}) (paths.managed lib (homes.${name}.programs or { }));
         }
       )
     );
@@ -214,9 +156,9 @@ in
 
   config = lib.mkMerge [
     {
-      system.switch.inhibitors.managedHomes = builtins.hashString "sha256" (builtins.toJSON cfg.users);
+      system.switch.inhibitors.managedHomes = builtins.hashString "sha256" (builtins.toJSON mounts);
     }
-    (lib.mkIf (cfg.users != { }) {
+    (lib.mkIf (enabled != { }) {
       system.systemBuilderCommands = ''
         ln -s ${lib.getExe preflight} "$out/check-managed-homes"
       '';
@@ -233,8 +175,8 @@ in
       assertions = [
         {
           assertion = lib.all (
-            name: builtins.hasAttr name accounts && accounts.${name}.home == "/home/${name}"
-          ) (lib.attrNames cfg.users);
+            name: builtins.hasAttr name accounts && normal.${name}.home == "/home/${name}"
+          ) (lib.attrNames enabled);
           message = "Each read-only home must belong to a normal user under /home.";
         }
       ]
@@ -242,7 +184,7 @@ in
 
       # Restrict the parent before the bind mount exposes the original homes.
       system.activationScripts.managedHomes = "${pkgs.coreutils}/bin/install -d -m0700 ${base}";
-      systemd.mounts = [ originalHomes ] ++ lib.concatMap (u: u.mounts) users;
+      systemd.mounts = [ originalHomes ] ++ mounts;
 
       systemd.services = lib.mergeAttrsList (map (u: u.services) users) // {
         prepare-managed-homes = {

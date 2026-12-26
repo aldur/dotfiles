@@ -10,9 +10,10 @@ let
   # Set the profile in extraSpecialArgs before Nix selects the modules.
   profile = args.profile or "workstation";
   full = profile != "minimal";
+  managedHome = args.osConfig.aldur.readOnlyHome.users.${config.home.username}.enable or false;
   # The user manager and sshd must use the same path before the first login.
   authSocket =
-    if builtins.hasAttr config.home.username (args.osConfig.aldur.readOnlyHome.users or { }) then
+    if managedHome then
       "/run/user/$(${pkgs.coreutils}/bin/id -u)/forwarded-ssh-agent"
     else
       "$HOME/.ssh/auth_sock";
@@ -470,6 +471,25 @@ in
     };
   }
   // lib.optionalAttrs full { clipshare.enable = workstation; };
+
+  # Decryption also needs the public key. Keep the old trust database and settings out of the view.
+  home.activation.checkGpgTrust = lib.mkIf (managedHome && config.programs.gpg.enable) (
+    let
+      gpg = "${config.programs.gpg.package}/bin/gpg";
+    in
+    lib.hm.dag.entryAfter [ "importGpgKeys" ] ''
+      for ring in /run/managed-home-gnupg/pubring.{kbx,gpg}; do
+        if [[ -f $ring && ! -L $ring && -s $ring ]]; then
+          keys=$(run ${gpg} --batch --no-options --no-default-keyring --keyring "$ring" --armor --export)
+          if [[ -n $keys ]]; then
+            run ${gpg} --batch --quiet --import <<< "$keys"
+          fi
+          unset keys
+        fi
+      done
+      run ${gpg} --batch --check-trustdb
+    ''
+  );
 
   # NOTE: Pinentry configured by each respective module
   services.gpg-agent.enable = full;
