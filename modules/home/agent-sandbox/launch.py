@@ -331,7 +331,7 @@ class Policy:
             if within(source, state_root) or within(state_root, source):
                 fail(f"agent state must use --profile, not a writable grant: {destination}")
 
-    def agent_state(self, kind, override, managed, scratch, resources, workspace):
+    def agent_state(self, kind, override, managed, scratch, resources, key):
         if not kind:
             return []
         relative = AGENT_STATE[kind][0]
@@ -346,9 +346,10 @@ class Policy:
         mounts = self.bind(private, path, readonly=False)
         if kind == "pi" and not self.git_write:
             mounts += self.bind(directory(scratch / "pi-git"), path / ".git")
-        key = hashlib.sha256(os.fsencode(workspace)).hexdigest()
         for name in HISTORY[kind]:
-            mounts += self.bind(directory(path / name / key), path / name, readonly=False)
+            source = directory(path / name / key)
+            # Claude uses the workspace key as its project directory.
+            mounts += self.bind(source, source if name == "projects" else path / name, readonly=False)
 
         # Only the Nix generation supplies configuration. Never enumerate
         # an existing user directory to decide which files to trust.
@@ -361,7 +362,7 @@ class Policy:
                 # Workspace trust and the model cache belong to this launch.
                 fd = os.open(managed / ".claude.json", os.O_RDONLY | os.O_NOFOLLOW)
                 self.fds.append(fd)
-                mounts += ["--perms", "0600", "--file", str(fd), str(self.home / ".claude.json")]
+                mounts += ["--perms", "0600", "--file", str(fd), str(path / ".claude.json")]
         return mounts
 
     def project_control(self, path):
@@ -785,9 +786,11 @@ def main(resources):
         override = policy.pi_dir if options.state_dir_env else None
         if override:
             mounts += ["--setenv", options.state_dir_env, str(override)]
-        state = policy.agent_state(
-            options.state_kind, override, options.managed_home, scratch, resources, writable[0][0]
-        )
+        key = hashlib.sha256(os.fsencode(writable[0][0])).hexdigest()
+        if options.state_kind == "claude":
+            mounts += ["--setenv", "CLAUDE_CONFIG_DIR", str(options.home / ".claude"),
+                       "--setenv", "CLAUDE_CODE_PROJECT_DIR_NAME", key]
+        state = policy.agent_state(options.state_kind, override, options.managed_home, scratch, resources, key)
         for source, destination in writable:
             grants.append(policy.bind(source, destination, readonly=False))
             info = os.fstat(policy.fds[-1])

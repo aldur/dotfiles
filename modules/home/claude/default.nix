@@ -43,7 +43,9 @@ let
     set -euo pipefail
     sandboxed=$1 online=$2 refresh=$3
     shift 3
+    profile=.claude.json
     if [ "$sandboxed" -gt 0 ]; then
+      profile=.claude/.claude.json
       export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
       export CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1
     fi
@@ -86,7 +88,7 @@ let
       fi
     fi
 
-    ${claudeState} --skip-empty update .claude.json ${lib.getExe pkgs.jq} --arg cwd "$PWD" \
+    ${claudeState} --skip-empty update "$profile" ${lib.getExe pkgs.jq} --arg cwd "$PWD" \
       '.projects[$cwd].hasTrustDialogAccepted = true'
     export IS_SANDBOX=1 CLAUBBIT=1
     if [ "$online" -eq 1 ]; then

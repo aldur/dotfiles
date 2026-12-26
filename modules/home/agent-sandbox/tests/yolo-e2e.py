@@ -165,9 +165,11 @@ assert (profile / skills / 'writing-well/SKILL.md').is_file()
 for source in profile.rglob('*'):
     path = Path.home() / source.relative_to(profile)
     if source.is_file():
-        assert path.read_bytes() == source.read_bytes(), path
-        if path.name != '.claude.json':
+        if path.name == '.claude.json':
+            path = Path(os.environ['CLAUDE_CONFIG_DIR']) / path.name
+        else:
             assert os.statvfs(path).f_flag & os.ST_RDONLY, path
+        assert path.read_bytes() == source.read_bytes(), path
 assert os.statvfs(Path.home() / skills).f_flag & os.ST_RDONLY
 """, config['managed'][group], group])
     journal_marker = Path('/var/log/journal/marker')
@@ -219,8 +221,9 @@ record = {'argv': sys.argv[1:], 'env': dict(os.environ), 'cwd': os.getcwd(),
           'docker_visible': Path(os.environ['XDG_RUNTIME_DIR']).joinpath('docker.sock').is_socket(),
           'journal_visible': Path('/var/log/journal/marker').exists(),
           'codex_state': Path.home().joinpath('.codex/auth.json').exists()}
-if Path(sys.argv[0]).name == 'claude' and (Path.home() / '.claude.json').exists():
-    record['trusted'] = json.loads((Path.home() / '.claude.json').read_text()).get('projects', {}).get(os.getcwd(), {}).get('hasTrustDialogAccepted')
+state = Path(os.environ.get('CLAUDE_CONFIG_DIR', Path.home())) / '.claude.json'
+if Path(sys.argv[0]).name == 'claude' and state.exists():
+    record['trusted'] = json.loads(state.read_text()).get('projects', {}).get(os.getcwd(), {}).get('hasTrustDialogAccepted')
 instructions = Path.home() / ('.codex/AGENTS.md' if Path(sys.argv[0]).name == 'codex' else '.claude/CLAUDE.md')
 record['instructions'] = instructions.read_text() if instructions.exists() else None
 try:
@@ -259,11 +262,10 @@ with Path('/home/tester/Work/calls.jsonl').open('a') as stream:
 if '-p' in sys.argv:
     if Path('fail-refresh').exists():
         raise SystemExit(1)
-    state = Path.home() / '.claude.json'
     state.write_text(json.dumps({**json.loads(state.read_text()), 'modelCache': 'fresh'}))
     raise SystemExit(0)
 if 'check-refresh' in sys.argv:
-    assert json.loads((Path.home() / '.claude.json').read_text()).get('modelCache') == 'fresh', 'missing model cache'
+    assert json.loads(state.read_text()).get('modelCache') == 'fresh', 'missing model cache'
 print(json.dumps(record))
 raise SystemExit(23 if 'exit-23' in sys.argv else 0)
 ''', config['python'])

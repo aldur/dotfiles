@@ -514,16 +514,16 @@ denied(lambda: Path({str(managed_worktree / '.git')!r}).write_text('changed'))
     original = config.read_bytes()
     sandbox(repo, '''
 import json
-config = Path.home() / '.claude.json'
+config = Path.home() / '.claude/.claude.json'
 assert json.loads(config.read_text()) == {'mcpServers': {}, 'declared': True}
-temporary = Path.home() / '.claude.json.tmp'
+temporary = config.with_suffix('.json.tmp')
 temporary.write_text('{"fixture":"sandbox"}')
 temporary.replace(config)
 assert json.loads(config.read_text())['fixture'] == 'sandbox'
 ''', '--profile', 'claude')
     assert config.read_bytes() == original
     config.unlink()
-    sandbox(repo, "assert 'declared' in (Path.home() / '.claude.json').read_text()", '--profile', 'claude')
+    sandbox(repo, "assert 'declared' in (Path.home() / '.claude/.claude.json').read_text()", '--profile', 'claude')
     assert not config.exists()
     config.write_bytes(original)
 

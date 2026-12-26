@@ -227,6 +227,12 @@ Each host directory has a subdirectory per workspace. Its name is the
 SHA-256 hash of the resolved workspace path. The client sees only that
 subdirectory. Old unscoped sessions stay on disk outside the sandbox.
 
+To copy old Claude, Codex and Pi transcripts, stop writers first. On the
+host, run `python3 -I modules/home/agent-sandbox/migrate-history.py` from
+the dotfiles repository. Check the recorded working directories. Add
+`--apply` to copy. Append workspace paths to limit either operation.
+The tool keeps originals and skips existing files.
+
 The client and its subprocesses can read and change credentials. The
 launcher seeds `auth.json` or Claude's `.credentials.json` from the host.
 At exit it saves changes in `.agent-sandbox-auth.json` in the agent

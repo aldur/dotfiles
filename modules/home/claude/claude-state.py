@@ -104,7 +104,8 @@ def main():
     merge.add_argument("mcp")
     for name in ("read", "write", "update"):
         operation = operations.add_parser(name)
-        operation.add_argument("target", choices=(".claude/yolo-refresh", ".claude/settings.json", ".claude.json"))
+        operation.add_argument("target", choices=(".claude/yolo-refresh", ".claude/settings.json",
+                                                  ".claude.json", ".claude/.claude.json"))
         if name == "update":
             operation.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()

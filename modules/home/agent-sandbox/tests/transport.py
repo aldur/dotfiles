@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import product
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -274,7 +275,11 @@ def inside(args):
             resume(httpd, [*command_prefix, session], expected_path)
             resume(httpd, [*command_prefix, "--last"], expected_path)
         else:
-            resume(httpd, [launcher, *command[:-1], "--resume", response["session_id"]], expected_path)
+            session = response["session_id"]
+            key = hashlib.sha256(os.fsencode(Path.cwd())).hexdigest()
+            transcript = Path.home() / ".claude/projects" / key / f"{session}.jsonl"
+            assert transcript.is_file(), f"AgentsView expects one project directory: {transcript}"
+            resume(httpd, [launcher, *command[:-1], "--resume", session], expected_path)
             resume(httpd, [launcher, *command[:-1], "--continue"], expected_path)
 
     # The same real client must reject an unrelated root and a wrong hostname.
@@ -337,6 +342,7 @@ WRITES = {
             "turn_metadata_1") for suffix in ("", "-shm", "-wal")),
     ],
     "claude": [
+        ".claude.json",
         "backups/.claude.json.backup.*", "plugins/store/cc-plugin-agents-md_builtin-*.json",
         "plugins/store/cc-plugin-agents-md_builtin-*.json.tmp.????????", "projects/*/*.jsonl",
     ],
