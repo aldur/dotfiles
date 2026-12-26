@@ -31,11 +31,6 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    dashp = {
-      url = "github:aldur/dashp";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-
     detnix = {
       url = "github:DeterminateSystems/nix-src";
       inputs = {
@@ -104,7 +99,6 @@
               nomicfoundation-solidity-language-server
               claude-skills # consumed by modules/home/claude
               shrink-pdf
-              solidity-docset
               remarks
               flatten-pdf
               watermark-pdf

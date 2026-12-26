@@ -60,26 +60,6 @@
         "type": "github"
       }
     },
-    "dashp": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1763314327,
-        "narHash": "sha256-zZli1izZzfafYZXE2xir1+Lct5GAbOtGoMXLVlobijk=",
-        "owner": "aldur",
-        "repo": "dashp",
-        "rev": "4138d3b67f861e2269129176791f68d04771790c",
-        "type": "github"
-      },
-      "original": {
-        "owner": "aldur",
-        "repo": "dashp",
-        "type": "github"
-      }
-    },
     "detnix": {
       "inputs": {
         "bdwgc": "bdwgc",
@@ -260,7 +240,6 @@
       "inputs": {
         "agenix": "agenix",
         "clipshare": "clipshare",
-        "dashp": "dashp",
         "detnix": "detnix",
         "flake-utils": "flake-utils",
         "gh-signing-keys": "gh-signing-keys",

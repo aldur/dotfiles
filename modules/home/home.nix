@@ -117,8 +117,6 @@ in
     ./agent-sandbox
     ./claude
     ./codex
-    ./dash.nix
-    ./w3m.nix
     ./manpager.nix
     ./nix_search.nix
     ./secrets.nix

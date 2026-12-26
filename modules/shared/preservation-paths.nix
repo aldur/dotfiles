@@ -13,7 +13,6 @@
       mode = "0700";
     }
     ".local/share/atuin"
-    ".local/share/dasht"
     ".local/share/direnv"
     ".local/share/fish"
     {
