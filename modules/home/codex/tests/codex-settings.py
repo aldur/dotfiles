@@ -82,6 +82,18 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("animations", self.read()["tui"])
         self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o600)
 
+    def test_repeat_activation_preserves_unchanged_files(self):
+        for text in ("", EXISTING):
+            with self.subTest(fresh=not text):
+                self.seed(text)
+                self.activate()
+                os.utime(self.target, (1, 1))
+                self.activate()
+                self.assertEqual(self.target.stat().st_mtime, 1)
+                self.target.chmod(0o644)
+                self.activate()
+                self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o600)
+
     def test_migrate_existing_config_without_whimsy(self):
         self.seed(EXISTING)
         self.activate()

@@ -1,14 +1,9 @@
-import argparse
-import hashlib
-import json
 import os
 import stat
 import sys
 import tempfile
 from collections.abc import MutableMapping
 from pathlib import Path
-
-import tomlkit
 
 
 def merge(existing: MutableMapping, managed: MutableMapping) -> None:
@@ -41,6 +36,11 @@ def atomic_write(target: Path, content: str, *, replace: bool = True) -> None:
 
 
 def yolo(command: list[str]) -> None:
+    import argparse
+    import hashlib
+    import json
+    import tomlkit
+
     # A named profile can supply trust without changing shared user settings.
     # Remove only the selected profile; forward all other arguments unchanged.
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
@@ -88,10 +88,20 @@ def main() -> None:
         yolo(sys.argv[2:])
         return
     managed_path, target_path = map(Path, sys.argv[1:])
-    managed = tomlkit.loads(managed_path.read_text())
-    existing = tomlkit.loads(target_path.read_text()) if target_path.exists() else tomlkit.document()
-    merge(existing, managed)
-    atomic_write(target_path, tomlkit.dumps(existing))
+    content = managed_path.read_text()
+    original = target_path.read_text() if target_path.exists() else ""
+    if original and original != content:
+        import tomlkit
+
+        existing = tomlkit.loads(original)
+        merge(existing, tomlkit.loads(content))
+        content = tomlkit.dumps(existing)
+    if original == content and target_path.exists():
+        info = target_path.lstat()
+        if (stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+                and info.st_uid == os.getuid() and info.st_nlink == 1):
+            return
+    atomic_write(target_path, content)
 
 
 if __name__ == "__main__":
