@@ -2,27 +2,26 @@
 
 set -euo pipefail
 
-# @describe Copy text (or stdin) to the system clipboard with OSC 52
-#
-# OSC 52 works over SSH and through tmux (`set-clipboard on` forwards the
-# sequence to the outer terminal).
-#
-# The sequence is written to the controlling terminal rather than stdout, so
-# it still reaches the terminal when a caller captures stdout — which is how
-# lazygit and friends run `os.copyToClipboardCmd`.
+# @describe Copy text or stdin with tmux or OSC 52
 # @arg text* Text to copy; with no arguments, read stdin
 
 declare -a argc_text=()
 eval "$(argc --argc-eval "$0" "$@")"
 
-# `base64 | tr -d '\n'` not `base64 -w 0`: -w is GNU-only and macOS
-# /usr/bin/base64 rejects it. tr gives single-line output on both.
-if [ "${#argc_text[@]}" -gt 0 ]; then
-    encoded=$(printf '%s' "${argc_text[*]}" | base64 | tr -d '\n')
-else
-    # Encode stdin directly: command substitution of raw data drops newlines.
-    encoded=$(base64 | tr -d '\n')
+input() {
+    if [ "${#argc_text[@]}" -gt 0 ]; then
+        printf '%s' "${argc_text[*]}"
+    else
+        cat
+    fi
+}
+
+if [ -n "${TMUX:-}" ]; then
+    input | tmux load-buffer -w -
+    exit
 fi
+
+encoded=$(input | base64 | tr -d '\n')
 
 # Terminals cap how long an OSC string they will buffer (tmux included), and
 # silently drop anything past it — say so rather than appearing to succeed.

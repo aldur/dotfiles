@@ -65,7 +65,6 @@ let
     managedHome = null;
     stateDirEnv = "";
     stateKind = "";
-    allowNixDaemon = !privateStore;
     allowDocker = false;
     allowJournal = false;
     inherit network;
@@ -83,7 +82,6 @@ let
         else cfg.allowedHosts;
     in
     ''
-      allow_nix_daemon=${if cfg.allowNixDaemon then "1" else "0"}
       allow_docker=${if cfg.allowDocker then "1" else "0"}
       allow_journal=${if cfg.allowJournal then "1" else "0"}
       host_args=(${lib.escapeShellArgs (map (name: "--allow-host=${name}") hosts)})
@@ -125,7 +123,6 @@ let
     "/etc/ssl/certs"
     # NixOS certificate entries point here before reaching /nix/store.
     "/etc/static/ssl/certs"
-    "/etc/nix/nix.conf"
     "/etc/nix/registry.json"
     "/etc/direnv"
   ];
@@ -150,7 +147,7 @@ let
     sandbox_bwrap=${lib.escapeShellArg "${pkgs.bubblewrap}/bin/bwrap"}
     sandbox_pasta=${lib.escapeShellArg "${passt}/bin/pasta"}
     sandbox_nft=${pkgs.nftables}/bin/nft
-    sandbox_network=${./network.py}
+    sandbox_network=${pkgs.replaceVars ./network.py { rejectPrivate = ../../shared/reject-private.nft; }}
     # Grants are mounted nodev, so a hidden file is an empty file, not /dev/null.
     sandbox_empty_file=${lib.escapeShellArg "${pkgs.emptyFile}"}
     sandbox_launcher=${./launch.py}

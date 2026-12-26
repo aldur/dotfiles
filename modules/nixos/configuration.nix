@@ -18,6 +18,7 @@
     ./fish.nix
     ./hardening.nix
     ./locales.nix
+    ./nix-daemon-firewall.nix
     ./security.nix
     ./ssh.nix
     ./users.nix

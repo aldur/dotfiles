@@ -173,7 +173,7 @@ def main():
     # Force pasta to select a different source port on the host.
     occupied = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     occupied.bind(("0.0.0.0", 18082))
-    host = ThreadingHTTPServer(("127.0.0.1", 18080), BaseHTTPRequestHandler)
+    host = ThreadingHTTPServer(("0.0.0.0", 18080), BaseHTTPRequestHandler)
     Thread(target=host.serve_forever, daemon=True).start()
     runtime = Path("/run/user/1000")
     runtime.mkdir(parents=True, exist_ok=True)
@@ -210,6 +210,53 @@ def main():
         os.chown("/home/tester/check", 1000, 100)
         for address in ("192.0.2.3", "10.1.2.3"):
             assert urlopen(f"http://{address}:443/answer", timeout=2).read() == b"peer"
+        # A Git input is fetched by the client. A fixed-output build uses the daemon.
+        command("git", "init", "-q", str(fixture))
+        command("git", "-C", str(fixture), "add", "answer")
+        command("git", "-C", str(fixture), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "-qm", "fixture")
+        command("git", "-C", str(fixture), "update-server-info")
+        git = 'builtins.readFile ((builtins.fetchGit "http://10.1.2.3:443/.git") + "/answer")'
+        assert subprocess.check_output(["nix-instantiate", "--eval", "--expr", git],
+                                       env=env, preexec_fn=user, text=True).strip() == '"peer"'
+
+        def fetch(name, address, allowed, port=443):
+            expr = f"""derivation {{ name = "{name}"; system = builtins.currentSystem;
+              builder = "builtin:fetchurl"; url = "http://{address}:{port}/answer";
+              outputHash = builtins.hashString "sha256" "peer"; outputHashAlgo = "sha256";
+            }}"""
+            result = subprocess.run(["nix-build", "--no-out-link", "-E", expr], env=env,
+                                    preexec_fn=user, capture_output=True, text=True, timeout=20)
+            if allowed:
+                assert result.returncode == 0, result.stderr
+                assert Path(result.stdout.strip()).read_text() == "peer"
+            else:
+                assert result.returncode and "Failed to connect" in result.stderr, result.stderr
+
+        fetch("public", "fixture.test", True)
+        fetch("private", "10.1.2.3", False)
+        command("systemctl", "restart", "nix-daemon.service")
+        fetch("private-restart", "10.1.2.3", False)
+        fetch("loopback", "127.0.0.1", False, 18080)
+        fetch("local", "192.0.2.1", False, 18080)
+        fetch("public-restart", "fixture.test", True)
+
+        # Reuse the VM store without exposing the daemon or publishing outputs.
+        sandbox = [wrapper, "--network", "private", "--profile", "offline",
+                   "--workspace", "/home/tester/check", "--"]
+        assert Path("/nix/var/nix/daemon-socket/socket").is_socket()
+        def local(*args):
+            return subprocess.check_output(sandbox + list(args), env=env, preexec_fn=user,
+                                           text=True, timeout=30).strip()
+        assert local("sh", "-ec", 'test ! -e /nix/var/nix/daemon-socket/socket; echo "$NIX_REMOTE"') == "local"
+        existing = str(Path(sys.executable).resolve().parents[1])
+        assert local("nix", "path-info", "--offline", existing) == existing
+        expr = """derivation { name = "agent-local"; system = builtins.currentSystem;
+                  builder = "/bin/sh"; args = [ "-c" "echo private > $out" ]; }"""
+        output = local("sh", "-ec", 'out=$(nix build --offline --impure --no-link --print-out-paths --expr "$1"); '
+                       'test "$(cat "$out")" = private; echo "$out"', "test", expr)
+        assert output.startswith("/nix/store/") and not Path(output).exists()
+        local("test", "!", "-e", output)
         for mode, profile, hostname in [
             ("private", "codex", "api.openai.com"),
             ("internet", "offline", "api.openai.com"),

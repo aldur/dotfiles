@@ -22,7 +22,6 @@ let
         inherit managedHome;
         stateKind = name;
         extraEnvironmentAllowlist = [ "PROFILE_VALUE" ];
-        allowNixDaemon = name == "codex";
       })
       // {
         docker.allowDocker = true;

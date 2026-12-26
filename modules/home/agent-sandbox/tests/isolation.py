@@ -83,10 +83,5 @@ run("@bash@", "-c", "printf hello | cat > pipe-result")
 assert Path("pipe-result").read_text() == "hello"
 run("@bwrap@", "--ro-bind", "/", "/", "--unshare-pid", "--", "@bash@", "-c", "true")
 
-daemon = Path("/nix/var/nix/daemon-socket/socket")
-if os.environ["TEST_AGENT"] == "codex":
-    assert daemon.is_socket()
-    assert os.environ["NIX_REMOTE"] == "daemon"
-else:
-    assert not daemon.exists()
-    assert "NIX_REMOTE" not in os.environ
+assert not Path("/nix/var/nix/daemon-socket/socket").exists()
+assert os.environ.get("NIX_REMOTE") != "daemon"

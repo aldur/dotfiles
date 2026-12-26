@@ -46,8 +46,8 @@ Home Manager's `programs.pi.sandbox`.
 The default `internet` mode allows public destinations and DNS. Both modes
 isolate loopback and block private address ranges, including Tailscale IPv4
 and IPv6. They require `pasta`, TUN and nftables. Setup errors stop the launch.
-The rules do not filter host services reached through Unix sockets, including
-the Nix daemon. `--network host` removes network isolation.
+The rules do not filter host services reached through Unix sockets.
+`--network host` removes network isolation.
 
 Device access is off by default. Each device flag requires read and write
 access on the host. For example, use
@@ -129,8 +129,13 @@ processes. Each extra grant and `--git-write` makes the protection weaker.
   `HOME`, `TMPDIR`, `XDG_*`, `SHELL` and `GNUPGHOME` point into the sandbox.
   Bubblewrap itself starts with an empty environment, so its PID-1 supervisor
   does not expose inherited host variables through `/proc/1/environ`.
-- **Services.** The Nix daemon socket, for builds (`allowNixDaemon`). A
-  session bus proxy that reaches only the listed bus names
+- **Nix.** The host daemon socket stays outside. On hosts with a Nix store
+  database, the launcher copies the database and mounts a private writable
+  overlay on the store. Builds use the sandbox network policy. New paths
+  and logs disappear at exit. Use `nix build --no-link` to avoid stale links.
+  Host garbage collection can remove inputs during a session. Without a
+  database the store is read-only.
+- **Services.** A session bus proxy that reaches only the listed bus names
   (`extraDbusTalk`). Selected sockets from the runtime directory
   (`extraRuntimeDirAllowlist`).
   The Docker socket when enabled (`allowDocker` or `--docker`).
@@ -144,10 +149,17 @@ processes. Each extra grant and `--git-write` makes the protection weaker.
   `--network host` shares the host network. The network supervisor stops
   the helper and its children when the launcher exits.
 
+## Nix daemon follow-up
+
+When the host firewall uses nftables, replace the separate
+[daemon rules](../../nixos/nix-daemon-firewall.nix) with `nix.firewall`.
+Test DNS, local address filtering and daemon restarts. Before sharing
+the socket, restrict garbage collection and root access, and preserve
+the network policy of each profile.
+
 ## Protected Git metadata
 
-The agent must not add Git hooks or change Git configuration. The launcher
-mounts `.git` read-only:
+The launcher mounts existing Git metadata read-only:
 
 - at the root of each writable grant and in each nested repository,
 - in worktrees and submodules, through the `gitdir:` pointer,
@@ -158,6 +170,11 @@ placeholder, so the agent cannot create it. The placeholder is removed when
 the last sandbox that uses it exits.
 
 `--git-write` disables this protection for one launch. `--rw .git` does not.
+
+An agent can create a new nested repository. The Linux home session
+disables Git hooks and file system monitors even if a repository enables
+them. Other repository settings still apply. Review new repositories before
+you use host tools in them.
 
 The shared Lazygit package ignores automatically discovered repository and
 parent-directory configuration (`.lazygit.yml` and `.git/lazygit.yml`). User
@@ -217,7 +234,7 @@ See the [direnv policy](../../shared/programs/direnv/README.md).
 Set `filesystem.readOnlyPaths` and `filesystem.readWritePaths` under
 `programs.aldur.codex.sandbox`, `programs.aldur.claude-code.sandbox` or
 `programs.pi.sandbox`. Use strings to keep file contents out of the Nix store.
-The other options are `network`, `allowNixDaemon`, `allowDocker`,
+The other options are `network`, `allowDocker`,
 `allowJournal`, `extraEnvironmentAllowlist`, `extraRuntimeDirAllowlist` and
 `extraDbusTalk`.
 See [options.nix](options.nix).
@@ -237,7 +254,7 @@ in [launch.py](launch.py) if a later launch needs the data.
 KVM is unavailable. It checks a host-loopback DNS resolver, outbound HTTP to
 a separate network, port isolation, an allowed Unix activity socket, exit
 status, and cleanup after normal exit, TERM and KILL. It uses no public
-endpoint. This does not verify host-specific Bee hook configuration.
+endpoint. Test application hooks separately on each host.
 
 `pi-model-relay` checks concurrent private relays, large responses, stdin,
 exit status and cleanup without TUN or external network access.

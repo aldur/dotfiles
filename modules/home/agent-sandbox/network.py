@@ -65,12 +65,7 @@ def firewall(addresses):
     if addresses is None:
         for family, address in (("ip", "169.254.1.53"), ("ip6", "fd00::53")):
             rules.append(f"{family} daddr {address} meta l4proto {{ udp, tcp }} th dport 53 accept")
-    rules += [
-        "ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, "
-        "169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } reject",
-        "ip6 daddr != 2000::/3 reject",
-        "ip6 daddr 2002::/16 reject",
-    ]
+    rules.append('include "@rejectPrivate@"')
     if addresses is None:
         rules.append("accept")
     else:

@@ -17,8 +17,7 @@
     enabled = true;
     autoUpdate = true;
   };
-  # Disable hooks by default; repository settings can override this.
-  # Re-enable for trusted repositories with e.g. `git config core.hooksPath .husky`.
+  # The Linux agent module also enforces this in the user session.
   core.hooksPath = "/dev/null";
   # Require --git-dir or GIT_DIR for bare repositories instead of discovering
   # them implicitly inside a checkout. Normal working repositories still work.

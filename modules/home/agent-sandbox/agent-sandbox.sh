@@ -39,7 +39,6 @@ if [ "$private_store" = 1 ]; then
   [ -n "$argc_store_seed" ] || die "--store-seed is required"
   [ -d "$argc_store_seed/nix/store" ] && [ -f "$argc_store_seed/nix/var/nix/db/db.sqlite" ] ||
     die "invalid Nix seed store: $argc_store_seed"
-  allow_nix_daemon=0
 elif [ -n "$argc_store_seed" ]; then
   die "--store-seed requires the evaluation sandbox"
 fi
@@ -164,12 +163,6 @@ for entry in "${runtime_allowlist[@]}"; do
     service_mounts+=(--bind "$source" "$runtime/$entry")
   fi
 done
-if [ "$allow_nix_daemon" = 1 ] && [ -S /nix/var/nix/daemon-socket/socket ]; then
-  service_mounts+=(
-    --bind /nix/var/nix/daemon-socket/socket /nix/var/nix/daemon-socket/socket
-  )
-  nix_environment=(--setenv NIX_REMOTE daemon)
-fi
 
 docker_environment=()
 docker_args=()
@@ -233,10 +226,13 @@ filesystem_args=(
 )
 
 store_args=()
-if [ "$private_store" = 1 ]; then
+if [ "$private_store" = 1 ] || [ -f /nix/var/nix/db/db.sqlite ]; then
   filesystem_args+=(--sandbox-store)
   nix_environment=(--setenv NIX_REMOTE local)
-  store_args=(--store-seed "$argc_store_seed" --store-shell "$sandbox_shell")
+  store_args=(--store-shell "$sandbox_shell")
+  if [ "$private_store" = 1 ]; then
+    store_args+=(--store-seed "$argc_store_seed")
+  fi
 else
   filesystem_args+=(--ro-bind /nix/store /nix/store)
 fi

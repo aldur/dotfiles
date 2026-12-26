@@ -59,7 +59,7 @@ case ${1:-} in
             nvim -u NONE -i NONE -n --cmd 'set nomodeline' \
             -c 'set buftype=nofile' \
             -c 'nnoremap q <Cmd>qa!<CR>' \
-            -c 'nnoremap <CR> <Cmd>lua require("vim.ui.clipboard.osc52").copy("+")(vim.fn.getline(1, "$"))<CR><Cmd>qa!<CR>' \
+            -c 'nnoremap <CR> <Cmd>lua vim.fn.system({"tmux","load-buffer","-w","-"},table.concat(vim.fn.getline(1,"$"),"\n"))<CR><Cmd>qa!<CR>' \
             "$selection"
         exit 0
         ;;

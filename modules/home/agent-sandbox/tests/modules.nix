@@ -147,4 +147,18 @@ assert lib.assertMsg (lib.all lib.id (
 runCommand "agent-sandbox-modules" {
   passthru.transportManifest = manifest "wrappers";
   passthru.tests.cli = runCommand "agent-yolo-cli" { } (runTests "cli");
-} (runTests "wrappers")
+} ''
+  (
+    ${lib.toShellVars (lib.filterAttrs (name: _: lib.hasPrefix "GIT_CONFIG_" name) defaults.home.sessionVariables)}
+    export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_KEY_1 GIT_CONFIG_VALUE_1
+    git=${lib.getExe pkgs.git}
+    "$git" init -q nested
+    cd nested
+    "$git" config --local core.fsmonitor true
+    "$git" config --local core.hooksPath .hooks
+    test "$("$git" config --get core.fsmonitor)" = false
+    test "$("$git" config --get core.hooksPath)" = /dev/null
+    "$git" status --porcelain
+  )
+  ${runTests "wrappers"}
+''

@@ -11,7 +11,6 @@ let
     runtimeAllowlist = cfg.extraRuntimeDirAllowlist;
     inherit (cfg)
       extraDbusTalk
-      allowNixDaemon
       allowDocker
       allowJournal
       network
@@ -63,7 +62,16 @@ in
     description = "Shared sandbox command, including the enabled agents' mount profiles.";
   };
 
-  config.home.packages = lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-    config.programs.agent-sandbox.package
-  ];
+  config.home = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
+    packages = [ config.programs.agent-sandbox.package ];
+
+    # A new nested repository can override the host's global Git settings.
+    sessionVariables = {
+      GIT_CONFIG_COUNT = "2";
+      GIT_CONFIG_KEY_0 = "core.fsmonitor";
+      GIT_CONFIG_VALUE_0 = "false";
+      GIT_CONFIG_KEY_1 = "core.hooksPath";
+      GIT_CONFIG_VALUE_1 = "/dev/null";
+    };
+  };
 }

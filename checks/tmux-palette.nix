@@ -4,6 +4,7 @@
   writeText,
   writeShellApplication,
   tmux,
+  tcopy,
   tmux-palette,
   tmux-popup-session,
   moreutils,
@@ -43,6 +44,14 @@ runCommand "tmux-palette-check"
     tmux -S "$sock" -f ${config} new-session -ds outer -n main cat
     export TMUX="$sock,0,0"
     trap 'tmux kill-server || true' EXIT
+
+    test "$(tmux show -sv set-clipboard)" = external
+    test "$(tmux show -sv get-clipboard)" = off
+    ${lib.getExe tcopy} -- from arguments
+    test "$(tmux show-buffer)" = 'from arguments'
+    printf 'line 1\nline 2\n' > input
+    ${lib.getExe tcopy} < input
+    tmux save-buffer - | cmp input -
 
     tmux new-window -n notes cat
     tmux split-window cat

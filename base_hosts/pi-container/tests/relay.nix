@@ -4,7 +4,6 @@ let
   sandbox = import ../../../modules/home/agent-sandbox/package.nix { inherit pkgs lib; } {
     enableDbus = false;
     profiles.pi = {
-      allowNixDaemon = false;
       allowOutboundNetwork = false;
       extraEnvironmentAllowlist = [ "LLAMA_SOCKET_PATH" ];
     };

@@ -2,7 +2,7 @@
 
 import argparse
 import ctypes
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import fcntl
 import hashlib
 import http.client
@@ -640,18 +640,25 @@ def main(resources):
             system += ["--ro-bind", str(source), str(destination)]
         index = mounts.index("--sandbox-system")
         mounts[index:index + 1] = system
-        if options.store_seed is not None:
-            if not options.store_shell:
-                fail("--store-shell is required with --store-seed")
+        if options.store_shell:
             root = directory(scratch / "nix")
-            seed = options.store_seed.resolve(strict=True)
-            overlays = []
-            for name, target in (("store", "/nix/store"), ("state", "/nix/var/nix")):
-                upper, work = root / (name + "-upper"), root / (name + "-work")
-                upper.mkdir()
-                work.mkdir()
-                overlays += ["--overlay-src", str(seed / target.lstrip("/")),
-                             "--overlay", str(upper), str(work), target]
+            seed = options.store_seed.resolve(strict=True) if options.store_seed else Path("/")
+            state = directory(root / "state")
+            db = directory(state / "db")
+            source = seed / "nix/var/nix/db"
+            # Take a consistent snapshot, including committed WAL pages.
+            import sqlite3
+            uri = (source / "db.sqlite").as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as host:
+                with closing(sqlite3.connect(db / "db.sqlite")) as local:
+                    host.backup(local)
+            (db / "schema").write_bytes((source / "schema").read_bytes())
+            overlays = [
+                "--overlay-src", str(seed / "nix/store"),
+                "--overlay", str(directory(root / "upper")), str(directory(root / "work")), "/nix/store",
+                "--bind", str(state), "/nix/var/nix",
+                *private("nix-logs", "/nix/var/log/nix"),
+            ]
             config = root / "nix.conf"
             config.write_text(
                 "experimental-features = nix-command flakes\n"

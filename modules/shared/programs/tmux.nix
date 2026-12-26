@@ -21,8 +21,9 @@ in
   newSession = true;
 
   extraConfig = ''
-    # Forward OSC 52 to the terminal for clipboard access over SSH
-    set -g set-clipboard on
+    # Only tmux can copy to the terminal. Ignore clipboard requests from panes.
+    set -s set-clipboard external
+    set -s get-clipboard off
 
     # enable RGB support and make nvim autoread work
     set -as terminal-features ',*-256color:RGB'

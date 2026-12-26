@@ -367,11 +367,7 @@ in
             editInTerminal = true;
           }
           //
-            # Without this, lazygit falls back to a library that shells out to
-            # xclip/xsel/wl-copy — none of which these hosts have — so copying a
-            # hash silently does nothing. tcopy uses OSC 52 instead, which tmux
-            # forwards to the outer terminal (`set-clipboard on`). Darwin keeps
-            # the native pbcopy path. lazygit shell-quotes {{text}} itself.
+            # Use tcopy over SSH. Darwin uses pbcopy.
             lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
               copyToClipboardCmd = "${lib.getExe pkgs.tcopy} -- {{text}}";
             };

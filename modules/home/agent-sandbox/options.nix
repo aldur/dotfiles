@@ -126,16 +126,6 @@ in
         '';
       };
     };
-    allowNixDaemon = mkOption {
-      type = types.bool;
-      default = true;
-      description = ''
-        Expose the host Nix daemon socket, when present, so builds work with
-        the read-only store. The daemon authorizes requests as the invoking
-        user; this grants service access, not just access to a file. Disable
-        it to omit this socket. Do not use a trusted Nix user for confinement.
-      '';
-    };
     allowJournal = mkOption {
       type = types.bool;
       default = false;

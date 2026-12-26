@@ -26,7 +26,6 @@ let
         profiles.pi = {
           # The container launch controls network access.
           network = "host";
-          allowNixDaemon = false;
           readOnlyPaths = [
             "/bin"
             "/usr/bin"
