@@ -93,8 +93,8 @@ pkgs.runCommand "pi-standalone-test" { } ''
   backups=("$PI_CODING_AGENT_DIR"/.dotfiles-backup.*)
   test "''${#backups[@]}" = 1
 
-  rm "$PI_CODING_AGENT_DIR/skills/writing-well"
-  ln -s /old/skill "$PI_CODING_AGENT_DIR/skills/writing-well"
+  rm "$PI_CODING_AGENT_DIR/skills"
+  ln -s /old/skills "$PI_CODING_AGENT_DIR/skills"
   ${pkgs.lib.getExe pi} --version
   cmp "$PI_CODING_AGENT_DIR/skills/writing-well/SKILL.md" ${../../../skills/writing-well/SKILL.md}
   backups=("$PI_CODING_AGENT_DIR"/.dotfiles-backup.*)
@@ -149,11 +149,13 @@ pkgs.runCommand "pi-standalone-test" { } ''
 
   # Home Manager owns these files. Startup must preserve their contents and links.
   export PI_CODING_AGENT_DIR="$HOME/managed-agent"
-  mkdir -p "$PI_CODING_AGENT_DIR/skills/writing-well" "$HOME/.config/agents"
+  mkdir -p "$PI_CODING_AGENT_DIR" "$HOME/.config/agents"
   printf 'managed instructions' > "$HOME/.config/agents/AGENTS.md"
   ln -s "$HOME/.config/agents/AGENTS.md" "$PI_CODING_AGENT_DIR/AGENTS.md"
-  ln -s ${../../../skills/writing-well/SKILL.md} "$PI_CODING_AGENT_DIR/skills/writing-well/SKILL.md"
-  printf %s ${lib.escapeShellArg home.home.file.".pi/agent/.home-manager".text} > "$PI_CODING_AGENT_DIR/.home-manager"
+  ln -s ${home.home.file.".pi/agent/skills".source} "$PI_CODING_AGENT_DIR/skills"
+  printf %s ${
+    lib.escapeShellArg home.home.file.".pi/agent/.home-manager".text
+  } > "$PI_CODING_AGENT_DIR/.home-manager"
   ${lib.getExe configured.configSync} ${managed} "$PI_CODING_AGENT_DIR"
   cp "$PI_CODING_AGENT_DIR/settings.json" "$TMPDIR/settings.json"
   cp "$PI_CODING_AGENT_DIR/keybindings.json" "$TMPDIR/keybindings.json"
@@ -171,8 +173,8 @@ pkgs.runCommand "pi-standalone-test" { } ''
     cmp "$PI_CODING_AGENT_DIR/mcp.json" "$TMPDIR/mcp.json"
     test "$(readlink "$PI_CODING_AGENT_DIR/AGENTS.md")" = "$HOME/.config/agents/AGENTS.md"
     test "$(cat "$PI_CODING_AGENT_DIR/AGENTS.md")" = 'managed instructions'
-    test -L "$PI_CODING_AGENT_DIR/skills/writing-well/SKILL.md"
-    test ! -L "$PI_CODING_AGENT_DIR/skills/writing-well"
+    test -L "$PI_CODING_AGENT_DIR/skills"
+    test -f "$PI_CODING_AGENT_DIR/skills/writing-well/SKILL.md"
     test ! -e "$PI_CODING_AGENT_DIR/skills/tavily-search"
     test -z "$(find "$PI_CODING_AGENT_DIR" -name '.dotfiles-backup.*')"
   done

@@ -2,6 +2,15 @@
 let
   sandbox = import ../package.nix { inherit pkgs lib; } {
     enableDbus = false;
+    profiles.codex.stateKind = "codex";
+    profiles.custom = {
+      stateKind = "codex";
+      allowedHosts = [ "custom.test" ];
+    };
+    profiles.offline = {
+      stateKind = "codex";
+      allowedHosts = [ ];
+    };
     profiles.hooks = {
       allowNixDaemon = false;
       runtimeAllowlist = [ "activity.sock" ];
@@ -24,7 +33,7 @@ pkgs.testers.runNixOSTest {
       isNormalUser = true;
       uid = 1000;
     };
-    boot.kernelModules = [ "tun" ];
+    boot.kernelModules = [ "tun" "nf_tables" ];
     environment.systemPackages = [
       pkgs.python3
       pkgs.iproute2

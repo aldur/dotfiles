@@ -7,6 +7,7 @@
 let
   cfg = config.programs.pi;
   dotfilesSkills = pkgs.pi.skills;
+  skillTree = pkgs.linkFarm "pi-skills" dotfilesSkills;
   jsonType = (pkgs.formats.json { }).type;
   managedConfig = pkgs.writeText "pi-managed-config.json" (
     builtins.toJSON { inherit (cfg) settings keybindings mcp; }
@@ -44,6 +45,18 @@ in
       internal = true;
       description = "Synchronize the declared Pi settings, keybindings, and MCP servers.";
     };
+    managedHome =
+      (import ../../modules/home/agent-sandbox/options.nix { inherit pkgs lib; }).managedHome "pi"
+        {
+          ".pi/agent" = pkgs.runCommand "pi-agent-config" { } ''
+            mkdir "$out"
+            ${lib.getExe pkgs.pi.configSync} ${managedConfig} "$out"
+          '';
+          ".pi/agent/.home-manager" = pkgs.emptyFile;
+          ".pi/agent/AGENTS.md" = ../../modules/home/agents/AGENTS.md;
+          ".pi/agent/skills" = skillTree;
+        };
+
     evalHarnesses = lib.mkOption {
       type = lib.types.attrsOf lib.types.package;
       readOnly = true;
@@ -59,16 +72,7 @@ in
             import ../../modules/home/eval-harness.nix { inherit pkgs lib; } {
               name = if bare then "pi-bare" else "pi";
               inherit (pkgs.pi-coding-agent) version;
-              home = lib.optionalAttrs (!bare) (
-                {
-                  ".pi/agent" = pkgs.runCommand "pi-eval-agent-config" { } ''
-                    mkdir "$out"
-                    ${lib.getExe pkgs.pi.configSync} ${managedConfig} "$out"
-                  '';
-                  ".pi/agent/AGENTS.md" = ../../modules/home/agents/AGENTS.md;
-                }
-                // lib.mapAttrs' (name: lib.nameValuePair ".pi/agent/skills/${name}") dotfilesSkills
-              );
+              home = if bare then pkgs.emptyDirectory else cfg.managedHome;
               credentials = [ ".pi/agent/auth.json" ];
               sessionDirs = [ ".pi/agent/sessions" ];
               effortLevels = [
@@ -166,26 +170,16 @@ in
       packages = lib.optionals cfg.enable [ pkgs.pi ];
 
       # Share the same skill files as Codex and Claude, including Pi-only hosts.
-      file = lib.mkIf cfg.enable (
-        { ".pi/agent/.home-manager".text = ""; }
-        // lib.mapAttrs' (
-          name: source:
-          lib.nameValuePair ".pi/agent/skills/${name}" {
-            inherit source;
-            recursive = true;
-          }
-        ) dotfilesSkills
-      );
+      file = lib.mkIf cfg.enable ({
+        ".pi/agent/.home-manager".text = "";
+        ".pi/agent/skills".source = "${cfg.managedHome}/.pi/agent/skills";
+      });
 
       # Remove the Nix store links of the standalone launcher. Home Manager
       # does not replace a symlink that it does not own.
       activation.piStandaloneLinks = lib.mkIf cfg.enable (
         lib.hm.dag.entryBefore [ "checkLinkTargets" ] ''
-          for target in "$HOME"/.pi/agent/AGENTS.md ${
-            lib.concatMapStringsSep " " (
-              name: ''"$HOME"/${lib.escapeShellArg ".pi/agent/skills/${name}"}''
-            ) (lib.attrNames dotfilesSkills)
-          }; do
+          for target in "$HOME"/.pi/agent/{AGENTS.md,skills}; do
             link=$(readlink "$target") || continue
             if [[ $link == ${builtins.storeDir}/* && $link != *-home-manager-files/* ]]; then
               run rm $VERBOSE_ARG "$target"

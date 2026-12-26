@@ -28,12 +28,6 @@ in
       exec ${lib.getExe pi} "$@"
     fi
     ${lib.getExe pi.configSync} ${defaults} "$agent_dir"
-    mkdir -p "$agent_dir/skills"
-    # Remove only the link from the previous standalone package.
-    tavily="$agent_dir/skills/tavily-search"
-    if [[ -L "$tavily" && "$(readlink "$tavily")" == ${builtins.storeDir}/*-tavily-skills-*/tavily-search ]]; then
-      rm "$tavily"
-    fi
     backup_dir=
     link_managed() {
       local source="$1" relative="$2" target="$agent_dir/$2"
@@ -50,14 +44,13 @@ in
       ln -s "$source" "$target"
     }
     link_managed ${../../modules/home/agents/AGENTS.md} AGENTS.md
-    ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: source: ''
-      link_managed ${source} ${lib.escapeShellArg "skills/${name}"}
-    '') skills)}
+    link_managed ${pkgs.linkFarm "pi-skills" skills} skills
     exec ${lib.getExe pi} "$@"
   '';
-}).overrideAttrs (old: {
-  buildCommand = old.buildCommand + ''
-    mkdir -p $out/share/fish/vendor_completions.d
-    ln -s ${pi}/share/fish/vendor_completions.d/pi.fish $out/share/fish/vendor_completions.d/pi.fish
-  '';
-})
+}).overrideAttrs
+  (old: {
+    buildCommand = old.buildCommand + ''
+      mkdir -p $out/share/fish/vendor_completions.d
+      ln -s ${pi}/share/fish/vendor_completions.d/pi.fish $out/share/fish/vendor_completions.d/pi.fish
+    '';
+  })

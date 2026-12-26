@@ -1,6 +1,6 @@
-"""Checked host-side I/O for Claude's sandbox-writable state.
+"""Checked I/O for Claude settings, workspace trust and refresh timestamps.
 
-HOME is the host-selected trust anchor. Never follow entries below it. JSON
+HOME is the trust anchor. Never follow entries below it. JSON
 updates preserve the inode because preservation can bind-mount these files.
 No predictable temporary files or pathname-based chmod/truncation are used.
 """

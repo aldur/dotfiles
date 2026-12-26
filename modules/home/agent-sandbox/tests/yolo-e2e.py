@@ -58,6 +58,9 @@ def check_pi(config):
     state = HOME / '.pi/agent'
     state.mkdir(parents=True)
     (state / 'AGENTS.md').symlink_to(HOME / '.config/agents/AGENTS.md')
+    (state / 'auth.json').write_text('{"token":"initial"}')
+    (state / 'extensions').mkdir()
+    (state / 'extensions/local.ts').touch()
     (state / '.git').mkdir()
     (state / 'sessions').mkdir()
     (state / 'sessions/example').write_text('session')
@@ -66,7 +69,14 @@ def check_pi(config):
 import os
 from pathlib import Path
 state = Path.home() / '.pi/agent'
-assert (state / 'AGENTS.md').read_text() == 'shared instructions'
+assert (state / 'AGENTS.md').read_text() != 'shared instructions'
+assert (state / 'skills/writing-well/SKILL.md').is_file()
+assert not (state / 'extensions/local.ts').exists()
+for name in ['settings.json', 'keybindings.json', 'mcp.json', 'skills']:
+    assert os.statvfs(state / name).f_flag & os.ST_RDONLY, name
+assert (state / 'auth.json').read_text() == '{"token":"initial"}'
+(state / 'new').write_text('{"token":"next"}')
+(state / 'new').replace(state / 'auth.json')
 assert os.statvfs(state / 'AGENTS.md').f_flag & os.ST_RDONLY
 assert os.statvfs(state / '.git').f_flag & os.ST_RDONLY
 assert (state / 'sessions/example').read_text() == 'session'
@@ -78,6 +88,12 @@ assert not (Path.home() / '.claude').exists()
 assert not (Path.home() / 'host-only').exists()
 """], env=env)
     assert (state / 'sessions/example').read_text() == 'resumed'
+    assert json.loads((state / 'auth.json').read_text()) == {'token': 'initial'}
+    run([*sandbox, '--profile', 'pi', '--', sys.executable, '-c', """
+import json
+from pathlib import Path
+assert json.loads((Path.home() / '.pi/agent/auth.json').read_text()) == {'token': 'next'}
+"""])
     custom = HOME / 'custom state'
     for value, expected in [(str(custom), custom),
                           ('relative', WORK / 'relative'), ('~/custom', HOME / 'custom')]:
@@ -89,7 +105,7 @@ assert not (Path.home() / '.pi/agent').exists()
 assert os.environ['PI_CODING_AGENT_DIR'] == sys.argv[1]
 (Path(sys.argv[1]) / 'marker').touch()
 """, str(expected)], env=dict(env, PI_CODING_AGENT_DIR=value))
-        assert (expected / 'marker').exists()
+        assert not (expected / 'marker').exists()
     run([*sandbox, '--profile', 'pi', '--', 'true'], env=dict(env, PI_CODING_AGENT_DIR='relative'))
     assert not (WORK / '~').exists()
     alias = HOME / 'pi-alias'
@@ -137,6 +153,22 @@ def wrappers(config, group):
     if group == 'pi':
         check_pi(config)
         return
+    if group in FLAGS:
+        run([config['sandbox'], '--network', 'host', '--profile', group,
+             '--', sys.executable, '-c', """
+import os, sys
+from pathlib import Path
+profile = Path(sys.argv[1])
+skills = '.agents/skills' if sys.argv[2] == 'codex' else '.claude/skills'
+assert (profile / skills / 'writing-well/SKILL.md').is_file()
+for source in profile.rglob('*'):
+    path = Path.home() / source.relative_to(profile)
+    if source.is_file():
+        assert path.read_bytes() == source.read_bytes(), path
+        if path.name != '.claude.json':
+            assert os.statvfs(path).f_flag & os.ST_RDONLY, path
+assert os.statvfs(Path.home() / skills).f_flag & os.ST_RDONLY
+""", config['managed'][group], group])
     journal_marker = Path('/var/log/journal/marker')
     journal_marker.parent.mkdir(parents=True)
     journal_marker.write_text('journal fixture')
@@ -186,6 +218,8 @@ record = {'argv': sys.argv[1:], 'env': dict(os.environ), 'cwd': os.getcwd(),
           'docker_visible': Path(os.environ['XDG_RUNTIME_DIR']).joinpath('docker.sock').is_socket(),
           'journal_visible': Path('/var/log/journal/marker').exists(),
           'codex_state': Path.home().joinpath('.codex/auth.json').exists()}
+if Path(sys.argv[0]).name == 'claude' and (Path.home() / '.claude.json').exists():
+    record['trusted'] = json.loads((Path.home() / '.claude.json').read_text()).get('projects', {}).get(os.getcwd(), {}).get('hasTrustDialogAccepted')
 instructions = Path.home() / ('.codex/AGENTS.md' if Path(sys.argv[0]).name == 'codex' else '.claude/CLAUDE.md')
 record['instructions'] = instructions.read_text() if instructions.exists() else None
 try:
@@ -222,7 +256,13 @@ if 'probe-grants' in sys.argv:
 with Path('/home/tester/Work/calls.jsonl').open('a') as stream:
     stream.write(json.dumps(record) + '\\n')
 if '-p' in sys.argv:
-    raise SystemExit(1 if Path('fail-refresh').exists() else 0)
+    if Path('fail-refresh').exists():
+        raise SystemExit(1)
+    state = Path.home() / '.claude.json'
+    state.write_text(json.dumps({**json.loads(state.read_text()), 'modelCache': 'fresh'}))
+    raise SystemExit(0)
+if 'check-refresh' in sys.argv:
+    assert json.loads((Path.home() / '.claude.json').read_text()).get('modelCache') == 'fresh', 'missing model cache'
 print(json.dumps(record))
 raise SystemExit(23 if 'exit-23' in sys.argv else 0)
 ''', config['python'])
@@ -260,7 +300,8 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
                 assert record['argv'] == [*prefix, *payload], record
                 assert record['cwd'] == str(WORK), record
                 assert record['host_visible'] == (not sandboxed), record
-                assert record['instructions'] == 'shared instructions', record
+                expected = Path(config['instructions']).read_text() if sandboxed else 'shared instructions'
+                assert record['instructions'] == expected, record
                 assert record['instructions_writable'] == (not sandboxed), record
                 assert record['kvm_visible'] == (not sandboxed), record
                 assert record['docker_visible'] == (not sandboxed or case['docker']), record
@@ -275,21 +316,25 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
                     assert actual.get('IS_SANDBOX') == '1', record
                     assert actual.get('CLAUBBIT') == '1', record
                     assert actual.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC') == '1', record
+                    assert (actual.get('CLAUDE_CODE_DISABLE_AUTO_MEMORY') == '1') == sandboxed, record
                     assert (actual.get('CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS') == '1') == sandboxed, record
-                    trust = json.loads((HOME / '.claude.json').read_text())
-                    assert trust['projects'][str(WORK)]['hasTrustDialogAccepted'] is True, trust
+                    assert record['trusted'] is True, record
                 assert ('outside the sandbox' in result.stderr) == (bypass and case['sandbox']), result.stderr
             print(f'passed: {kind}-yolo sandbox={case["sandbox"]}, docker={case["docker"]}, journal={case["journal"]}', flush=True)
             # Check shared parsing once per agent and sandbox mode.
             if not FLAGS.keys() <= case['launchers'].keys() or case['docker'] or case['journal']:
                 continue
-            _, records = invoke(launcher, ['update', '--fixture'], environ=dict(
-                env, DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1'))
-            assert len(records) == 1 and records[0]['argv'] == ['update', '--fixture'], records
-            assert records[0]['host_visible'], records
-            if kind == 'claude':
-                assert 'DISABLE_AUTOUPDATER' not in records[0]['env'], records
-                assert 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' not in records[0]['env'], records
+            if case['sandbox']:
+                failed, records = invoke(launcher, ['update'], code=1)
+                assert 'pinned client' in failed.stderr and not records
+            else:
+                _, records = invoke(launcher, ['update', '--fixture'], environ=dict(
+                    env, DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1'))
+                assert len(records) == 1 and records[0]['argv'] == ['update', '--fixture'], records
+                assert records[0]['host_visible'] and records[0]['cwd'] == str(HOME), records
+                if kind == 'claude':
+                    assert 'DISABLE_AUTOUPDATER' not in records[0]['env'], records
+                    assert 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' not in records[0]['env'], records
             prefix = [FLAGS[kind]] + (['--no-daemon'] if kind == 'codex' and case['sandbox'] else [])
             _, records = invoke(launcher, ['--', '--help'])
             assert records[-1]['argv'] == [*prefix, '--help'], records
@@ -301,7 +346,7 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
                 assert records[-1]['argv'] == [*prefix, flag], records
                 failed, records = invoke(launcher, [flag, '--no-sandbox'], code=1)
                 assert 'sandbox options require' in failed.stderr and not records, failed
-            for mode in ('private', 'host'):
+            for mode in ('private', 'internet', 'host'):
                 option = '--network'
                 assert option in result.stdout + result.stderr, result
                 _, records = invoke(launcher, ['--', option, mode])
@@ -360,8 +405,8 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
                         'Shared code': [True, True], 'Extra output': [True, True],
                         'Other workspace/.git': [True, git_write]}, record
                     if kind == 'claude':
-                        trust = json.loads((HOME / '.claude.json').read_text())
-                        assert trust['projects'][str(HOME / 'Other workspace')]['hasTrustDialogAccepted'], trust
+                        assert record['trusted'] is True, record
+                        assert str(HOME / 'Other workspace') not in json.loads((HOME / '.claude.json').read_text()).get('projects', {})
                 _, records = invoke(launcher, ['--network', 'host', '--profile', 'default', 'resume'])
                 assert not records[-1]['codex_state'], records
             else:
@@ -419,20 +464,15 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
         assert config_path.stat().st_ino == inode
     assert len(profile_names) == 1, profile_names
     generated = HOME / '.codex' / (next(iter(profile_names)) + '.config.toml')
-    generated.write_text('model_reasoning_effort = "low"\n' + generated.read_text())
-    _, records = invoke(launcher, ['-C', str(target)])
-    assert records[-1]['profile_config']['model_reasoning_effort'] == 'low', records
+    assert not generated.exists()
     custom = HOME / '.codex/custom.config.toml'
     custom.write_text('model_reasoning_effort = "high"\n')
     for args in (['-p', 'custom'], ['--profile=custom'], ['-pcustom']):
-        _, records = invoke(launcher, ['--', *args, '-C', str(target)])
-        trust = records[-1]['profile_config']
-        assert trust['model_reasoning_effort'] == 'high', trust
-        assert trust['projects'][str(target)]['trust_level'] == 'trusted', trust
-        assert records[-1]['profile_name'] not in profile_names
+        result, records = invoke(launcher, ['--', *args, '-C', str(target)], code=1)
+        assert not records and 'custom.config.toml' in result.stderr, result
     assert config_path.read_text() == original
     assert custom.read_text() == 'model_reasoning_effort = "high"\n'
-    print('passed: Codex trust profiles follow -C/--cd, preserve selected profiles and leave user config untouched', flush=True)
+    print('passed: Codex trust profiles follow -C/--cd, reject undeclared profiles and leave user config untouched', flush=True)
 
     # App-server accepts config overrides, but rejects the CLI's --profile.
     # Exercise both sandboxed and unsandboxed launchers, with globals before
@@ -496,15 +536,15 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
         config_path.chmod(0o600)
     print('passed: concurrent Codex launches preserve external config updates and accept a read-only user config', flush=True)
 
-    # The real Codex launcher must prefer either standalone layout to Nix.
-    link(BIN / 'codex', config['native']['codex'])
+    # Neither a local PATH entry nor a standalone install can select the client.
+    link(BIN / 'codex', '/bin/false')
     for relative in ('bin/codex', 'codex'):
         standalone = HOME / '.codex/packages/standalone/current' / relative
-        link(standalone, probe)
+        link(standalone, '/bin/false')
         _, records = invoke(config['cases']['all']['launchers']['codex'], ['standalone'])
         assert records[-1]['argv'] == [FLAGS['codex'], '--no-daemon', 'standalone'], records
         standalone.unlink()
-    print('passed: Codex standalone selection through codex-yolo', flush=True)
+    print('passed: pinned Codex takes precedence over local binaries', flush=True)
 
 
 def check_refresh(config, invoke, env, stamp):
@@ -514,36 +554,39 @@ def check_refresh(config, invoke, env, stamp):
                         environ=dict(env, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1'))
     assert len(records) == 1 and 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' not in records[0]['env'], records
     assert records[0]['argv'] == [FLAGS['claude'], 'resume'], records
-    _, records = invoke(launcher, ['--refresh', 'resume'])
+    original = (HOME / '.claude.json').read_bytes()
+    stamp.unlink()
+    _, records = invoke(launcher, ['--refresh', 'resume', 'check-refresh'])
+    assert not stamp.exists() and (HOME / '.claude.json').read_bytes() == original
     assert len(records) == 2, records
     assert records[0]['argv'] == ['-p', '/model', '--strict-mcp-config', '--settings', '{"disableAllHooks":true}'], records
     assert records[0]['env'].get('DISABLE_AUTOUPDATER') == '1', records
     assert 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' not in records[0]['env'], records
-    assert records[1]['argv'] == [FLAGS['claude'], 'resume'], records
+    assert records[1]['argv'] == [FLAGS['claude'], 'resume', 'check-refresh'], records
+    _, records = invoke(launcher, ['resume'])
+    assert len(records) == 1 and not stamp.exists()
+    host = config['cases']['unsandboxed']['launchers']['claude']
     for stale in ('old-version 0\n', 'fixture-1 0\n'):
         stamp.write_text(stale)
-        _, records = invoke(launcher, ['resume'])
+        _, records = invoke(host, ['resume'])
         assert len(records) == 2 and stamp.read_text().startswith('fixture-1 '), records
-    for case in combined_cases(config):
-        print(f'testing Claude refresh timestamps: sandbox={case["sandbox"]}, docker={case["docker"]}',
-              flush=True)
-        for timestamp in ('', 'not-a-number', '1+2', '+1', '-1', '0x10', '1 2',
-                          '9' * 100, '0000000000', '0000000008', '9999999999',
-                          str(int(time.time()) + 86400),
-                          str(int(time.time()) - 7 * 24 * 3600)):
-            stamp.write_text(f'fixture-1 {timestamp}\n')
-            result, records = invoke(case['launchers']['claude'], ['resume'])
-            assert len(records) == 2, (case, timestamp, result.stderr, records)
-            assert records[0]['argv'][0:2] == ['-p', '/model'], records
-            assert records[1]['argv'] == [FLAGS['claude'], 'resume'], records
-            version, refreshed = stamp.read_text().split()
-            assert version == 'fixture-1' and abs(int(refreshed) - time.time()) < 30, timestamp
-        for age in (0, 7 * 24 * 3600 - 60):
-            stamp.write_text(f'fixture-1 {int(time.time()) - age}\n')
-            previous_stamp = stamp.read_text()
-            _, records = invoke(case['launchers']['claude'], ['resume'])
-            assert len(records) == 1 and stamp.read_text() == previous_stamp, records
-    print('passed: Claude rejects malformed, oversized and future timestamps in both sandbox modes', flush=True)
+    for timestamp in ('', 'not-a-number', '1+2', '+1', '-1', '0x10', '1 2',
+                      '9' * 100, '0000000000', '0000000008', '9999999999',
+                      str(int(time.time()) + 86400),
+                      str(int(time.time()) - 7 * 24 * 3600)):
+        stamp.write_text(f'fixture-1 {timestamp}\n')
+        result, records = invoke(host, ['resume'])
+        assert len(records) == 2, (timestamp, result.stderr, records)
+        assert records[0]['argv'][0:2] == ['-p', '/model'], records
+        assert records[1]['argv'] == [FLAGS['claude'], 'resume'], records
+        version, refreshed = stamp.read_text().split()
+        assert version == 'fixture-1' and abs(int(refreshed) - time.time()) < 30, timestamp
+    for age in (0, 7 * 24 * 3600 - 60):
+        stamp.write_text(f'fixture-1 {int(time.time()) - age}\n')
+        previous_stamp = stamp.read_text()
+        _, records = invoke(host, ['resume'])
+        assert len(records) == 1 and stamp.read_text() == previous_stamp, records
+    print('passed: Claude rejects malformed, oversized and future timestamps on the host', flush=True)
     previous_stamp = stamp.read_text()
     (WORK / 'fail-refresh').touch()
     result, records = invoke(launcher, ['--refresh', 'resume'])
@@ -762,6 +805,17 @@ def run_fixture(config, manifest, mode, group):
                    '--setenv', 'LANG', 'C.UTF-8',
                    '--', config['dbus'], f'--config-file={config["dbusConfig"]}', '--',
                    config['python'], '/test.py', manifest, mode, group]
+        if mode == 'wrappers' and group != 'pi':
+            probe = home / 'Work/probe'
+            probe.touch()
+            kind = 'claude' if group == 'refresh' else group
+            index = command.index('--')
+            command[index:index] = ['--ro-bind', str(probe), config['native'][kind]]
+        if mode == 'cli':
+            # Substitute offline API settings in the disposable Nix generation.
+            index = command.index('--')
+            for kind, path in [('codex', '.codex/config.toml'), ('claude', '.claude/settings.json')]:
+                command[index:index] = ['--ro-bind', str(home / path), str(Path(config['managed'][kind]) / path)]
         # Recording-client modes run hundreds of individually bounded launches,
         # including a refresh and a normal launch for each stale timestamp.
         # Allow the full matrix to finish on CI while keeping each call's

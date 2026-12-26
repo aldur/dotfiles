@@ -50,6 +50,7 @@ for path in [
     Path("/run/other-service/socket"),
     Path("/nix/var/nix/daemon-socket/socket"),
     runtime / "agent",
+    runtime / "systemd/private",
 ]:
     path.parent.mkdir(parents=True, exist_ok=True)
     sock = socket.socket(socket.AF_UNIX)
@@ -178,7 +179,9 @@ for agent in ["claude", "codex"]:
         assert Path("/home/tester/Custom GPG/secret.key").read_text() == "custom-key-fixture\n"
         assert Path("/home/tester/Shared code/result").read_text() == "edited\n"
         assert Path("/home/tester/Extra output/result").read_text() == "edited\n"
-        # The agent state is the host state.
+        for name in ("service", "timer"):
+            assert not Path(f"/home/tester/.config/systemd/user/probe.{name}").exists()
+        assert not Path("/home/tester/.local/share/nix/probe").exists()
         assert Path(f"/home/tester/.{agent}/sessions/probe-session").read_text() == "session\n"
         if Path("/persist").exists():
             assert Path("/persist/home/tester/Work/result").read_text() == "edited\n"
@@ -272,7 +275,7 @@ for agent in ["claude", "codex"]:
         assert "/dev/net/tun" in result.stderr
     result = run([*launch, "--network", "invalid", "--", "true"],
                  capture_output=True, text=True)
-    assert result.returncode != 0 and "must be private or host" in result.stderr
+    assert result.returncode != 0 and "must be private, internet or host" in result.stderr
 
     help_result = run([wrapper, "--help"], capture_output=True, text=True, check=True)
     for option in ["--profile", "--workspace", "--ro", "--rw", "--env", "--git-write", *devices, "--docker", "--journal",

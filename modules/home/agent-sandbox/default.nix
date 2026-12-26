@@ -7,15 +7,6 @@
 }:
 let
   agents = config.programs.aldur;
-  instructionsDirectory =
-    let
-      directory = config.programs.agent-instructions.directory;
-      homePrefix = "${config.home.homeDirectory}/";
-    in
-    if lib.hasPrefix homePrefix directory then
-      "~/${lib.removePrefix homePrefix directory}"
-    else
-      directory;
   profile = cfg: {
     runtimeAllowlist = cfg.extraRuntimeDirAllowlist;
     inherit (cfg)
@@ -24,6 +15,7 @@ let
       allowDocker
       allowJournal
       network
+      allowedHosts
       extraEnvironmentAllowlist
       ;
     inherit (cfg.filesystem) readOnlyPaths readWritePaths;
@@ -34,25 +26,19 @@ let
       lib.optionalAttrs agents.codex.enable {
         codex = profile agents.codex.sandbox // {
           stateKind = "codex";
-          agentReadOnlyPaths = [
-            "~/.codex/packages"
-            "~/.agents/skills"
-            instructionsDirectory
-          ];
+          managedHome = agents.codex.managedHome;
         };
       }
       // lib.optionalAttrs agents.claude-code.enable {
         claude = profile agents.claude-code.sandbox // {
           stateKind = "claude";
-          agentReadOnlyPaths = [
-            "~/.local/share/claude/versions"
-            instructionsDirectory
-          ];
+          managedHome = agents.claude-code.managedHome;
         };
       }
       // lib.optionalAttrs config.programs.pi.enable {
         pi = profile config.programs.pi.sandbox // {
           stateKind = "pi";
+          managedHome = config.programs.pi.managedHome;
           stateDirEnv = "PI_CODING_AGENT_DIR";
           extraEnvironmentAllowlist = [
             "LLAMA_BASE_URL"
@@ -62,8 +48,8 @@ let
             "PI_OPENAI_PROFILE"
             "PI_SUBAGENT_CONCURRENCY"
             "PI_SUBAGENT_MAX_TASKS"
-          ] ++ config.programs.pi.sandbox.extraEnvironmentAllowlist;
-          agentReadOnlyPaths = [ instructionsDirectory ];
+          ]
+          ++ config.programs.pi.sandbox.extraEnvironmentAllowlist;
         };
       };
   };

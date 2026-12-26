@@ -147,33 +147,24 @@ in
           codex.writableSettings.tui.whimsy = false;
 
           better-nix-search.enable = true;
-          # The merge strips old hook entries by marker before it adds the
-          # Nix entries. Without the marker, each activation adds a copy.
-          claude-code.nixManagedHookMarkers = [ "notify-send" ];
-          claude-code.writableSettings.hooks = {
-            Stop = [
-              {
-                matcher = "";
-                hooks = [
-                  {
-                    type = "command";
-                    command = "${lib.getExe pkgs.libnotify} 'Claude' 'Done'";
-                  }
-                ];
-              }
-            ];
-            Notification = [
-              {
-                matcher = "";
-                hooks = [
-                  {
-                    type = "command";
-                    command = "${lib.getExe pkgs.libnotify} 'Claude' 'Needs input'";
-                  }
-                ];
-              }
-            ];
-          };
+          claude-code.writableSettings.hooks =
+            let
+              notify = message: [
+                {
+                  matcher = "";
+                  hooks = [
+                    {
+                      type = "command";
+                      command = "${lib.getExe pkgs.libnotify} 'Claude' '${message}'";
+                    }
+                  ];
+                }
+              ];
+            in
+            {
+              Stop = notify "Done";
+              Notification = notify "Needs input";
+            };
         };
         home = {
           packages = with pkgs; [

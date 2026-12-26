@@ -44,6 +44,12 @@ for name in (
             assert error.errno == errno.ENOENT, (name, error)
         else:
             raise AssertionError(f"host socket reachable: {name}")
+assert not (Path(os.environ["XDG_RUNTIME_DIR"]) / "systemd/private").exists()
+for relative in (".config/systemd/user/probe.service", ".config/systemd/user/probe.timer",
+                 ".local/share/nix/probe"):
+    marker = Path.home() / relative
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch(exist_ok=False)
 assert not Path("/dev/host-device").exists()
 assert not Path("/dev/dri").exists()
 assert not Path("/sys").exists()

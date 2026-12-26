@@ -12,6 +12,7 @@ let
   tomlFormat = pkgs.formats.toml { };
   tomlPython = pkgs.python3.withPackages (ps: [ ps.tomlkit ]);
   dotfilesSkills = import ../../../skills;
+  skillTree = pkgs.linkFarm "codex-skills" dotfilesSkills;
 
   privacySettings = {
     analytics.enabled = false;
@@ -79,11 +80,14 @@ let
     inherit pkgs;
     sandboxPackage = config.programs.agent-sandbox.package;
     agent = "codex";
-    client = codex;
+    client = pkgsUnstable.codex;
     describe = "Run codex in the sandbox, with no approvals and no native sandbox";
     inherit sandbox;
     text = ''
-      if [ "''${1-}" = update ]; then
+      if [ "''${#sandbox[@]}" -gt 0 ]; then
+        export PATH="${lib.getBin pkgsUnstable.codex}/bin:$PATH"
+      elif [ "''${1-}" = update ]; then
+        cd "$HOME"
         exec codex "$@"
       fi
       if [ "''${1-}" = remote-control ]; then
@@ -100,7 +104,7 @@ let
       # Older (including Nix-pinned) clients do not have this option.
       daemon_args=()
       if [ "''${#sandbox[@]}" -gt 0 ]; then
-        codex_help=$(codex --help)
+        codex_help=$(cd "$HOME" && codex --help)
         if [[ "$codex_help" == *--no-daemon* ]]; then
           daemon_args+=(--no-daemon)
         fi
@@ -119,6 +123,15 @@ in
     description = "Codex settings merged into the writable config.toml during activation.";
   };
 
+  options.programs.aldur.codex.managedHome =
+    (import ../agent-sandbox/options.nix { inherit pkgs lib; }).managedHome "codex"
+      {
+        ".codex/config.toml" = codexSettingsFile;
+
+        ".codex/AGENTS.md" = ../agents/AGENTS.md;
+        ".agents/skills" = skillTree;
+      };
+
   options.programs.aldur.codex.evalHarnesses = lib.mkOption {
     type = lib.types.attrsOf lib.types.package;
     readOnly = true;
@@ -134,14 +147,11 @@ in
           import ../eval-harness.nix { inherit pkgs lib; } {
             name = if bare then "codex-bare" else "codex";
             inherit (pkgsUnstable.codex) version;
-            home = {
-              ".codex/config.toml" = if bare then privacySettingsFile else codexSettingsFile;
-            } // lib.optionalAttrs (!bare) (
-              {
-                ".codex/AGENTS.md" = ../agents/AGENTS.md;
-              }
-              // lib.mapAttrs' (name: lib.nameValuePair ".agents/skills/${name}") dotfilesSkills
-            );
+            home =
+              if bare then
+                (pkgs.linkFarm "codex-bare-home" { ".codex/config.toml" = privacySettingsFile; })
+              else
+                config.programs.aldur.codex.managedHome;
             credentials = [ ".codex/auth.json" ];
             sessionDirs = [ ".codex/sessions" ];
             # From the codex binary: codex sends the value to the API unchecked.
@@ -206,14 +216,7 @@ in
     };
 
     home = {
-      # Shared with Claude; link individual skills so other skills stay writable.
-      file = lib.mapAttrs' (
-        name: source:
-        lib.nameValuePair ".agents/skills/${name}" {
-          inherit source;
-          recursive = true;
-        }
-      ) dotfilesSkills;
+      file.".agents/skills".source = "${config.programs.aldur.codex.managedHome}/.agents/skills";
 
       activation.codexSettings = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
         target="$HOME/.codex/config.toml"

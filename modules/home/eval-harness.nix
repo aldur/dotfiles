@@ -16,8 +16,7 @@
 {
   name,
   version,
-  # Path relative to $HOME -> file or directory to copy there. A target
-  # inside another target is copied after it.
+  # The Nix store directory for a fresh home.
   home,
   credentials,
   sessionDirs,
@@ -84,10 +83,5 @@ pkgs.runCommand "eval-harness-${name}" { } ''
   # The filter must give all the fields, also for a run with no events.
   ${lib.getExe pkgs.jq} -e -s -f "$out/usage.jq" </dev/null \
     | ${lib.getExe pkgs.jq} -e 'keys == ["cache_read_tokens", "cache_write_tokens", "cost_usd", "input_tokens", "models", "output_tokens", "reasoning_tokens"]'
-  ${lib.concatStrings (
-    lib.mapAttrsToList (target: source: ''
-      mkdir -p "$(dirname "$out/home/${target}")"
-      cp -rL --no-preserve=mode ${source} "$out/home/${target}"
-    '') home
-  )}
+  cp -rL ${home}/. "$out/home/"
 ''

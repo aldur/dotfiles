@@ -45,8 +45,8 @@ elif [ -n "$argc_store_seed" ]; then
 fi
 network_mode=${argc_network-$network_mode}
 case "$network_mode" in
-  private | host) ;;
-  *) die "--network must be private or host: $network_mode" ;;
+  private | internet | host) ;;
+  *) die "--network must be private, internet or host: $network_mode" ;;
 esac
 workspace=$argc_workspace
 extra_read_only_paths+=("${argc_ro[@]}")
@@ -144,7 +144,7 @@ done
 if [ "$allow_journal" = 1 ] || [ "$argc_journal" = 1 ]; then
   user_read_only_paths+=(/etc/machine-id /var/log/journal /run/log/journal)
 fi
-for path in "${user_read_only_paths[@]}" "${agent_read_only_paths[@]}"; do
+for path in "${user_read_only_paths[@]}"; do
   add_mount --readonly "$path" 1
 done
 for path in "${extra_read_only_paths[@]}"; do
@@ -304,11 +304,10 @@ for path in "${argc_hide[@]}"; do
 done
 
 # The network helper keeps the launcher UID and PID namespace unchanged.
-# Only loopback and ports are private; outbound destinations are unrestricted.
 network_prefix=()
-if [ "$network_mode" = private ] && [ "$allow_outbound_network" = 0 ]; then
+if [ "$network_mode" != host ] && [ "$allow_outbound_network" = 0 ]; then
   isolation_args+=(--unshare-net)
-elif [ "$network_mode" = private ]; then
+elif [ "$network_mode" != host ]; then
   [ -c /dev/net/tun ] || die "private networking requires /dev/net/tun"
   # pasta leaves a process behind when it cannot open the device: test first.
   # Opening the device without configuring it changes nothing.
@@ -317,14 +316,19 @@ elif [ "$network_mode" = private ]; then
   # The supervisor stops pasta and its children when this wrapper exits.
   network_prefix=(
     "$sandbox_python" -I "$sandbox_network" --pasta "$sandbox_pasta"
-    --bwrap "$sandbox_bwrap" --seccomp "$seccomp_filter" --
+    --nft "$sandbox_nft" "${host_args[@]}"
+    --bwrap "$sandbox_bwrap" --seccomp "$seccomp_filter"
   )
+  if [ "$network_mode" = internet ]; then
+    network_prefix+=(--internet)
+  fi
+  network_prefix+=(--)
 fi
 
 launch=(
   "$sandbox_python" -I "$sandbox_launcher"
   --home "$home_dir" --state-kind "$agent_state_kind" --git-write "$argc_git_write"
-  --state-dir-env "$agent_state_dir_env"
+  --state-dir-env "$agent_state_dir_env" "${managed_home_args[@]}"
   "${store_args[@]}"
   "${hide_args[@]}"
   "${docker_args[@]}"

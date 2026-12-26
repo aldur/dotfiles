@@ -1,8 +1,10 @@
 """Synthetic repository/configuration fixtures; never use real credentials."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import shutil
 import subprocess
 import sys
@@ -51,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix="metadata-", dir="/home/tester") as temp
     base = Path(temporary)
     repo = base / "repo"
     repository(repo)
-    for name in (".agents", ".codex", ".claude"):
+    for name in (".agents", ".codex", ".claude", ".pi"):
         (repo / name).mkdir()
         (repo / name / "fixture").write_text("original")
     (repo / "AGENTS.md").write_text("fixture instructions")
@@ -64,49 +66,62 @@ for name in ('.git',):
 assert not Path('.lazygit.yml').exists()
 Path('.lazygit.yml').write_text('ordinary project file')
 Path('.lazygit.yml').unlink()
-for name in ('.agents', '.codex', '.claude'):
-    (Path(name) / 'fixture').write_text('project configuration')
-Path('.mcp.json').write_text('{}')
-Path('.mcp.json').unlink()
-# Project instructions follow the normal workspace write grant, including
-# creating missing files and the atomic replacement used by editors.
-assert not Path('CLAUDE.md').exists()
-assert not Path('CLAUDE.local.md').exists()
-Path('AGENTS.md').write_text('edited instructions')
-Path('instructions.tmp').write_text('replaced instructions')
-Path('instructions.tmp').replace('AGENTS.md')
-Path('CLAUDE.md').write_text('new instructions')
-Path('CLAUDE.local.md').write_text('temporary instructions')
-Path('CLAUDE.local.md').unlink()
+for name in ('.agents', '.codex', '.claude', '.pi'):
+    denied(lambda: (Path(name) / 'fixture').write_text('project configuration'))
+    denied(lambda: Path(name).rename(name + '-moved'))
+for name in ('AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md', '.mcp.json'):
+    denied(lambda: Path(name).rename('moved'))
+    denied(lambda: Path(name).unlink() if Path(name).is_file() else Path(name).rmdir())
+    if Path(name).is_file():
+        denied(lambda: Path(name).write_text('changed'))
+        Path('instructions.tmp').write_text('changed')
+        denied(lambda: Path('instructions.tmp').replace(name))
+        Path('instructions.tmp').unlink()
+    else:
+        denied(lambda: (Path(name) / 'new').touch())
 Path('file').write_text('edited\\n')
 for args in (['status', '--short'], ['diff'], ['log', '-1', '--oneline']):
     subprocess.run([GIT, *args], check=True, capture_output=True)
 assert subprocess.run([GIT, 'add', 'file'], capture_output=True).returncode != 0
 '''.replace("GIT", repr(git)))
     assert (repo / "file").read_text() == "edited\n"
-    assert (repo / "AGENTS.md").read_text() == "replaced instructions"
-    assert (repo / "CLAUDE.md").read_text() == "new instructions"
+    assert (repo / "AGENTS.md").read_text() == "fixture instructions"
+    assert not (repo / "CLAUDE.md").exists()
     assert not (repo / "CLAUDE.local.md").exists()
     assert not (repo / ".mcp.json").exists()
     sandbox(repo, "denied(lambda: Path('AGENTS.md').write_text('changed'))", "--ro", str(repo / "AGENTS.md"))
 
-    # Instructions can also use ordinary links within the granted workspace.
     instructions = repo / "docs"
     instructions.mkdir()
-    (instructions / "guide.md").write_text("original instructions")
-    (instructions / "AGENTS.md").symlink_to("guide.md")
-    os.link(instructions / "guide.md", instructions / "CLAUDE.md")
-    sandbox(repo, "Path('docs/AGENTS.md').write_text('symlink edit'); Path('docs/CLAUDE.md').write_text('hardlink edit')")
-    assert (instructions / "guide.md").read_text() == "hardlink edit"
+    guide = instructions / "guide.md"
+    guide.write_text("original instructions")
+    for link in (lambda path: path.symlink_to("guide.md"), lambda path: os.link(guide, path)):
+        path = instructions / "AGENTS.md"
+        link(path)
+        result = sandbox(repo, "raise AssertionError('must not run')", check=False)
+        assert result.returncode and ("symlink" in result.stderr or "hard links" in result.stderr)
+        path.unlink()
+    (instructions / "AGENTS.md").write_text("nested")
+    (instructions / ".mcp.json").write_text("{}")
+    sandbox(repo, """
+for name in ('docs/AGENTS.md', 'docs/.mcp.json'):
+    denied(lambda: Path(name).write_text('changed'))
+""", "--rw", str(instructions / "AGENTS.md"))
     result = sandbox(repo, '''
 import subprocess
 subprocess.run([GIT, 'add', 'file'], check=True)
 subprocess.run([GIT, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'sandbox edit'], check=True)
-Path('.codex/fixture').write_text('project configuration')
+denied(lambda: Path('.codex/fixture').write_text('project configuration'))
 '''.replace("GIT", repr(git)), "--git-write")
     assert "WARNING: --git-write" in result.stderr
 
+    sandbox(instructions,
+            f"denied(lambda: Path({str(repo / '.claude/fixture')!r}).write_text('changed'))",
+            "--rw", str(repo / ".claude/fixture"))
     # Additional grants and resolved aliases cannot override these restrictions.
+    os.link(repo / '.claude/fixture', repo / 'settings-alias')
+    sandbox(repo, "denied(lambda: Path('settings-alias').write_text('changed'))", "--git-write")
+    (repo / 'settings-alias').unlink()
     sandbox(repo, "denied(lambda: Path('.git/config').write_text('changed'))", "--rw", str(repo / ".git"))
     os.link(repo / '.git/config', repo / 'git-config-alias')
     sandbox(repo, "denied(lambda: Path('git-config-alias').write_text('changed'))")
@@ -133,15 +148,22 @@ denied(lambda: Path({str(repo / '.git/config')!r}).write_text('changed'))
     # Nested repositories and submodules, plus launching below a repository root.
     nested = repo / "nested"
     repository(nested)
-    sandbox(repo, "denied(lambda: Path('nested/.git/config').write_text('changed'))")
+    sandbox(repo, '''
+import subprocess
+denied(lambda: Path('nested/.git/config').write_text('changed'))
+denied(lambda: Path('nested/.claude/settings.json').touch())
+denied(lambda: Path('nested/AGENTS.md').rmdir())
+assert not subprocess.check_output([GIT, '-C', 'nested', 'status', '--porcelain'])
+'''.replace("GIT", repr(git)))
+    assert not (nested / 'AGENTS.md').exists()
     call([git, "-C", str(repo), "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", str(nested), "module"])
     sandbox(repo / "module", f"import subprocess; subprocess.run([{git!r}, 'status', '--short'], check=True); denied(lambda: Path('.git').unlink())")
     subdir = repo / "src"
     subdir.mkdir()
     sandbox(subdir, f"import subprocess; subprocess.run([{git!r}, 'log', '-1'], check=True); denied(lambda: Path({str(repo / '.git/config')!r}).write_text('changed')); assert not Path({str(repo / 'file')!r}).exists()")
-    sandbox(subdir, f"assert Path({str(repo / 'AGENTS.md')!r}).read_text() == 'replaced instructions'; denied(lambda: Path({str(repo / 'AGENTS.md')!r}).write_text('changed'))")
-    sandbox(subdir, f"Path({str(repo / 'AGENTS.md')!r}).write_text('explicit grant edit')", "--rw", str(repo / "AGENTS.md"))
-    assert (repo / "AGENTS.md").read_text() == "explicit grant edit"
+    sandbox(subdir, f"assert Path({str(repo / 'AGENTS.md')!r}).read_text() == 'fixture instructions'; denied(lambda: Path({str(repo / 'AGENTS.md')!r}).write_text('changed'))")
+    sandbox(subdir, f"denied(lambda: Path({str(repo / 'AGENTS.md')!r}).write_text('explicit grant edit'))", "--rw", str(repo / "AGENTS.md"))
+    assert (repo / "AGENTS.md").read_text() == "fixture instructions"
 
     # Parent instructions cannot introduce new grants through symlinks. These
     # fixtures exercise rejection only; no outside file is read by the child.
@@ -178,8 +200,8 @@ denied(lambda: Path({str(repo / '.git/config')!r}).write_text('changed'))
             sandbox(child, f"assert Path({str(instruction)!r}).read_text() == 'allowed instructions'; "
                     f"denied(lambda: Path({str(instruction)!r}).write_text('changed'))",
                     "--ro", str(grant))
-        # A directly granted writable spelling keeps its existing semantics.
-        sandbox(child, f"Path({str(instruction)!r}).write_text('allowed instructions')",
+        # A writable alias must not change the instructions.
+        sandbox(child, f"denied(lambda: Path({str(instruction)!r}).write_text('changed'))",
                 "--rw", str(instruction))
         instruction.unlink()
     # An instruction added by discovery is not an original caller grant.
@@ -336,37 +358,65 @@ denied(lambda: (Path('.git') / 'config').write_text('changed'))
     assert not list(empty.iterdir())
     print("passed: repository metadata, aliases, worktrees, submodules, opt-in Git writes and reservation lifecycle", flush=True)
 
-    # Application homes are the host homes, shared by every project. The
-    # agent installation stays read-only, and an explicit grant cannot spell
-    # the state another way.
+    # Only history and credential changes survive a new launch.
     other = base / "other"
     repository(other)
     for kind in ("codex", "claude"):
         host = Path.home() / f".{kind}"
         auth_name = "auth.json" if kind == "codex" else ".credentials.json"
+        for local in ("custom.config.toml", "settings.local.json"):
+            (host / local).write_text("unmanaged")
+        config = "config.toml" if kind == "codex" else "settings.json"
         sandbox(repo, f'''
-import sqlite3
+import json, sqlite3
 root = Path.home() / '.{kind}'
 (root / 'sessions').mkdir(exist_ok=True)
 (root / 'sessions/thread').write_text('A session')
+assert json.loads((root / {auth_name!r}).read_text())['token'] == 'fixture'
+assert 'declared' in (root / {config!r}).read_text()
+for path in ('skills/managed', 'skills/local', 'plugins/fixture', 'custom.config.toml', 'settings.local.json'):
+    assert not (root / path).exists(), path
+denied(lambda: (root / 'skills/new').mkdir())
+(root / 'future-client-state').write_text('must not persist')
+skill = root / 'skills/declared/SKILL.md'
+assert skill.read_text().strip() == 'managed'
+denied(lambda: skill.write_text('changed'))
 temporary = root / 'replacement'
 temporary.write_text('{{"token":"refresh"}}')
 temporary.replace(root / {auth_name!r})
+assert json.loads((root / {auth_name!r}).read_text())['token'] == 'refresh'
+denied(lambda: (root / {config!r}).write_text('changed'))
+(root / 'hooks').mkdir()
+(root / 'hooks/test').touch()
 with sqlite3.connect(root / 'fixture.sqlite') as db:
     db.execute('CREATE TABLE IF NOT EXISTS fixture(value TEXT)')
     db.execute("INSERT INTO fixture VALUES ('A')")
-denied(lambda: (root / 'bin/tool').write_text('changed'))
+assert not (root / 'bin/tool').exists()
 ''', '--profile', kind)
         assert (host / 'sessions/thread').read_text() == 'A session'
-        assert (host / auth_name).read_text() == '{"token":"refresh"}'
+        assert json.loads((host / auth_name).read_text()) == {'token': 'fixture'}
+        assert (host / '.agent-sandbox-auth.json').stat().st_mode & 0o777 == 0o600
+        assert not (host / 'future-client-state').exists()
         sandbox(other, f'''
-import sqlite3
+import json
 root = Path.home() / '.{kind}'
-assert (root / 'sessions/thread').read_text() == 'A session'
-with sqlite3.connect(root / 'fixture.sqlite') as db:
-    assert db.execute('SELECT value FROM fixture').fetchone()[0] == 'A'
+assert not (root / 'future-client-state').exists()
+assert json.loads((root / {auth_name!r}).read_text())['token'] == 'refresh'
 ''', '--profile', kind)
-        (host / 'fixture.sqlite').unlink()
+        (host / auth_name).write_text('{"token":"renewed-on-host"}')
+        sandbox(other, f'''
+import json
+root = Path.home() / '.{kind}'
+assert json.loads((root / {auth_name!r}).read_text())['token'] == 'renewed-on-host'
+assert (root / 'sessions/thread').read_text() == 'A session'
+assert not (root / 'fixture.sqlite').exists()
+assert not (root / 'hooks/test').exists()
+''', '--profile', kind)
+        for invalid in ("auth.unlink(); auth.symlink_to('/dev/null')", "auth.write_text('invalid')"):
+            result = sandbox(repo, f"auth = Path.home() / '.{kind}' / {auth_name!r}; {invalid}",
+                             '--profile', kind, check=False)
+            assert result.returncode != 0, invalid
+            assert json.loads((host / auth_name).read_text()) == {'token': 'renewed-on-host'}
         result = sandbox(repo, 'pass', '--profile', kind, '--rw', str(host), check=False)
         assert result.returncode != 0 and 'must use --profile' in result.stderr
 
@@ -416,30 +466,21 @@ denied(lambda: Path({str(managed_worktree / '.git')!r}).write_text('changed'))
             assert (managed_worktree / 'edit').read_text() == 'alias edit'
         print(f'passed: {kind} worktree grants and state boundaries', flush=True)
 
-    # ~/.claude.json is a file mount. A rename over it fails with EBUSY, so a
-    # writer must fall back to an in-place write, as Claude Code does. A
-    # missing file is created before the first launch, so a first run inside
-    # the sandbox reaches the host too.
     config = Path.home() / '.claude.json'
     original = config.read_bytes()
     sandbox(repo, '''
-import errno, json
+import json
 config = Path.home() / '.claude.json'
-assert json.loads(config.read_text())['fixture']
+assert json.loads(config.read_text()) == {'mcpServers': {}, 'declared': True}
 temporary = Path.home() / '.claude.json.tmp'
 temporary.write_text('{"fixture":"sandbox"}')
-try:
-    temporary.replace(config)
-except OSError as error:
-    assert error.errno == errno.EBUSY, error
-    config.write_text(temporary.read_text())
-else:
-    raise AssertionError('configuration must be a shared mount point')
+temporary.replace(config)
+assert json.loads(config.read_text())['fixture'] == 'sandbox'
 ''', '--profile', 'claude')
-    assert json.loads(config.read_text())['fixture'] == 'sandbox'
+    assert config.read_bytes() == original
     config.unlink()
-    sandbox(repo, "assert (Path.home() / '.claude.json').read_text() == '{}\\n'", '--profile', 'claude')
-    assert config.stat().st_mode & 0o777 == 0o600
+    sandbox(repo, "assert 'declared' in (Path.home() / '.claude.json').read_text()", '--profile', 'claude')
+    assert not config.exists()
     config.write_bytes(original)
 
     if Path('/persist/home/tester/.codex').exists():
@@ -468,26 +509,70 @@ else:
                     process.kill()
                     process.wait()
 
-    # Concurrent tasks in the same project deliberately share state.
-    program = '''
+    @contextmanager
+    def refreshing(token):
+        program = '''
+import json, sys
 from pathlib import Path
-import time
-(Path.home() / '.codex/memory').write_text('concurrent update')
+(Path.home() / '.codex/sessions/memory').write_text('concurrent update')
+replacement = Path.home() / '.codex/replacement'
+replacement.write_text(json.dumps({'token': sys.argv[1]}))
+replacement.replace(Path.home() / '.codex/auth.json')
 print('ready', flush=True)
-while not Path('release').exists():
-    time.sleep(0.02)
+sys.stdin.read()
 '''
-    first = subprocess.Popen([wrapper, '--workspace', str(empty), '--profile', 'codex', '--', sys.executable, '-c', program], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        assert first.stdout.readline().strip() == 'ready'
-        sandbox(empty, "assert (Path.home() / '.codex/memory').read_text() == 'concurrent update'", '--profile', 'codex')
-        (empty / '.lazygit.yml').write_text('human edit')
-        (empty / 'release').touch()
-        stdout, stderr = first.communicate(timeout=5)
-        assert first.returncode == 0, stdout + stderr
-        assert (empty / '.lazygit.yml').read_text() == 'human edit'
-    finally:
-        if first.poll() is None:
-            first.kill()
-            first.wait()
-    print('passed: shared state, atomic rewrites, SQLite and concurrency', flush=True)
+        with subprocess.Popen([wrapper, '--workspace', str(empty), '--profile', 'codex',
+                               '--', sys.executable, '-c', program, token],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as process:
+            try:
+                assert process.stdout.readline().strip() == 'ready'
+                yield process
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+    # Equal refreshes can finish in either order. Different refreshes must report a conflict.
+    for token, expected in [('late', 'first'), ('same', 'same')]:
+        with refreshing(token) as first:
+            sandbox(empty, f'''
+import json
+assert (Path.home() / '.codex/sessions/memory').read_text() == 'concurrent update'
+(Path.home() / '.codex/auth.json').write_text(json.dumps({{'token': {expected!r}}}))
+''', '--profile', 'codex')
+            (empty / '.lazygit.yml').write_text('human edit')
+            stdout, stderr = first.communicate(timeout=5)
+            assert (empty / '.lazygit.yml').read_text() == 'human edit'
+            if token == 'late':
+                assert first.returncode and 'concurrent credential change' in stderr, stdout + stderr
+            else:
+                assert first.returncode == 0, stderr
+        sandbox(empty, f'''
+import json
+assert json.loads((Path.home() / '.codex/auth.json').read_text())['token'] == {expected!r}
+''', '--profile', 'codex')
+
+    with refreshing('obsolete') as first:
+        login = Path.home() / '.codex/auth.json'
+        saved = login.with_name('.agent-sandbox-auth.json')
+        previous = saved.read_bytes()
+        login.write_text('{"token":"new-host-login"}')
+        first.communicate(timeout=5)
+        assert first.returncode == 0 and saved.read_bytes() == previous
+
+    # Stop the supervisor after the client replaces the credential file.
+    with refreshing('rotated') as first:
+        records = json.loads((registry / 'paths.json').read_text())
+        record = next(entry for entry in records.values() if entry['path'] == str(empty / '.git'))
+        owner, = record['owners']
+        os.kill(int(owner.split(':')[0]), signal.SIGTERM)
+        first.communicate(timeout=5)
+        assert first.returncode == 128 + signal.SIGTERM, first.returncode
+    sandbox(empty, """
+import json
+token = Path.home() / '.codex/auth.json'
+assert json.loads(token.read_text()) == {'token': 'rotated'}
+token.unlink()
+""", "--profile", "codex")
+    sandbox(empty, "assert not (Path.home() / '.codex/auth.json').exists()", "--profile", "codex")
+    print('passed: private settings, shared history and concurrency', flush=True)

@@ -6,6 +6,7 @@ import ipaddress
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,8 @@ import time
 
 PR_SET_PDEATHSIG = 1
 PR_SET_CHILD_SUBREAPER = 36
+PR_CAP_AMBIENT = 47
+PR_CAP_AMBIENT_CLEAR_ALL = 4
 
 
 def resolver(text):
@@ -35,6 +38,49 @@ def resolver(text):
         else:
             lines.append(line)
     return "\n".join(lines) + "\n", args
+
+
+# Resolve once so the client and the firewall use the same addresses.
+def endpoints(names):
+    hosts = []
+    addresses = {4: set(), 6: set()}
+    for name in names:
+        try:
+            records = socket.getaddrinfo(name, 443, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            print(f"agent-sandbox: cannot resolve {name}", file=sys.stderr)
+            continue
+        for *_, address in records:
+            ip = ipaddress.ip_address(address[0])
+            addresses[ip.version].add(str(ip))
+            hosts.append(f"{ip} {name}\n")
+    return addresses, "".join(hosts)
+
+
+def firewall(addresses):
+    rules = [
+        'oifname "lo" accept',
+        'icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept',
+    ]
+    if addresses is None:
+        for family, address in (("ip", "169.254.1.53"), ("ip6", "fd00::53")):
+            rules.append(f"{family} daddr {address} meta l4proto {{ udp, tcp }} th dport 53 accept")
+    rules += [
+        "ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, "
+        "169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } reject",
+        "ip6 daddr != 2000::/3 reject",
+        "ip6 daddr 2002::/16 reject",
+    ]
+    if addresses is None:
+        rules.append("accept")
+    else:
+        for version, family in ((4, "ip"), (6, "ip6")):
+            if addresses[version]:
+                ips = ", ".join(sorted(addresses[version]))
+                rules.append(f"{family} daddr {{ {ips} }} tcp dport 443 accept")
+        rules.append("reject")
+    return ("table inet agent {\nchain output {\ntype filter hook output priority filter; policy drop;\n"
+            + "\n".join(rules) + "\n}\n}\n")
 
 
 def children():
@@ -79,6 +125,9 @@ def cleanup():
 def main():
     parent = os.getppid()
     parser = argparse.ArgumentParser()
+    parser.add_argument("--nft", required=True)
+    parser.add_argument("--allow-host", action="append", default=[])
+    parser.add_argument("--internet", action="store_true")
     parser.add_argument("--pasta")
     parser.add_argument("--bwrap")
     parser.add_argument("--wait-dir", type=Path)
@@ -109,6 +158,10 @@ def main():
             if time.monotonic() >= deadline:
                 raise RuntimeError("private network setup timed out")
             time.sleep(0.02)
+        subprocess.run([options.nft, "-f", options.wait_dir / "rules"], check=True)
+        # Clear ambient CAP_NET_ADMIN before exec of the ordinary launcher.
+        if libc.prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0):
+            raise OSError(ctypes.get_errno(), "cannot clear ambient capabilities")
         fd = os.open(options.seccomp, os.O_RDONLY)
         os.dup2(fd, 3, inheritable=True)
         os.set_inheritable(3, True)
@@ -123,7 +176,17 @@ def main():
         directory = Path(directory)
         path = directory / "resolv.conf"
         host = Path("/etc/resolv.conf")
-        text, dns = resolver(host.read_text() if host.exists() else "")
+        addresses = None
+        if options.internet:
+            text, dns = resolver(host.read_text() if host.exists() else "")
+        else:
+            addresses, entries = endpoints(options.allow_host)
+            hosts = directory / "hosts"
+            hosts.write_text("127.0.0.1 localhost\n::1 localhost\n" + entries)
+            index = command.index("--")
+            command[index:index] = ["--hosts", str(hosts)]
+            text, dns = "", []
+        (directory / "rules").write_text(firewall(addresses))
         path.write_text(text)
         index = command.index("--")
         command[index:index] = ["--resolv-conf", str(path)]
@@ -134,8 +197,8 @@ def main():
             # /dev/null and the other devices from this tree.
             process = subprocess.Popen([
                 options.bwrap, "--die-with-parent", "--unshare-user", "--unshare-net",
-                "--dev-bind", "/", "/", "--", sys.executable, "-I", __file__,
-                "--wait-dir", str(directory), "--seccomp", options.seccomp, "--", *command,
+                "--cap-add", "CAP_NET_ADMIN", "--dev-bind", "/", "/", "--", sys.executable, "-I", __file__,
+                "--wait-dir", str(directory), "--nft", options.nft, "--seccomp", options.seccomp, "--", *command,
             ])
 
             def wait_file(path, children):

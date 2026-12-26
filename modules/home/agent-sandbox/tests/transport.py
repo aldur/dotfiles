@@ -1,4 +1,4 @@
-"""Complete real Codex and Claude turns against local TLS API fixtures.
+"""Exercise real agent turns and session discovery against local API fixtures.
 
 The outer namespace has its own network, home, credentials and CA. Only its
 loopback server is reachable. The inner namespace is the production sandbox.
@@ -142,10 +142,10 @@ class TLSServer(ThreadingHTTPServer):
 
 
 @contextmanager
-def server():
+def server(tls=True):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain("/fixture/fixture.test.pem", "/fixture/fixture.test.key")
-    httpd = TLSServer(("127.0.0.1", 0), Responses)
+    httpd = (TLSServer if tls else ThreadingHTTPServer)(("127.0.0.1", 0), Responses)
     httpd.context = context
     httpd.tls_errors = Queue()
     httpd.requests = []
@@ -191,10 +191,48 @@ stream_idle_timeout_ms = 5000
 ''')
 
 
+def resume(httpd, command, path):
+    before = len(httpd.requests)
+    followup = "Second launch marker"
+    result = run([*command, followup])
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    turns = [json.dumps(body) for endpoint, body in httpd.requests[before:] if endpoint == path]
+    assert any(all(text in body for text in (PROMPT, ANSWER, followup)) for body in turns), (
+        result.stdout, result.stderr, [body[-900:] for body in turns])
+    print("passed: restored prompt and reply after restart", flush=True)
+
+
+def pi_session(launcher):
+    state = Path.home() / "pi-fixture"
+    extensions = state / "extensions"
+    extensions.mkdir(parents=True)
+    (extensions / "probe.ts").write_text("""
+import { appendFileSync } from "node:fs"
+export default function(pi) {
+  pi.on("session_start", () => { appendFileSync("extension.log", "started ") })
+}
+""")
+    with server(tls=False) as httpd:
+        (state / "models.json").write_text(json.dumps({"providers": {"fixture": {
+            "baseUrl": f"http://127.0.0.1:{httpd.server_port}", "api": "anthropic-messages",
+            "apiKey": "fixture", "models": [{"id": "test-model", "name": "Test"}]}}}))
+        (state / "settings.json").write_text('{"defaultProvider":"fixture","defaultModel":"test-model"}')
+        command = [launcher, "--", "--offline", "-p"]
+        result = run([*command, PROMPT])
+        assert result.returncode == 0 and ANSWER in result.stdout, (result.stdout, result.stderr)
+        assert "Project instruction marker." in json.dumps(httpd.requests), "missing Pi instructions"
+        resume(httpd, [*command, "--continue"], "/v1/messages")
+        assert Path("extension.log").read_text().split() == ["started", "started"]
+
+
 def inside(args):
     manifest = json.loads(Path(args.manifest).read_text())
     kind = args.agent
     launcher = manifest["cases"]["all"]["launchers"][kind]
+    guide = "CLAUDE.md" if kind == "claude" else "AGENTS.md"
+    Path(guide).write_text("Project instruction marker.")
+    if kind == "pi":
+        return pi_session(launcher)
     native = str(Path.home() / ".local/bin" / kind)
     version = run([native, "--version"])
     assert version.returncode == 0, version.stderr
@@ -211,7 +249,9 @@ def inside(args):
         for label, prefix in [("host control", [native]), ("sandbox", [launcher])]:
             print(f"running {kind} {args.layout}: {label}", flush=True)
             before = len(httpd.requests)
-            result = run(prefix + command)
+            # A fresh launcher must find the sandbox turn, even with a host session present.
+            prompt = PROMPT if label == "sandbox" else "Host control prompt"
+            result = run([*prefix, *command[:-1], prompt])
             assert result.returncode == 0, f"{kind} {args.layout}: {label}\n{result.stdout}\n{result.stderr}"
             if kind == "codex":
                 events = [json.loads(line) for line in result.stdout.splitlines()]
@@ -223,9 +263,19 @@ def inside(args):
                 assert response["result"] == ANSWER, response
             expected_path = "/v1/responses" if kind == "codex" else "/v1/messages"
             requests = [(path, body) for path, body in httpd.requests[before:]
-                        if path == expected_path and PROMPT in json.dumps(body)]
+                        if path == expected_path and prompt in json.dumps(body)]
             assert len(requests) == 1, httpd.requests[before:]
+            assert "Project instruction marker." in json.dumps(requests[0][1]), (kind, label)
             print(f"passed {kind} {args.layout}: {label} completed a TLS model turn", flush=True)
+
+        if kind == "codex":
+            session = next(e["thread_id"] for e in events if e["type"] == "thread.started")
+            command_prefix = [launcher, "exec", "resume", "--skip-git-repo-check", "--json"]
+            resume(httpd, [*command_prefix, session], expected_path)
+            resume(httpd, [*command_prefix, "--last"], expected_path)
+        else:
+            resume(httpd, [launcher, *command[:-1], "--resume", response["session_id"]], expected_path)
+            resume(httpd, [launcher, *command[:-1], "--continue"], expected_path)
 
     # The same real client must reject an unrelated root and a wrong hostname.
     # Check that no application request reached the server in either case.
@@ -273,10 +323,74 @@ def inside(args):
             print(f"passed {kind} {args.layout}: {label} rejected before HTTP", flush=True)
 
 
+# Changes here require review on a client upgrade. This list grants no access.
+WRITES = {
+    "codex": [
+        ".sandbox_migration", ".tmp/plugins.sync.lock", "installation_id",
+        "codex-yolo-*.config.toml", "thread-writer-locks/.coordination.lock",
+        "sessions/*/*/*/rollout-*.jsonl", "skills/.system/.codex-system-skills.marker",
+        *(f"skills/.system/{skill}/**" for skill in (
+            "create-statusline", "imagegen", "match-settings-to-the-task", "openai-docs",
+            "review-agent", "skill-creator", "skill-installer")),
+        *(f"{db}.sqlite{suffix}" for db in (
+            "goals_1", "logs_2", "memories_1", "queue_1", "state_5", "thread_history_1",
+            "turn_metadata_1") for suffix in ("", "-shm", "-wal")),
+    ],
+    "claude": [
+        "backups/.claude.json.backup.*", "plugins/store/cc-plugin-agents-md_builtin-*.json",
+        "plugins/store/cc-plugin-agents-md_builtin-*.json.tmp.????????", "projects/*/*.jsonl",
+    ],
+    "pi": ["auth.json", "models-store.json", "sessions/*/*.jsonl"],
+}
+
+
+def check_writes(kind, log):
+    turns = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(turns) >= (2 if kind == "pi" else 3), (kind, "missing write inventory")
+    paths = {Path(name) for turn in turns for name in turn}
+    unexpected = sorted(str(path) for path in paths
+                        if not any(path.full_match(pattern) for pattern in WRITES[kind]))
+    assert not unexpected, f"Review new {kind} state paths: {unexpected}"
+    print(f"passed: reviewed {kind} writes across {len(turns)} launches", flush=True)
+
+
+def audit(kind, command):
+    root = Path.home() / (".pi/agent" if kind == "pi" else f".{kind}")
+
+    def snapshot():
+        files = {}
+        for path in root.rglob("*"):
+            try:
+                if not path.is_dir():
+                    files[str(path.relative_to(root))] = path.lstat().st_ctime_ns
+            except FileNotFoundError:
+                # A client can remove a temporary file during the scan.
+                continue
+        return files
+
+    before = snapshot()
+    status = subprocess.call(command)
+    changes = {name for name, stamp in snapshot().items() if before.get(name) != stamp}
+    with Path("writes.jsonl").open("a") as log:
+        print(json.dumps(sorted(changes)), file=log)
+    sys.exit(status)
+
+
 def outside(args):
     manifest = json.loads(Path(args.manifest).read_text())
     with tempfile.TemporaryDirectory(prefix="agent-transport-") as temporary:
         fixture = Path(temporary)
+        # Run the observer inside the production sandbox, before its temporary home expires.
+        observer = fixture / "observer"
+        observer.write_text(f"""#!{sys.executable}
+import os, sys
+args = sys.argv[1:]
+index = args.index("--") + 1
+args[index:index] = [{sys.executable!r}, {str(Path(__file__).resolve())!r}, "--audit", args[args.index("--profile")+1]]
+os.execv("/fixture/sandbox", ["agent-sandbox", *args])
+""")
+        observer.chmod(0o755)
+        (fixture / "sandbox").touch()
         root = certificate(fixture, "trusted")
         certificate(fixture, "fixture.test", root)
         untrusted = certificate(fixture, "untrusted")
@@ -284,19 +398,19 @@ def outside(args):
         (fixture / "passwd").write_text(f"tester:x:{os.getuid()}:{os.getgid()}::/home/tester:/bin/sh\n")
         (fixture / "hosts").write_text("127.0.0.1 localhost fixture.test wrong.test\n")
         (fixture / "nsswitch.conf").write_text("hosts: files\n")
-        kinds = (args.agent,) if args.agent else ("codex", "claude")
+        kinds = (args.agent,) if args.agent else ("codex", "claude", "pi")
         for kind, layout in product(kinds, ("plain", "nixos")):
+            if kind == "pi" and layout == "nixos":
+                continue
             home = fixture / kind / layout
             for name in ("Work", ".codex", ".claude", ".local/bin"):
                 (home / name).mkdir(parents=True)
             (home / ".claude.json").write_text('{"hasCompletedOnboarding":true}')
-            binary = getattr(args, kind) or manifest["native"][kind]
             # No real agent state or credentials enter this namespace.
             command = [manifest["bwrap"], "--unshare-user", "--unshare-pid", "--unshare-net",
                        "--die-with-parent", "--tmpfs", "/", "--ro-bind", "/nix/store", "/nix/store",
                        "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
                        "--bind", str(home), "/home/tester", "--ro-bind", str(fixture), "/fixture",
-                       "--ro-bind", str(Path(binary).resolve()), f"/home/tester/.local/bin/{kind}",
                        "--ro-bind", str(fixture / "passwd"), "/etc/passwd",
                        "--ro-bind", str(fixture / "hosts"), "/etc/hosts",
                        "--ro-bind", str(fixture / "nsswitch.conf"), "/etc/nsswitch.conf",
@@ -306,6 +420,23 @@ def outside(args):
                        "--dir", f"/run/user/{os.getuid()}",
                        "--setenv", "SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt",
                        "--chdir", "/home/tester/Work"]
+            command += ["--ro-bind", manifest["sandbox"], "/fixture/sandbox",
+                        "--ro-bind", str(observer), manifest["sandbox"]]
+            # Each fixture supplies its own provider and ephemeral port.
+            managed = Path(manifest["managed"][kind])
+            if kind == "pi":
+                (home / "pi-fixture").mkdir(parents=True)
+                command += ["--ro-bind", str(home / "pi-fixture"), str(managed / ".pi/agent")]
+            else:
+                settings = ".codex/config.toml" if kind == "codex" else ".claude/settings.json"
+                (home / settings).touch()
+                command += ["--ro-bind", str(home / settings), str(managed / settings)]
+                if kind == "claude":
+                    command += ["--ro-bind", str(home / ".claude.json"), str(managed / ".claude.json")]
+                binary = getattr(args, kind) or manifest["native"][kind]
+                command += ["--ro-bind", str(Path(binary).resolve()), f"/home/tester/.local/bin/{kind}"]
+                if getattr(args, kind):
+                    command += ["--ro-bind", str(Path(binary).resolve()), manifest["native"][kind]]
             for name in ("/run/current-system/sw", "/lib", "/lib64"):
                 if Path(name).exists():
                     command += ["--ro-bind", name, name]
@@ -324,14 +455,17 @@ def outside(args):
             result = run(command, timeout=150)
             assert result.returncode == 0, f"{kind} {layout}\n{result.stdout}\n{result.stderr}"
             print(result.stdout, end="", flush=True)
+            check_writes(kind, home / "Work/writes.jsonl")
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--audit":
+        audit(sys.argv[2], sys.argv[3:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True)
     for option in ("codex", "claude", "layout"):
         parser.add_argument("--" + option)
-    parser.add_argument("--agent", choices=("codex", "claude"))
+    parser.add_argument("--agent", choices=("codex", "claude", "pi"))
     parser.add_argument("--inside", action="store_true")
     arguments = parser.parse_args()
     (inside if arguments.inside else outside)(arguments)

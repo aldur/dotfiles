@@ -26,22 +26,28 @@ agent-sandbox --workspace ~/Work/project --ro ~/Documents/reference --rw ~/Work/
 | `--docker` | Expose the current user's rootless Docker socket and set `DOCKER_HOST`. |
 | `--journal` | Mount host systemd journal files read-only for `journalctl`. |
 | `--hide PATH` | Show this existing file or directory empty. Repeatable. |
-| `--network private\|host` | Override the profile network mode. The default is private. |
+| `--network private\|internet\|host` | Override the profile network mode. The default is `internet`. |
 
-Private networking gives each launch its own loopback and ports. Host loopback
-services and inbound ports are not forwarded. DNS requests use the host's
-resolver, including a resolver on host loopback. Outbound destinations are not
-restricted. Explicitly mounted Unix sockets still reach their host services.
-Setup failures stop the launch; there is no automatic host-network fallback.
-
-Private outbound networking uses `pasta` and requires `/dev/net/tun`.
-To change an agent's default:
+Private mode permits TCP port 443 to the provider and development sites
+in [package.nix](package.nix). Set `allowedHosts` to replace the full list.
+Use `[]` to block outbound connections. The launcher resolves names once.
+Other sites on the same addresses can receive traffic.
 
 ```nix
-programs.aldur.codex.sandbox.network = "host";
-programs.aldur.claude-code.sandbox.network = "host";
-programs.pi.sandbox.network = "host";
+programs.aldur.codex.sandbox = {
+  network = "private";
+  allowedHosts = [ "api.openai.com" "chatgpt.com" "auth.openai.com" ];
+};
 ```
+
+Use the same options under `programs.aldur.claude-code.sandbox` or
+Home Manager's `programs.pi.sandbox`.
+
+The default `internet` mode allows public destinations and DNS. Both modes
+isolate loopback and block private address ranges, including Tailscale IPv4
+and IPv6. They require `pasta`, TUN and nftables. Setup errors stop the launch.
+The rules do not filter host services reached through Unix sockets, including
+the Nix daemon. `--network host` removes network isolation.
 
 Device access is off by default. Each device flag requires read and write
 access on the host. For example, use
@@ -94,13 +100,11 @@ mounts, so a `--ro` path inside a writable directory stays read-only.
 
 An agent that works on project A must not change the files the host runs
 later, such as Git hooks and shell configuration. It must not change
-project B. Network namespaces isolate loopback and ports, but do not restrict
-outbound destinations.
+project B.
 
-The agent state is shared with the host. A sandboxed agent can change the
-hooks, MCP servers and instructions that the host runs later. The sandbox
-protects against mistakes and against access to the rest of the host, not
-against an agent that targets its own configuration.
+Treat the workspace and session history as untrusted. Stop writers and
+review the source before host execution. For unfamiliar code, run
+`agent-sandbox -- bash` without an agent profile.
 
 The sandbox trusts the kernel, `bubblewrap`, the launcher and the other host
 processes. Each extra grant and `--git-write` makes the protection weaker.
@@ -115,7 +119,7 @@ processes. Each extra grant and `--git-write` makes the protection weaker.
   hosts, DNS, TLS, Nix), and the Git, fish and direnv configuration.
   `/etc/passwd` and `/etc/group` are private copies that survive host rebuilds.
   Host account changes take effect on the next sandbox launch.
-- **Writable.** The workspace, the `--rw` grants and the agent state. These
+- **Writable.** The workspace, the `--rw` grants and session history. These
   are the real host directories. Changes stay after the sandbox exits.
 - **Environment.** Only `PATH`, `EDITOR`, `VISUAL`, terminal, locale, TLS and
   `nix-ld` variables pass, plus the `--env` names and the profile allowlist.
@@ -136,7 +140,7 @@ processes. Each extra grant and `--git-write` makes the protection weaker.
   keeps the controlling terminal, so it receives `SIGWINCH` on resize. Open
   files of the parent shell are closed. The sandbox stops when the launcher
   stops. Terminal output is not filtered.
-- **Network.** Private by default, with outbound access through `pasta`.
+- **Network.** Internet access by default through `pasta`.
   `--network host` shares the host network. The network supervisor stops
   the helper and its children when the launcher exits.
 
@@ -163,27 +167,44 @@ The sandbox therefore treats `.lazygit.yml` as an ordinary project file and
 never creates a placeholder for it. Unpatched Lazygit binaries do not have
 this protection. See [the patch](../../../overlays/overrides/lazygit-user-config-only.patch).
 
-The agent can edit all other files, including `CLAUDE.md`, `AGENTS.md`,
-`.mcp.json` and the `.claude` or `.codex` directory of the project. Review
-these changes before you use them on the host.
+## Project configuration
+
+The sandbox mounts existing agent instructions and configuration read-only.
+This includes `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`,
+`.mcp.json`, `.agents`, `.claude`, `.codex` and `.pi`. Neither `--rw` nor
+`--git-write` permits edits. Change these paths outside the sandbox.
+
+At each writable directory root and nested Git repository, the launcher
+reserves missing names with empty directories until the last launch exits.
+Elsewhere, it protects only paths present at startup. A linked control
+file can prevent startup. Review new subdirectories and scripts that
+existing hooks call before you trust a project.
 
 ## Agent state
 
-Home Manager registers a profile for each enabled agent. On Linux,
-`nix run .#agent-sandbox` provides all three profiles. Each profile shares
-sessions, settings and credentials with the host. Use the profile to grant
-write access to agent state. The workspace and `--rw` cannot grant this access.
+Each agent module builds a `managedHome` for the sandbox and the evaluation
+harness. Home Manager links its skill tree. Settings,
+instructions and skill trees are read-only. Move local skill directories
+aside before Home Manager links the trees at `~/.agents/skills`,
+`~/.claude/skills` and `~/.pi/agent/skills`.
 
-- `codex` mounts `~/.codex`.
-- `claude` mounts `~/.claude` and `~/.claude.json`.
-- `pi` mounts `PI_CODING_AGENT_DIR` or `~/.pi/agent` and passes the
-  [Pi environment variables](../../../packages/pi/README.md#environment-variables).
-  Relative paths start at the launch directory, even with `--workspace`.
+Each launch gets a temporary agent directory. Only these session
+directories persist by default.
 
-`~/.claude.json` is a file mount. A rename over a mount point fails with
-`EBUSY`; Claude Code 2.1 writes the file in place, so `claude mcp add` and
-the startup writes reach the host. When the file is missing, the launcher
-creates it before the first launch.
+- Codex uses `~/.codex/{sessions,archived_sessions}`.
+- Claude uses `~/.claude/{sessions,projects}`. The launcher disables auto
+  memory because Claude stores it under `projects`.
+- Pi uses `sessions` under `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
+
+The client and its subprocesses can read and change credentials. The
+launcher seeds `auth.json` or Claude's `.credentials.json` from the host.
+At exit it saves changes in `.agent-sandbox-auth.json` in the agent
+directory. A change to the host login takes priority. Conflicting updates
+keep the first result and report an error. SIGKILL can lose a refresh. Token rotation can invalidate the host
+login.
+
+Treat session data and workspace files as untrusted. These directories
+are writable. Project instructions and hooks can affect later runs.
 
 ## Direnv
 
@@ -203,9 +224,14 @@ See [options.nix](options.nix).
 
 Code: mount defaults in [package.nix](package.nix), argument parsing and the
 `bwrap` command line in [agent-sandbox.sh](agent-sandbox.sh), agent state
-and Git metadata protection in [launch.py](launch.py).
+and project protection in [launch.py](launch.py).
 
 ## Tests
+
+`agent-sandbox-transport` compares files in each agent directory before and
+after real model turns against a local provider. Review new paths in
+[tests/transport.py](tests/transport.py) on upgrades. Only change persistence
+in [launch.py](launch.py) if a later launch needs the data.
 
 `agent-sandbox-network` runs in a disposable VM, with software emulation when
 KVM is unavailable. It checks a host-loopback DNS resolver, outbound HTTP to
@@ -224,5 +250,5 @@ This check runs in CI on Linux (replace `x86_64-linux` with
 `aarch64-linux` on ARM). It uses a disposable synthetic host.
 
 - `agent-sandbox` covers mounts, environment, open files, seccomp, the bus
-  proxy, journal access, Git metadata protection, shared agent state and
+  proxy, journal access, Git metadata protection, private settings and
   direnv, with and without `/persist`.

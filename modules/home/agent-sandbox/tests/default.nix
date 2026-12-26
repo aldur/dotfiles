@@ -1,6 +1,15 @@
 { pkgs, lib }:
 let
   mkWrapper = import ../package.nix { inherit pkgs lib; };
+  managedHome = pkgs.runCommand "managed-agent-fixture" { } ''
+    for agent in codex claude; do
+      mkdir -p "$out/.$agent/skills/declared"
+      echo managed > "$out/.$agent/skills/declared/SKILL.md"
+    done
+    echo 'model = "declared"' > "$out/.codex/config.toml"
+    echo '{"theme":"declared"}' > "$out/.claude/settings.json"
+    echo '{"mcpServers":{},"declared":true}' > "$out/.claude.json"
+  '';
   wrapper = mkWrapper {
     # Filesystem and terminal fixtures have no external network or TUN device.
     network = "host";
@@ -10,8 +19,8 @@ let
         extraDbusTalk = [ "org.example.Allowed" ];
         readOnlyPaths = [ "~/Reference notes" ];
         readWritePaths = [ "~/Shared code" ];
+        inherit managedHome;
         stateKind = name;
-        agentReadOnlyPaths = [ "~/.${name}/bin" ];
         extraEnvironmentAllowlist = [ "PROFILE_VALUE" ];
         allowNixDaemon = name == "codex";
       })
@@ -77,13 +86,9 @@ let
     mkdir -p "$HOME/.$TEST_AGENT/sessions"
     echo session > "$HOME/.$TEST_AGENT/sessions/probe-session"
     if [ "$TEST_AGENT" = claude ]; then
-      grep -q '"fixture":true' "$HOME/.claude.json"
+      grep -q '"declared":true' "$HOME/.claude.json"
     fi
-    "$HOME/.$TEST_AGENT/bin/tool"
-    if (echo changed > "$HOME/.$TEST_AGENT/bin/tool") 2>/dev/null; then
-      echo 'agent installation must stay read-only' >&2
-      exit 1
-    fi
+    test ! -e "$HOME/.$TEST_AGENT/bin/tool"
     test "$(cat "$HOME/.config/fish/config.fish")" = config
     if (echo changed > "$HOME/.config/fish/config.fish") 2>/dev/null; then
       echo 'preserved fish configuration must stay read-only' >&2
@@ -153,6 +158,10 @@ pkgs.runCommand "agent-sandbox-test"
     done
     for agent in claude codex; do
       mkdir -p "$fixture/home/.$agent/bin"
+      mkdir -p "$fixture/home/.$agent/skills/"{managed,local} "$fixture/home/.$agent/plugins"
+      ln -s ${../../../../skills/writing-well/SKILL.md} "$fixture/home/.$agent/skills/managed/SKILL.md"
+      echo local > "$fixture/home/.$agent/skills/local/SKILL.md"
+      echo plugin > "$fixture/home/.$agent/plugins/fixture"
       echo fixture-auth > "$fixture/home/.$agent/auth"
       printf '#!${pkgs.bash}/bin/bash\nexit 0\n' > "$fixture/home/.$agent/bin/tool"
       chmod +x "$fixture/home/.$agent/bin/tool"

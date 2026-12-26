@@ -29,19 +29,19 @@ or when the agent sandbox is disabled.
 Interactive shells block `claude`, `codex`, and `pi` when the matching agent
 is enabled. Use its `-yolo` command instead. The guard is a shell alias; it
 does not block scripts or direct executable paths. Containers retain their
-existing commands. `claude-yolo update` and `codex-yolo update` run the
-respective updater on the host.
+existing commands. Update sandbox clients through Nix. Only launches
+outside the sandbox can use the host updater.
 
 ## Claude state
 
-Host-side Claude settings, workspace-trust and refresh-stamp updates use
-[checked file descriptors](claude/claude-state.py). Symlinks below the host home,
-multiply-linked files, special files, wrong owners and group/other-writable
-state are rejected. Unsafe state stops the operation without following it.
-These writes preserve bind-mounted inodes and are not crash-atomic. JSON is
-transformed before writing, and refresh stamps are written only after a
-successful fetch. No `settings.json.tmp` or `yolo-refresh.next` is created.
-This does not make shared hooks or other executable configuration trusted.
+Use `claude-yolo --refresh` to update the model list for one sandbox
+session. The client uses the same temporary `~/.claude.json` for the
+refresh and workspace trust. Neither change persists on the host.
+Outside the sandbox, the launcher refreshes the list after an upgrade
+or after seven days. A failed refresh keeps the previous timestamp.
+
+[Checked writes](claude/claude-state.py) preserve bind-mounted inodes.
+They reject links and unsafe permissions. They are not crash-atomic.
 
 ## Tests
 
@@ -55,12 +55,12 @@ nix build --no-link -L \
 These checks run in CI on Linux (replace `x86_64-linux` with
 `aarch64-linux` on ARM). Each uses a disposable synthetic host.
 
-- `agent-sandbox-transport` runs the pinned Codex and Claude clients through
-  the actual module-generated YOLO launchers and requires completed model
-  turns with the expected text. A local HTTPS server returns fixed Responses
-  and Messages event streams. It covers plain CA files and NixOS
-  `/etc/static` symlinks, checks a control outside the agent
-  sandbox, and requires rejection of an untrusted CA and a wrong hostname.
+- `agent-sandbox-transport` checks that Codex, Claude and Pi send the
+  previous prompt and reply after a restart. Pi also loads a local extension.
+  A local server returns fixed Responses and Messages event streams.
+  The Codex and Claude TLS checks cover plain CA files and NixOS
+  `/etc/static` symlinks, check a control outside the agent
+  sandbox, and require rejection of an untrusted CA and a wrong hostname.
   Certificate failures must produce a TLS rejection alert (Codex) or an explicit
   certificate error (Claude), with no HTTP request reaching the server. A timeout
   cannot pass the test. It uses a generated CA, a temporary home and a private

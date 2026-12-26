@@ -75,6 +75,7 @@ in
         type = types.listOf types.str;
         default = [
           "docx"
+          "frontend-design"
           "maintaining-github-actions"
           "managing-taskmd-tasks"
           "pdf"
@@ -85,12 +86,9 @@ in
           "xlsx"
         ];
         description = ''
-          The skills to link into ~/.claude/skills: skills listed in
-          skills/default.nix come from these dotfiles; the others come from
-          the `claude-skills` package.
-          Each skill adds its description to every turn,
-          so keep only the skills that you use. Other skills in that
-          directory are not managed by Nix.
+          Nix supplies the complete ~/.claude/skills directory. It uses
+          skills/default.nix first, then the `claude-skills` package.
+          Each skill adds its description to every turn.
         '';
       };
     };

@@ -54,6 +54,7 @@ let
           allowDocker = case.docker or false;
           allowJournal = case.journal or false;
           network = "host";
+          allowedHosts = lib.optional (name == "codex") "custom.test";
         };
       };
     in
@@ -77,11 +78,18 @@ let
     in
     installedOnce sandbox.package
     && lib.all installedOnce (lib.attrValues sandbox.launchers)
-    && lib.all (
-      agent:
-      (sandbox.launchers ? ${agent}) == (case.${agent} or false)
-      && !(home.home.shellAliases ? "${agent}-yolo")
-    ) [ "codex" "claude" "pi" ];
+    &&
+      lib.all
+        (
+          agent:
+          (sandbox.launchers ? ${agent}) == (case.${agent} or false)
+          && !(home.home.shellAliases ? "${agent}-yolo")
+        )
+        [
+          "codex"
+          "claude"
+          "pi"
+        ];
 
   # Execute the actual module-generated launchers. The probe agent records
   # their observable contract; the separate CLI check uses the pinned clients.
@@ -97,6 +105,12 @@ let
         }) cases;
         sandbox = lib.getExe all.package;
         withoutPi = lib.getExe defaults.programs.agent-sandbox.package;
+        managed = {
+          codex = homes.all.programs.aldur.codex.managedHome;
+          claude = homes.all.programs.aldur.claude-code.managedHome;
+          pi = homes.all.programs.pi.managedHome;
+        };
+        instructions = ../../agents/AGENTS.md;
         native = {
           codex = lib.getExe all.launchers.codex.client;
           claude = lib.getExe all.launchers.claude.client;
@@ -121,8 +135,10 @@ let
   '';
 
 in
-assert defaults.programs.aldur.codex.sandbox.network == "private";
-assert defaults.programs.aldur.claude-code.sandbox.network == "private";
+assert defaults.programs.aldur.codex.sandbox.network == "internet";
+assert defaults.programs.aldur.claude-code.sandbox.network == "internet";
+assert defaults.programs.aldur.codex.sandbox.allowedHosts == null;
+assert homes.all.programs.aldur.codex.sandbox.allowedHosts == [ "custom.test" ];
 assert !defaults.programs.aldur.codex.sandbox.allowJournal;
 assert !defaults.programs.aldur.claude-code.sandbox.allowJournal;
 assert lib.assertMsg (lib.all lib.id (

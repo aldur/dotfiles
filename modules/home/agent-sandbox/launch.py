@@ -4,6 +4,7 @@ import argparse
 import ctypes
 from contextlib import ExitStack, contextmanager
 import fcntl
+import hashlib
 import http.client
 import json
 import os
@@ -21,11 +22,17 @@ BROAD_PATHS = {Path(path) for path in (
     "/", "/home", "/persist", "/tmp", "/var", "/var/tmp", "/run", "/nix",
     "/nix/store", "/etc", "/dev", "/proc", "/sys",
 )}
-DIRECTORIES = (".git",)
-INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md")
-# The sandbox shares the host state of the agent, in both directions:
-# sessions, settings, hooks, MCP servers and credentials. The host runs
-# what a sandboxed agent writes here.
+PROJECT_DIRS = (".agents", ".claude", ".codex", ".pi")
+DIRECTORIES = (".git", *PROJECT_DIRS)
+INSTRUCTION_FILES = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md")
+PROJECT_CONTROLS = (*PROJECT_DIRS, *INSTRUCTION_FILES, ".mcp.json")
+# Only these directories are shared with the host client.
+HISTORY = {
+    "codex": ("sessions", "archived_sessions"),
+    "claude": ("sessions", "projects"),
+    "pi": ("sessions",),
+}
+AUTH = {"codex": "auth.json", "claude": ".credentials.json", "pi": "auth.json"}
 PI_DIR_ENV = "PI_CODING_AGENT_DIR"
 AGENT_STATE = {
     "codex": (".codex",),
@@ -60,10 +67,10 @@ def directory(path):
 
 
 @contextmanager
-def lock_directory(path):
+def lock_directory(path, *, wait=False):
     fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
     finally:
         os.close(fd)
@@ -163,6 +170,58 @@ class Reservations:
     def close(self):
         with self.locked() as records:
             self.reap(records, exiting=True)
+
+
+def read_auth(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+            fail(f"unsafe credential file: {path}")
+        data = stream.read(1024 * 1024 + 1)
+    if len(data) > 1024 * 1024 or not isinstance(json.loads(data), dict):
+        fail(f"invalid credential file: {path}")
+    return data
+
+
+def credentials(host, private, name, resources):
+    # Clients replace credentials by rename. Keep their updates separate
+    # from host login files. A new host login supersedes the sandbox copy.
+    login = read_auth(host / name)
+    origin = hashlib.sha256(login or b"").hexdigest()
+    saved = host / ".agent-sandbox-auth.json"
+    previous = read_auth(saved)
+    record = json.loads(previous) if previous else {}
+    target = private / name
+    seed = login
+    if record.get("origin") == origin:
+        seed = json.dumps(record["auth"]).encode() if record["auth"] is not None else None
+    if seed is not None:
+        target.write_bytes(seed)
+        target.chmod(0o600)
+
+    # ExitStack runs this after Bubblewrap stops, including on SIGTERM.
+    @resources.callback
+    def save():
+        updated = read_auth(target)
+        if updated == seed:
+            return
+        change = {"origin": origin, "auth": json.loads(updated) if updated else None}
+        with lock_directory(host, wait=True):
+            if read_auth(host / name) != login:
+                return
+            current = read_auth(saved)
+            if current != previous:
+                if current and json.loads(current) == change:
+                    return
+                fail("concurrent credential change, kept the first update")
+            with tempfile.NamedTemporaryFile(dir=host, mode="w", delete_on_close=False) as out:
+                json.dump(change, out)
+                out.close()
+                Path(out.name).replace(saved)
 
 
 class Policy:
@@ -265,34 +324,50 @@ class Policy:
             if within(source, state_root) or within(state_root, source):
                 fail(f"agent state must use --profile, not a writable grant: {destination}")
 
-    def agent_state(self, kind, override):
-        paths = [override] if override else [self.home / name for name in AGENT_STATE.get(kind, ())]
-        state = []
-        for path in paths:
-            source, _ = self.grant(path, must_exist=False)
-            self.check_state(source, path, kind)
-            if path == self.home / ".claude.json":
-                if not path.exists():
-                    # Claude creates this file on the first run. A mount needs it.
-                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                    os.write(fd, b"{}\n")
-                    os.close(fd)
-            elif not path.exists():
-                directory(path)
-            elif not path.is_dir():
-                fail(f"expected a state directory: {path}")
-            state.append((source, path))
-        return state
+    def agent_state(self, kind, override, managed, scratch, resources):
+        if not kind:
+            return []
+        relative = AGENT_STATE[kind][0]
+        path = override or self.home / relative
+        source, _ = self.grant(path, must_exist=False)
+        self.check_state(source, path, kind)
+        directory(path)
+        private = directory(scratch / "agent")
+        credentials(path, private, AUTH[kind], resources)
+        mounts = self.bind(private, path, readonly=False)
+        for name in HISTORY[kind]:
+            mounts += self.bind(directory(path / name), path / name, readonly=False)
+
+        # Only the Nix generation supplies configuration. Never enumerate
+        # an existing user directory to decide which files to trust.
+        if managed:
+            for entry in (managed / relative).iterdir():
+                mounts += self.bind(entry, path / entry.name)
+            if kind == "codex" and (managed / ".agents").is_dir():
+                mounts += self.bind(managed / ".agents", self.home / ".agents")
+            if kind == "claude":
+                # Workspace trust and the model cache belong to this launch.
+                fd = os.open(managed / ".claude.json", os.O_RDONLY | os.O_NOFOLLOW)
+                self.fds.append(fd)
+                mounts += ["--perms", "0600", "--file", str(fd), str(self.home / ".claude.json")]
+        return mounts
+
+    def project_control(self, path):
+        # A client worktree can itself be under ~/.codex or ~/.claude.
+        for pair in self.state_aliases:
+            for state in pair:
+                if within(path, state / "worktrees"):
+                    path = path.relative_to(state)
+        return path.name in PROJECT_CONTROLS or any(part in PROJECT_DIRS for part in path.parts)
 
     def metadata(self, writable, readonly, pi_state=()):
         for source, destination in writable:
             self.check_state(source, destination, mounted=pi_state)
-        # Apply Git and direnv protections to repositories in Pi state.
         writable = [*writable, *pi_state]
         # Snapshot caller grants: automatically discovered files must not become
         # authority for further instruction-file symlinks.
         admitted_roots = tuple(root for root, _ in (*writable, *readonly))
-        names = tuple(name for name in DIRECTORIES if name != ".git" or not self.git_write)
+        git = () if self.git_write else (".git",)
         protected = set()
         git_dirs = set()
         hardlinks = {}
@@ -357,6 +432,11 @@ class Policy:
             managed = self.reservations.root
             if within(source, managed) or within(managed, source):
                 fail(f"cannot grant sandbox lifecycle state: {destination}")
+            controls = () if (source, destination) in pi_state else PROJECT_CONTROLS
+            names = (*git, *controls)
+            if controls and any(self.project_control(path) for path in (source, destination)):
+                protect(source)
+                continue
             if not source.is_dir():
                 info = source.lstat()
                 if stat.S_ISREG(info.st_mode):
@@ -386,6 +466,9 @@ class Policy:
                         protect(parent / name)
                 if ".git" in dirs or ".git" in files:
                     git_pointer(parent / ".git")
+                    if parent != source:
+                        for name in controls:
+                            protect(parent / name, reserve=True)
                 dirs[:] = [name for name in dirs if name not in DIRECTORIES]
             # A command launched in a subdirectory still needs the parent's Git
             # metadata and instructions, but not the rest of its working tree.
@@ -393,19 +476,16 @@ class Policy:
                 if parent == self.home or parent == Path("/"):
                     break
                 if (parent / ".git").exists():
-                    for name in names:
+                    for name in git:
                         protect(parent / name)
-                    # Keep parent instructions readable when launching below
-                    # the repository root. They follow ordinary write grants;
-                    # instruction files inside a grant need no special mounts.
+                    # Parent instructions must also be read-only through their targets.
                     for name in INSTRUCTION_FILES:
                         path = parent / name
                         if path.is_file():
                             target = path.resolve(strict=True)
                             if target != path and not any(within(target, root) for root in admitted_roots):
                                 fail(f"parent instruction symlink target is outside admitted roots: {path}")
-                            if not any(within(target, root) for root, _ in writable):
-                                readonly.append((target, path))
+                            readonly.append((target, path))
                     if self.git_write:
                         if (parent / ".git").is_file():
                             git_pointer(parent / ".git")
@@ -484,6 +564,8 @@ class Policy:
                     mounts += self.bind(source, target)
                     destinations.add(target)
         for source, destination in readonly:
+            if source == destination and destination in destinations:
+                continue
             mounts += self.bind(source, destination)
         return mounts
 
@@ -498,6 +580,7 @@ def main(resources):
     parser = argparse.ArgumentParser()
     parser.add_argument("--home", required=True, type=Path)
     parser.add_argument("--state-kind", choices=("", *AGENT_STATE), required=True)
+    parser.add_argument("--managed-home", type=Path)
     parser.add_argument("--state-dir-env", choices=("", PI_DIR_ENV), default="")
     parser.add_argument("--git-write", choices=("0", "1"), required=True)
     parser.add_argument("--docker-socket", type=Path)
@@ -506,6 +589,7 @@ def main(resources):
     parser.add_argument("--readonly", type=Path, action="append", default=[])
     parser.add_argument("--hide", type=Path, action="append", default=[])
     parser.add_argument("--empty-file", type=Path)
+    parser.add_argument("--hosts", type=Path)
     parser.add_argument("--resolv-conf", type=Path)
     parser.add_argument("--store-seed", type=Path)
     parser.add_argument("--store-shell")
@@ -591,25 +675,33 @@ def main(resources):
         override = policy.pi_dir if options.state_dir_env else None
         if override:
             mounts += ["--setenv", options.state_dir_env, str(override)]
-        state = policy.agent_state(options.state_kind, override)
-        for source, destination in (*writable, *state):
+        state = policy.agent_state(options.state_kind, override, options.managed_home, scratch, resources)
+        for source, destination in writable:
             writable_mounts += policy.bind(source, destination, readonly=False)
             info = os.fstat(policy.fds[-1])
             pinned.append((source, info.st_dev, info.st_ino))
         if options.docker_socket is not None:
             index = mounts.index("--sandbox-docker")
             mounts[index:index + 1] = policy.rootless_docker(options.docker_socket)
-        protections = policy.metadata(writable, readonly, state if options.state_kind == "pi" else ())
+        pi_state = ()
+        if options.state_kind == "pi":
+            root = override or options.home / ".pi/agent"
+            pi_state = ((root, root),)
+        protections = policy.metadata(writable, readonly, pi_state)
         for source, device, inode in pinned:
             if identity(source)[:2] != [device, inode]:
                 fail(f"writable grant changed during setup: {source}")
         index = mounts.index("--sandbox-writable")
-        mounts[index:index + 1] = writable_mounts
+        # A Pi directory can be inside the workspace. A Codex or Claude
+        # worktree can be inside the agent directory.
+        mounts[index:index + 1] = writable_mounts + state if pi_state else state + writable_mounts
         # --clearenv only clears the command's environment, not Bubblewrap's
         # initial environment exposed by its PID-1 supervisor through /proc.
         # The command's allowed variables are already supplied via --setenv.
         # Hidden paths come after every other mount: none can show them again.
         hides = []
+        if options.hosts is not None:
+            hides += policy.bind(options.hosts, Path("/etc/hosts"))
         if options.resolv_conf is not None:
             hides += policy.bind(options.resolv_conf, Path("/etc/resolv.conf"))
         for path in options.hide:
@@ -631,7 +723,8 @@ def main(resources):
 if __name__ == "__main__":
     try:
         with ExitStack() as resources:
-            sys.exit(main(resources))
+            result = main(resources)
+        sys.exit(result)
     except (OSError, ValueError, RuntimeError, http.client.HTTPException) as error:
         print(f"agent-sandbox: {error}", file=sys.stderr)
         sys.exit(1)

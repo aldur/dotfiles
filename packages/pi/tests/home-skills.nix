@@ -19,7 +19,7 @@ let
   files = lib.filter (file: lib.hasPrefix ".pi/agent" file.target) (
     lib.attrValues home.config.home.file
   );
-  skills = lib.filter (file: lib.hasPrefix ".pi/agent/skills/" file.target) files;
+  skills = home.config.home.file.".pi/agent/skills".source;
   # Lay out the Pi files as Home Manager does in a generation.
   homeFiles = pkgs.runCommand "home-manager-files" { nativeBuildInputs = [ pkgs.lndir ]; } (
     lib.concatMapStrings (file: ''
@@ -52,7 +52,7 @@ let
     )}
   '';
 in
-assert skills != [ ];
+assert pkgs.pi.skills != { };
 pkgs.runCommand "pi-home-skills-test" { nativeBuildInputs = [ pkgs.gettext ]; } ''
   export HOME=$TMPDIR/home PNPM_HOME=$TMPDIR/pnpm
   mkdir -m 700 "$HOME"
@@ -70,10 +70,9 @@ pkgs.runCommand "pi-home-skills-test" { nativeBuildInputs = [ pkgs.gettext ]; } 
   ${activation}
   oldGenPath=${generation} ${activation}
   test "$(readlink "$HOME/.pi/agent/AGENTS.md")" = ${homeFiles}/.pi/agent/AGENTS.md
-  ${lib.concatMapStrings (file: ''
-    test -d "$HOME"/${lib.escapeShellArg file.target}
-    test ! -L "$HOME"/${lib.escapeShellArg file.target}
-    cmp "$HOME"/${lib.escapeShellArg file.target}/SKILL.md ${file.source}/SKILL.md
-  '') skills}
+  test -L "$HOME/.pi/agent/skills"
+  diff -r "$HOME/.pi/agent/skills" ${skills}
+  test -f "$HOME/.pi/agent/skills/writing-well/SKILL.md"
+  if touch "$HOME/.pi/agent/skills/unmanaged"; then exit 1; fi
   touch "$out"
 ''

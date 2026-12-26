@@ -147,6 +147,8 @@ def main():
         ("address", "add", "192.0.2.1/24", "dev", "uplink"),
         ("link", "set", "uplink", "up"),
         ("-n", "peer", "address", "add", "192.0.2.2/24", "dev", "peer0"),
+        ("-n", "peer", "address", "add", "192.0.2.3/24", "dev", "peer0"),
+        ("-n", "peer", "address", "add", "10.1.2.3/32", "dev", "peer0"),
         ("-n", "peer", "link", "set", "peer0", "up"),
         ("-n", "peer", "link", "set", "lo", "up"),
         ("route", "replace", "default", "via", "192.0.2.2", "dev", "uplink"),
@@ -159,11 +161,14 @@ def main():
     processes = [
         subprocess.Popen(["ip", "netns", "exec", "peer", sys.executable, "-m", "http.server",
                           "18080", "--bind", "192.0.2.2", "--directory", str(fixture)]),
+        subprocess.Popen(["ip", "netns", "exec", "peer", sys.executable, "-m", "http.server",
+                          "443", "--directory", str(fixture)]),
         subprocess.Popen(["dnsmasq", "--no-daemon", "--no-resolv", "--bind-interfaces",
-                          "--listen-address=127.0.0.53", "--address=/fixture.test/192.0.2.2"]),
+                          "--listen-address=127.0.0.53", "--address=/custom.test/192.0.2.3",
+                          "--address=/fixture.test/192.0.2.2", "--address=/api.openai.com/192.0.2.2"]),
         subprocess.Popen(["ip", "netns", "exec", "peer", "dnsmasq", "--no-daemon",
                           "--no-resolv", "--bind-interfaces", "--listen-address=192.0.2.2",
-                          "--address=/fixture.test/192.0.2.2"]),
+                          "--address=/fixture.test/192.0.2.2", "--address=/api.openai.com/192.0.2.2"]),
     ]
     # Force pasta to select a different source port on the host.
     occupied = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -196,10 +201,36 @@ def main():
         def peer_ready():
             try:
                 return (socket.gethostbyname("fixture.test") == "192.0.2.2"
-                        and urlopen("http://192.0.2.2:18080/answer", timeout=1).read() == b"peer")
+                        and urlopen("http://192.0.2.2:18080/answer", timeout=1).read() == b"peer"
+                        and urlopen("http://192.0.2.2:443/answer", timeout=1).read() == b"peer")
             except OSError:
                 return False
         wait_for(peer_ready)
+        Path("/home/tester/check").mkdir()
+        os.chown("/home/tester/check", 1000, 100)
+        for address in ("192.0.2.3", "10.1.2.3"):
+            assert urlopen(f"http://{address}:443/answer", timeout=2).read() == b"peer"
+        for mode, profile, hostname in [
+            ("private", "codex", "api.openai.com"),
+            ("internet", "offline", "api.openai.com"),
+            ("private", "custom", "custom.test"),
+            ("private", "offline", ""),
+        ]:
+            subprocess.run([wrapper, "--network", mode, "--profile", profile, "--workspace",
+                            "/home/tester/check", "--", sys.executable, "-c", """
+from urllib.request import urlopen
+import socket, sys
+mode, host = sys.argv[1:]
+endpoint = (socket.gethostbyname(host), 443) if host else None
+if host:
+    assert urlopen(f"http://{host}:443/answer", timeout=3).read() == b"peer"
+assert int(open('/proc/self/status').read().split('CapEff:')[1].split()[0], 16) == 0
+for addr in [('10.1.2.3', 443), ('192.0.2.3', 443), ('192.0.2.2', 443), ('192.0.2.2', 18080)]:
+    with socket.socket() as sock:
+        sock.settimeout(2)
+        allowed = addr[0] != '10.1.2.3' if mode == 'internet' else addr == endpoint
+        assert (sock.connect_ex(addr) == 0) == allowed, addr
+""", mode, hostname], env=env, preexec_fn=user, check=True, timeout=20)
         for number, stop in enumerate((None, signal.SIGTERM, signal.SIGKILL)):
             if number == 1:
                 # The first server has no listener. The peer is the backup.

@@ -2,6 +2,7 @@
   pkgs,
   lib,
   baseHome,
+  config,
   lazyvim-light,
   dotfiles,
   runtimePython,
@@ -32,6 +33,7 @@ let
             "~/.config"
           ];
           stateKind = "pi";
+          managedHome = config.programs.pi.managedHome;
           extraEnvironmentAllowlist = [ "LLAMA_BASE_URL" ] ++ lib.optional offline "PI_OPENAI_BASE_URL";
         };
       };

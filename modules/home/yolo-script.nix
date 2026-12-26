@@ -95,6 +95,10 @@ pkgs.writeArgcApplication {
       }" >&2
     ${lib.optionalString sandboxed ''
       else
+        if [ "''${1-}" = update ]; then
+          echo "${agent}-yolo: update the pinned client through Nix" >&2
+          exit 1
+        fi
         sandbox=(${lib.getExe sandboxPackage} "''${sandbox_args[@]}")
         if [ -z "''${argc_profile+x}" ]; then
           sandbox+=(--profile ${agent})

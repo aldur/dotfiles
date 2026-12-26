@@ -2,8 +2,28 @@
 { lib, pkgs }:
 let
   inherit (lib) mkOption types;
+  label = "[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?";
+  hostname = types.strMatching "${label}([.]${label})*";
 in
 {
+  managedHome =
+    name: files:
+    mkOption {
+      type = types.package;
+      readOnly = true;
+      internal = true;
+      # A directory must precede its children. Copy links as regular files for bind mounts.
+      default = pkgs.runCommand "${name}-managed-home" { } ''
+        mkdir "$out"
+        ${lib.concatStrings (
+          lib.mapAttrsToList (target: source: ''
+            mkdir -p "$(dirname "$out/${target}")"
+            cp -rL --no-preserve=mode ${source} "$out/${target}"
+          '') files
+        )}
+      '';
+    };
+
   cli =
     defaultProfile:
     let
@@ -18,7 +38,7 @@ in
       };
       options = {
         profile = "<NAME> Mount profile (default: ${defaultProfile})";
-        network = "<MODE> Network mode: private or host (default: profile setting)";
+        network = "<MODE> Network mode: private, internet or host (default: profile setting)";
         workspace = "<DIR> Writable workspace (default: launch directory)";
         "ro*" = "<PATH> Additional existing read-only file or directory";
         "rw*" = "<PATH> Additional existing writable file or directory";
@@ -41,25 +61,37 @@ in
       description = ''
         On Linux, run the agent in `agent-sandbox`: bubblewrap with an empty
         root and a private home, /tmp and runtime directory. Bind system tools and
-        selected configuration read-only, and the launch directory and
-        the agent state read/write. Git metadata is protected.
+        Nix configuration read-only. Allow writes to the workspace and
+        session directories. Protect Git metadata and project agent settings.
         Other host paths, including /persist, are absent unless explicitly
-        granted. The network is private by default. Writable workspaces and
-        agent state remain persistent.
+        granted. Internet access is enabled by default. Session data and
+        credential changes persist across launches.
       '';
     };
     network = mkOption {
       type = types.enum [
         "private"
+        "internet"
         "host"
       ];
-      default = "private";
+      default = "internet";
       description = ''
-        Use a private network namespace with outbound access through pasta.
-        Host loopback services and inbound ports are not forwarded. Outbound
-        destinations are not restricted. Requires a usable /dev/net/tun.
-        Use --network private|host to override this default. Never falls back
-        to the host network when setup fails.
+        Private mode allows TCP port 443 to selected addresses. Internet mode
+        permits other public destinations. Both modes require /dev/net/tun.
+        Host mode shares the host network.
+      '';
+    };
+    allowedHosts = mkOption {
+      type = types.nullOr (types.listOf hostname);
+      default = null;
+      example = [
+        "api.openai.com"
+        "github.com"
+      ];
+      description = ''
+        Host names for TCP port 443 in private mode. Null selects the
+        provider and development defaults. A list replaces all defaults.
+        An empty list blocks outbound connections.
       '';
     };
     filesystem = {

@@ -1,12 +1,13 @@
 # An explicit filesystem allowlist for the coding agents. The shell helper
 # assembles these groups into an empty root, then adds the selected workspace.
 # Writable workspaces and agent state are persistent; this is not a rollback
-# mechanism. The network is private by default, with outbound access.
+# mechanism.
 { pkgs, lib }:
+let sandboxOptions = import ./options.nix { inherit lib pkgs; }; in
 {
   profiles ? { },
   enableDbus ? true,
-  network ? "private",
+  network ? sandboxOptions.profile.network.default,
   privateStore ? false,
   allowOutboundNetwork ? true,
 
@@ -46,12 +47,22 @@ let
         ./generate-filter > "$out"
       '';
 
+  openai = [ "api.openai.com" "chatgpt.com" "auth.openai.com" ];
+  anthropic = "api.anthropic.com";
+  providers = {
+    codex = openai;
+    claude = [ anthropic "platform.claude.com" "console.anthropic.com" ];
+    pi = openai ++ [ anthropic ];
+  };
+  development = [ "cache.nixos.org" "github.com" "codeload.github.com" ];
+
   defaultProfile = {
+    allowedHosts = null;
     runtimeAllowlist = [ ];
     extraDbusTalk = [ ];
     readOnlyPaths = [ ];
     readWritePaths = [ ];
-    agentReadOnlyPaths = [ ];
+    managedHome = null;
     stateDirEnv = "";
     stateKind = "";
     allowNixDaemon = !privateStore;
@@ -67,15 +78,19 @@ let
     profile:
     let
       cfg = defaultProfile // profile;
+      hosts = if cfg.allowedHosts == null
+        then (providers.${cfg.stateKind} or [ ]) ++ development
+        else cfg.allowedHosts;
     in
     ''
       allow_nix_daemon=${if cfg.allowNixDaemon then "1" else "0"}
       allow_docker=${if cfg.allowDocker then "1" else "0"}
       allow_journal=${if cfg.allowJournal then "1" else "0"}
+      host_args=(${lib.escapeShellArgs (map (name: "--allow-host=${name}") hosts)})
       network_mode=${lib.escapeShellArg cfg.network}
       allow_outbound_network=${if cfg.allowOutboundNetwork then "1" else "0"}
-      agent_read_only_paths=(${lib.escapeShellArgs cfg.agentReadOnlyPaths})
       agent_state_dir_env=${lib.escapeShellArg cfg.stateDirEnv}
+      managed_home_args=(${lib.optionalString (cfg.managedHome != null) "--managed-home ${lib.escapeShellArg cfg.managedHome}"})
       agent_state_kind=${lib.escapeShellArg cfg.stateKind}
       extra_read_only_paths=(${lib.escapeShellArgs cfg.readOnlyPaths})
       extra_read_write_paths=(${lib.escapeShellArgs cfg.readWritePaths})
@@ -126,7 +141,7 @@ let
     "~/.config/go/telemetry/mode"
   ];
 
-  cli = (import ./options.nix { inherit lib pkgs; }).cli "generic tools, no agent state";
+  cli = sandboxOptions.cli "generic tools, no agent state";
   shellConfig = ''
     sandbox_name=agent-sandbox
     sandbox_shell=${lib.escapeShellArg "${if privateStore then pkgs.bashInteractive else pkgs.bash}/bin/bash"}
@@ -134,6 +149,7 @@ let
     sandbox_python=${lib.escapeShellArg "${python}/bin/python3"}
     sandbox_bwrap=${lib.escapeShellArg "${pkgs.bubblewrap}/bin/bwrap"}
     sandbox_pasta=${lib.escapeShellArg "${passt}/bin/pasta"}
+    sandbox_nft=${pkgs.nftables}/bin/nft
     sandbox_network=${./network.py}
     # Grants are mounted nodev, so a hidden file is an empty file, not /dev/null.
     sandbox_empty_file=${lib.escapeShellArg "${pkgs.emptyFile}"}

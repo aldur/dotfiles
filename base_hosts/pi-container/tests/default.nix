@@ -50,12 +50,7 @@ in
   skills =
     let
       inherit (pkgs) lib;
-      prefix = ".pi/agent/skills/";
-      installed =
-        candidate:
-        map (lib.removePrefix prefix) (
-          lib.filter (lib.hasPrefix prefix) (builtins.attrNames candidate.homeFiles)
-        );
+      installed = candidate: candidate.homeFiles.".pi/agent/skills".source;
       defaults = builtins.attrNames (import "${dotfiles}/skills") ++ [ "reading-pdfs" ];
       restricted = [
         "reading-pdfs"
@@ -68,12 +63,14 @@ in
           inherit skills;
         };
     in
-    assert installed image == lib.sort builtins.lessThan defaults;
-    assert installed (select restricted) == restricted;
-    assert installed (select [ ]) == [ ];
     assert !(builtins.tryEval (select [ "unknown-skill" ])).success;
     assert !(builtins.tryEval (select [ "tavily-search" ])).success;
-    pkgs.runCommand "pi-container-${image.variant}-skills-test" { } "touch $out";
+    pkgs.runCommand "pi-container-${image.variant}-skills-test" { } ''
+      diff <(ls -1 ${installed image}) <(printf '%s\n' ${lib.escapeShellArgs defaults} | sort)
+      diff <(ls -1 ${installed (select restricted)}) <(printf '%s\n' ${lib.escapeShellArgs restricted})
+      test -z "$(ls -A ${installed (select [ ])})"
+      touch "$out"
+    '';
 
   packages =
     let

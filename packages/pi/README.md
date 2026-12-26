@@ -23,7 +23,10 @@ nix run .#pi-yolo -- --network host
 On macOS, `pi-yolo` runs on the host. See the
 [container guide](../../base_hosts/pi-container/README.md) for Apple container.
 
-On each `nix run .#pi` or `nix run .#pi-yolo`, the standalone wrapper updates
+On Linux, sandboxed `pi-yolo` uses the client and read-only configuration
+from Nix. See [agent state](../../modules/home/agent-sandbox/README.md#agent-state).
+
+Outside the sandbox, the standalone wrapper updates
 the Pi agent directory, `~/.pi/agent` by default:
 
 - It merges the settings, keybindings, and MCP servers from [home.nix](home.nix)
@@ -32,7 +35,7 @@ the Pi agent directory, `~/.pi/agent` by default:
 - It links `AGENTS.md` to the shared
   [agent instructions](../../modules/home/agents/AGENTS.md) and links the
   shared [skills](../../skills) under `skills/`.
-- It moves an existing `AGENTS.md` or matching skill to a
+- It moves an existing `AGENTS.md` or `skills/` directory to a
   `.dotfiles-backup.*` directory before replacing it with a link. Existing
   settings and keybindings are merged in place, without such a backup.
 
