@@ -9,26 +9,17 @@ let
   cfg = config.aldur.readOnlyHome;
   normal = lib.filterAttrs (_: user: user.isNormalUser) config.users.users;
   accounts = builtins.intersectAttrs cfg.users normal;
-  users = lib.attrValues accounts;
   base = "/run/managed-homes";
-  root = "${base}/view";
   disk = "${base}/disk";
   homes = config.home-manager.users or { };
   paths = import ../shared/preservation-paths.nix;
-  policy = user: cfg.users.${user.name};
-  state = user: lib.unique ((policy user).state ++ lib.optional (policy user).fishHistory paths.fish);
-  temporary = user: lib.unique (policy user).temporary;
-  writable = user: state user ++ temporary user;
-  withParents = path: lib.optionals (path != ".") ([ path ] ++ withParents (builtins.dirOf path));
+  withParents = path: lib.optionals (path != ".") (withParents (builtins.dirOf path) ++ [ path ]);
+  directories = dirs: lib.unique (lib.concatMap withParents dirs);
   overlaps = a: b: lib.hasPrefix "${a}/" "${b}/" || lib.hasPrefix "${b}/" "${a}/";
   validState =
     path:
     !(lib.any (part: part == "." || part == "..") (lib.splitString "/" path))
     && !(lib.any (overlaps path) paths.protected);
-  # Fish replaces its history by rename. Present its old data directory
-  # outside the vendor configuration search path.
-  source = user: dir:
-    "${disk}/${user.name}/" + (if (policy user).fishHistory && dir == paths.fish then paths.fishData else dir);
   bind = what: where: mode: {
     inherit what where;
     options = "bind,${mode},nosuid,nodev,private";
@@ -36,35 +27,106 @@ let
     before = [ "local-fs.target" ];
   };
 
-  # The mount targets must exist before the normal tmpfiles pass.
-  skeleton = pkgs.writeText "managed-homes.conf" (
-    lib.concatStringsSep "\n" (
-      [ "d ${base} 0700 root root -" "d ${root} 0700 root root -" ]
-      ++ lib.concatMap (
-        user:
-        let
-          home = "${root}/${user.name}";
-          fish = lib.optionals (policy user).fishHistory [
-            ".config/fish"
-            ".cache/fish/generated_completions"
-            paths.fishData
-          ];
-          # Neovim checks this directory at startup. Keep plugin paths read-only.
-          data = lib.optionals (policy user).interactive (
-            [ ".local/share/nvim" ]
-            ++ lib.optional (homes.${user.name}.programs.aldur.lazyvim.enable or false
-            ) ".local/share/lazyvim/lazy"
-          );
-          dirs = lib.concatMap withParents (fish ++ data ++ writable user);
-        in
-        [ "d ${home} 0700 ${user.name} ${user.group} -" ]
-        ++ lib.mapAttrsToList (dir: mode: "d ${home}/${dir} ${mode} ${user.name} ${user.group} -") (
-          lib.genAttrs dirs (_: "0755") // lib.genAttrs (writable user) (_: "0700")
-        )
-        ++ lib.optional (policy user).fishHistory "L ${home}/${paths.fishData}/fish_history - - - - ${user.home}/${paths.fish}/fish_history"
-      ) users
-    )
-  );
+  # A non-recursive bind keeps the original directories available for rollback.
+  originalHomes = bind "/home" disk "rw" // {
+    unitConfig.RequiresMountsFor = "/home";
+  };
+  users = lib.mapAttrsToList (
+    name: user:
+    let
+      inherit (cfg.users.${name}) interactive fishHistory;
+      temporary = lib.unique cfg.users.${name}.temporary;
+      cache = lib.unique cfg.users.${name}.cache;
+      inherit (user) home group;
+      programs = homes.${name}.programs or { };
+      view = "${base}/view/${name}";
+      original = "${disk}/${name}";
+      # Fish replaces its history by rename. Keep the vendor search path read-only.
+      state =
+        lib.genAttrs cfg.users.${name}.state (dir: dir)
+        // lib.optionalAttrs fishHistory { "${paths.fish}" = paths.fishData; };
+      persistent = lib.mapAttrsToList (dir: src: bind "${original}/${src}" "${home}/${dir}" "rw") state;
+      cached = map (dir: bind "/var/cache/managed-homes/${name}/${dir}" "${home}/${dir}" "rw") cache;
+      writable = lib.attrNames state ++ cache ++ temporary;
+      targets =
+        writable
+        ++ lib.optionals fishHistory [
+          ".config/fish"
+          ".cache/fish/generated_completions"
+          paths.fishData
+        ]
+        ++ lib.optional interactive ".local/share/nvim"
+        ++ lib.optional (
+          interactive && (programs.aldur.lazyvim.enable or false)
+        ) ".local/share/lazyvim/lazy";
+      sources = [ original ] ++ map (dir: "${original}/${dir}") (directories (lib.attrValues state));
+      views = [ view ] ++ map (dir: "${view}/${dir}") (directories targets);
+      prepare = [ "prepare-managed-homes.service" ];
+      homeMount = bind view home "ro" // {
+        after = prepare;
+        requires = prepare;
+      };
+    in
+    {
+      inherit sources;
+      check = lib.escapeShellArgs ([ name ] ++ map (lib.removePrefix "${disk}/") sources);
+      # A colon applies permissions and ownership only to new directories.
+      rules =
+        map (path: "d ${path} :0700 :${name} :${group} -") (sources ++ views)
+        # Clear only the dedicated cache directories. Keep the original home intact.
+        ++ map (m: "D ${m.what} 0700 ${name} ${group} -") cached
+        ++ lib.optional (
+          interactive && (programs.gpg.enable or false)
+        ) "L ${view}/.gnupg/random_seed - - - - ${home}/.cache/gnupg/random_seed"
+        ++ lib.optionals fishHistory [
+          "f ${original}/${paths.fishData}/fish_history :0600 :${name} :${group} -"
+          "L ${view}/${paths.fishData}/fish_history - - - - ${home}/${paths.fish}/fish_history"
+        ];
+      mounts = [
+        homeMount
+      ]
+      ++ persistent
+      ++ cached
+      ++ map (dir: bind "${view}/${dir}" "${home}/${dir}" "rw") temporary;
+      # Only Home Manager needs write access to the view during activation.
+      services = lib.optionalAttrs (homes ? ${name}) {
+        "home-manager-${name}".serviceConfig = {
+          BindReadOnlyPaths = lib.optional (
+            interactive && (programs.gpg.enable or false)
+          ) "${original}/.gnupg:/run/managed-home-gnupg";
+          BindPaths = [
+            "${view}:${home}"
+          ]
+          ++ map (m: "${m.what}:${m.where}") (persistent ++ cached);
+        };
+      };
+      assertions = [
+        {
+          assertion = lib.all (dir: lib.count (overlaps dir) writable == 1) writable;
+          message = "Writable directories for ${name} must not overlap.";
+        }
+        {
+          assertion = lib.all (
+            store:
+            let
+              other = store.users.${name} or null;
+            in
+            other == null || (other.files == [ ] && other.directories == [ ])
+          ) (lib.attrValues (config.preservation.preserveAt or { }));
+          message = "Remove other user preservation rules for ${name}.";
+        }
+      ];
+    }
+  ) accounts;
+
+  preflight = pkgs.writeShellApplication {
+    name = "check-managed-homes";
+    runtimeInputs = [ pkgs.util-linux ];
+    text =
+      builtins.readFile ./check-managed-homes.sh
+      + lib.concatMapStrings (u: "check_home ${u.check}\n") users;
+  };
+  rules = pkgs.writeText "managed-homes.conf" (lib.concatLines (lib.concatMap (u: u.rules) users));
   relative = lib.types.addCheck (lib.types.strMatching paths.statePattern) validState;
 in
 {
@@ -86,6 +148,11 @@ in
               default = [ ];
               description = "Writable directories to keep across reboots, relative to the home.";
             };
+            cache = lib.mkOption {
+              type = lib.types.listOf relative;
+              default = [ ];
+              description = "Disk-backed cache directories to clear at boot.";
+            };
             temporary = lib.mkOption {
               type = lib.types.listOf (
                 lib.types.either relative (
@@ -96,7 +163,7 @@ in
                 )
               );
               default = [ ];
-              description = "Writable directories to clear at boot.";
+              description = "Small runtime directories in /run. Clear at boot.";
             };
             fishHistory = lib.mkEnableOption "persistent Fish history in a separate state directory";
           };
@@ -126,15 +193,18 @@ in
               ".codex/sessions"
               ".codex/archived_sessions"
             ];
-            temporary = [
-              ".ssh/agent"
+            cache = [
               ".cache/nix"
               ".cache/nvim"
             ]
             ++ lib.optionals lazyvim [
               ".cache/lazyvim"
               ".cache/wiki.vim"
+            ];
+            temporary = [
+              ".ssh/agent"
             ]
+            ++ lib.optional (programs.gpg.enable or false) ".cache/gnupg"
             ++ lib.optional (programs.direnv.enable or false) ".local/share/direnv";
           };
         }
@@ -142,87 +212,67 @@ in
     );
   };
 
-  config = lib.mkIf (cfg.users != { }) {
-    assertions = [
-      {
-        assertion = lib.all (name: builtins.hasAttr name accounts && accounts.${name}.home == "/home/${name}") (lib.attrNames cfg.users);
-        message = "Each read-only home must belong to a normal user under /home.";
-      }
-    ] ++ lib.concatMap (user:
-      let dirs = writable user; in [
+  config = lib.mkMerge [
+    {
+      system.switch.inhibitors.managedHomes = builtins.hashString "sha256" (builtins.toJSON cfg.users);
+    }
+    (lib.mkIf (cfg.users != { }) {
+      system.systemBuilderCommands = ''
+        ln -s ${lib.getExe preflight} "$out/check-managed-homes"
+      '';
+      # Older generations do not have a switch inhibitor.
+      system.preSwitchChecks.managedHomes = ''
+        if [[ $2 == boot ]]; then
+          ${lib.getExe preflight} || exit 1
+        elif ! ${pkgs.util-linux}/bin/mountpoint -q ${disk}; then
+          echo "Use nixos-rebuild boot and reboot to enable managed homes." >&2
+          exit 1
+        fi
+      '';
+
+      assertions = [
         {
-          assertion = lib.all (dir: lib.count (overlaps dir) dirs == 1) dirs;
-          message = "Writable directories for ${user.name} must not overlap.";
-        }
-        {
-          assertion = lib.all (store:
-            let other = store.users.${user.name} or null;
-            in other == null || (other.files == [ ] && other.directories == [ ])
-          ) (lib.attrValues (config.preservation.preserveAt or { }));
-          message = "Remove other user preservation rules for ${user.name}.";
+          assertion = lib.all (
+            name: builtins.hasAttr name accounts && accounts.${name}.home == "/home/${name}"
+          ) (lib.attrNames cfg.users);
+          message = "Each read-only home must belong to a normal user under /home.";
         }
       ]
-    ) users;
+      ++ lib.concatMap (u: u.assertions) users;
 
-    system.activationScripts.managedHomes = lib.stringAfter [ "users" "specialfs" ] ''
-      ${config.systemd.package}/bin/systemd-tmpfiles --create ${skeleton}
-    '';
+      # Restrict the parent before the bind mount exposes the original homes.
+      system.activationScripts.managedHomes = "${pkgs.coreutils}/bin/install -d -m0700 ${base}";
+      systemd.mounts = [ originalHomes ] ++ lib.concatMap (u: u.mounts) users;
 
-    # A non-recursive bind keeps the original directories visible to root
-    # after the read-only mounts cover them.
-    systemd.mounts = [ (bind "/home" disk "rw") ] ++ lib.concatMap (user:
-      let
-        view = "${root}/${user.name}";
-        prepare = [ "prepare-managed-homes.service" ];
-      in [
-        ((bind view user.home "ro") // { after = prepare; requires = prepare; })
-      ]
-      ++ map (dir: bind (source user dir) "${user.home}/${dir}" "rw") (state user)
-      ++ map (dir: bind "${view}/${dir}" "${user.home}/${dir}" "rw") (temporary user)
-    ) users;
-
-    systemd.services = { prepare-managed-homes = {
-      unitConfig = {
-        DefaultDependencies = false;
-        RequiresMountsFor = disk;
+      systemd.services = lib.mergeAttrsList (map (u: u.services) users) // {
+        prepare-managed-homes = {
+          restartIfChanged = false;
+          unitConfig = {
+            DefaultDependencies = false;
+            RequiresMountsFor = disk;
+            # tmpfiles can skip a symlink and still report success.
+            AssertPathIsSymbolicLink = map (path: "!${path}") (lib.concatMap (u: u.sources) users);
+          };
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            CacheDirectory = "managed-homes";
+            CacheDirectoryMode = "0700";
+            ExecStart = "${config.systemd.package}/bin/systemd-tmpfiles --remove --create ${rules}";
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ReadWritePaths = [ base ];
+            ProtectHome = true;
+            PrivateDevices = true;
+            RestrictAddressFamilies = [ "AF_UNIX" ];
+            CapabilityBoundingSet = [
+              "CAP_CHOWN"
+              "CAP_DAC_OVERRIDE"
+              "CAP_FOWNER"
+            ];
+          };
+        };
       };
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        NoNewPrivileges = true;
-        CapabilityBoundingSet = [ "CAP_CHOWN" "CAP_DAC_OVERRIDE" "CAP_FOWNER" ];
-      };
-      # Check each component before root creates a directory. Keep existing modes.
-      script = lib.concatMapStrings (user:
-        let
-          dirs = lib.unique (lib.concatMap (dir: lib.reverseList (withParents (lib.removePrefix "${disk}/" (source user dir)))) (state user));
-        in ''
-          for path in ${lib.escapeShellArgs (map (dir: "${disk}/${dir}") (lib.unique ([ user.name ] ++ dirs)))}; do
-            if [ -L "$path" ]; then
-              echo "Refusing symbolic link $path" >&2
-              exit 1
-            fi
-            if [ ! -e "$path" ]; then
-              install -d -m 0700 -o ${user.name} -g ${user.group} "$path"
-            fi
-            test -d "$path"
-          done
-        '') users;
-    };
-
-    # Give only Home Manager a writable view during activation.
-    } // lib.mapAttrs' (
-      name: user:
-      lib.nameValuePair "home-manager-${name}" {
-        serviceConfig.BindPaths = [
-          "${root}/${name}:${user.home}"
-        ]
-        ++ map (dir: "${source user dir}:${user.home}/${dir}") (state user);
-      }
-    ) (lib.filterAttrs (name: _: builtins.hasAttr name homes) accounts);
-
-    systemd.tmpfiles.rules = map (
-      user: "f ${user.home}/${paths.fish}/fish_history 0600 ${user.name} ${user.group} -"
-    ) (lib.filter (user: (policy user).fishHistory) users);
-  };
+    })
+  ];
 }
