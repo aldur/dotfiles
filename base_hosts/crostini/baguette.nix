@@ -3,7 +3,6 @@
 {
   config,
   inputs,
-  lib,
   pkgs,
   ...
 }:
@@ -32,23 +31,6 @@
     MemoryHigh = "60%";
     MemoryMax = "70%";
   };
-
-  # ChromeOS's log console cannot answer systemd's early terminal query.
-  # ManagerEnvironment is read too late. Preserve the host's command line
-  # and supply a default through systemd's debugging override before exec.
-  # This keeps stock systemd; SYSTEMD_PROC_CMDLINE has no stability guarantee.
-  boot.systemdExecutable = lib.mkDefault (
-    toString (
-      pkgs.writeShellScript "baguette-systemd" ''
-        cmdline=$(< /proc/cmdline)
-        case " $cmdline " in
-          *" systemd.tty.term.console="*|*" TERM="*) ;;
-          *) export SYSTEMD_PROC_CMDLINE="$cmdline systemd.tty.term.console=dumb" ;;
-        esac
-        exec /run/current-system/systemd/lib/systemd/systemd "$@"
-      ''
-    )
-  );
 
   # The root of the image. The setuid files live in /run/wrappers and the
   # device nodes in /dev, both their own mounts. systemd-remount-fs applies
