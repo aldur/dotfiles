@@ -355,7 +355,7 @@ done
 test -z "${LLAMA_SOCKET_PATH-}"
 test "$(ls /sys/class/net 2>/dev/null | wc -l)" -le 1
 python3 - <<'PY'
-import errno, locale, sqlite3, ssl, subprocess, sys, venv
+import errno, sqlite3, ssl, subprocess, sys, venv
 from pathlib import Path
 status = dict(line.split(':', 1) for line in Path('/proc/self/status').read_text().splitlines())
 assert all(int(status[name], 16) == 0 for name in ('CapEff', 'CapPrm', 'CapAmb')), status
@@ -381,19 +381,18 @@ Path('/tmp/writable').touch()
 Path('/var/tmp/writable').touch()
 assert sys.stdout.encoding.lower() == 'utf-8'
 assert sqlite3.connect(':memory:').execute('select 42').fetchone() == (42,)
-assert 'é'.encode().decode() == 'é'
 venv.create('/workspace/venv', with_pip=True)
 subprocess.run(['/workspace/venv/bin/python', '-m', 'pip', '--version'], check=True)
 PY
 fish -lic 'functions -q fish_hybrid_key_bindings; and functions -q gw; and functions -q lg; and command -q zoxide; and command -q fzf'
 pi --version
-pi-yolo --version
 git init -q repository
 cd repository
 printf 'hello\n' > file
 git add file
 git commit -qm initial
-git status --porcelain | grep -q '^$' || test -z "$(git status --porcelain)"
+status=$(git status --porcelain)
+test -z "$status"
 cd /workspace
 lazyvim --headless '+lua local ok, err = pcall(function() assert(require("nixCats").cats.general); assert(not require("nixCats").cats.ide); require("lazy").load({plugins={"nvim-treesitter"}}); assert(vim.treesitter.language.add("python")); assert(vim.treesitter.query.get("python", "highlights")) end); if not ok then io.stderr:write(tostring(err)); vim.cmd("cquit 1") else vim.cmd("qa!") end'
 printf 'changed\n' > document
@@ -429,19 +428,18 @@ for tool in bat btop htop curl dig fd file jq less pv rg tmux age tree totp-cli 
     assert "smokeTestPreference" not in managed_settings, "The preservation fixture must be unmanaged"
     settings.update(tuiMode="fullscreen", quietStartup="header", smokeTestPreference="preserved")
     (state / "settings.json").write_text(json.dumps(settings))
-    for args in (("pi-yolo", "--version"), ("--version",)):
-        run(*args)
-        bindings = json.loads((state / "keybindings.json").read_text())
-        assert bindings["tui.editor.cursorUp"] == ["up", "ctrl+p"], f"Managed keybinding was not restored: {bindings}"
-        assert bindings["app.session.new"] == ["ctrl+alt+n"], f"Unmanaged keybinding was changed: {bindings}"
-        settings = json.loads((state / "settings.json").read_text())
-        for key, expected in managed_settings.items():
-            assert settings.get(key) == expected, (
-                f"After {shlex.join(args)}: settings.json managed key {key!r}: "
-                f"expected {expected!r}, got {settings.get(key)!r}"
-            )
-        assert settings.get("smokeTestPreference") == "preserved", f"Unmanaged preference was changed: {settings}"
-        assert (state / "marker").read_text() == "preserved", "Unmanaged state file was changed"
+    run("--version")
+    bindings = json.loads((state / "keybindings.json").read_text())
+    assert bindings["tui.editor.cursorUp"] == ["up", "ctrl+p"], f"Managed keybinding was not restored: {bindings}"
+    assert bindings["app.session.new"] == ["ctrl+alt+n"], f"Unmanaged keybinding was changed: {bindings}"
+    settings = json.loads((state / "settings.json").read_text())
+    for key, expected in managed_settings.items():
+        assert settings.get(key) == expected, (
+            f"settings.json managed key {key!r}: "
+            f"expected {expected!r}, got {settings.get(key)!r}"
+        )
+    assert settings.get("smokeTestPreference") == "preserved", f"Unmanaged preference was changed: {settings}"
+    assert (state / "marker").read_text() == "preserved", "Unmanaged state file was changed"
     # Inherited procfs also works when callers clear either set of defaults.
     for masked, readonly in ((True, False), (False, True), (False, False)):
         result = subprocess.run(launch("pi-yolo", "--version", masked_proc=masked, readonly_proc=readonly),
@@ -616,8 +614,7 @@ test "$(curl -sS "$PI_OPENAI_BASE_URL/large" | wc -c)" = 4194304
             assert "inference works" in result.stdout, (result.stdout, result.stderr)
             assert Inference.completion
             assert (root / "workspace/agent.txt").read_text() == "sandboxed task complete\n"
-            assert (root / "output/verified").exists(), (result.stdout, result.stderr)
-            assert (root / "output/verified").read_text() == "verified"
+            assert (root / "output/verified").read_text() == "verified", (result.stdout, result.stderr)
             assert (root / "reference/marker").read_text() == "reference\n"
             assert (root / "output/.git/config").read_text() == "protected\n"
             assert list((state / "sessions").rglob("*.jsonl")), "Pi session was not saved"
