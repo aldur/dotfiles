@@ -28,8 +28,10 @@ let
   sydbox = overrideUntilUpgrade {
     package = pkgs.sydbox;
     version = "3.60.0";
-    note = "Review SegvGuard thread counting and the builder checks. Run agent-sandbox.";
+    note = "Review SegvGuard thread counting, the lookup fixtures and the builder checks. Run agent-sandbox.";
     replacement = pkgs.sydbox.overrideAttrs (old: {
+      # Use tmpfs for deep paths on OverlayFS and non-UTF-8 names on normalized ZFS.
+      patches = (old.patches or [ ]) ++ [ ./sydbox-lookup.patch ];
       postPatch = (old.postPatch or "") + ''
         # Count only the thread group leader. Keep the check if the lookup fails.
         substituteInPlace src/kernel/ptrace/event/exit.rs \
