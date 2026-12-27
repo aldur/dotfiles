@@ -32,5 +32,13 @@ in
   );
   qemu-boot = import (directory + /tests/qemu-boot.nix) {
     inherit pkgs specialArgs;
+    testModule = {
+      imports = [ ./compressed-store.nix ];
+      environment.etc = {
+        "appliance-release".enable = false;
+        "appliance-isolation.sh".source = ./isolation.sh;
+        "appliance-state.sh".source = ./state.sh;
+      };
+    };
   };
 }

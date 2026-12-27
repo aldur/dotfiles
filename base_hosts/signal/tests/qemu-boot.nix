@@ -1,4 +1,4 @@
-{ pkgs, specialArgs }:
+{ pkgs, specialArgs, testModule }:
 let
   probe = ./probe.sh;
 in
@@ -10,7 +10,7 @@ pkgs.testers.runNixOSTest {
   nodes.machine = { lib, config, ... }: {
     imports = [
       ../desktop.nix
-      "${specialArgs.inputs.self}/base_hosts/appliance/tests/compressed-store.nix"
+      testModule
     ];
     users.users.root.hashedPasswordFile = lib.mkForce null;
     virtualisation = {
@@ -28,10 +28,6 @@ pkgs.testers.runNixOSTest {
       pkgs.sqlite
     ];
     environment.etc = {
-      "appliance-isolation.sh".source =
-        "${specialArgs.inputs.self}/base_hosts/appliance/tests/isolation.sh";
-      "appliance-state.sh".source =
-        "${specialArgs.inputs.self}/base_hosts/appliance/tests/state.sh";
       "signal-probe.sh".source = probe;
       "signal-keyring-probe.sh".source = ./keyring.sh;
       "signal-sandbox.sh".source = ./sandbox.sh;

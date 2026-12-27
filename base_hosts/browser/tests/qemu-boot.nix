@@ -1,6 +1,6 @@
 # Exercise the graphical session and browser storage. The only browser-policy
 # override is the local test homepage.
-{ pkgs, specialArgs }:
+{ pkgs, specialArgs, testModule }:
 pkgs.testers.runNixOSTest {
   name = "browser-qemu-boot";
   node.specialArgs = specialArgs;
@@ -8,7 +8,7 @@ pkgs.testers.runNixOSTest {
   nodes.machine = { lib, ... }: {
     imports = [
       ../desktop.nix
-      "${specialArgs.inputs.self}/base_hosts/appliance/tests/compressed-store.nix"
+      testModule
     ];
     # Keep the production root lock; the driver has a separate root console.
     users.users.root.hashedPasswordFile = lib.mkForce null;
@@ -20,10 +20,6 @@ pkgs.testers.runNixOSTest {
       pkgs.xdotool
       pkgs.dconf
     ];
-    environment.etc."appliance-isolation.sh".source =
-      "${specialArgs.inputs.self}/base_hosts/appliance/tests/isolation.sh";
-    environment.etc."appliance-state.sh".source =
-      "${specialArgs.inputs.self}/base_hosts/appliance/tests/state.sh";
     programs.firefox.policies.Homepage = {
       URL = lib.mkForce "http://localhost/";
       StartPage = "homepage";
