@@ -252,6 +252,7 @@ filesystem_args=(
 
 store_args=()
 if [ "$private_store" = 1 ] || [ -f /nix/var/nix/db/db.sqlite ]; then
+  [ -n "$sandbox_nix" ] || die "this sandbox cannot manage a Nix store"
   filesystem_args+=(--sandbox-store)
   nix_environment=(--setenv NIX_REMOTE unix:///run/agent-nix.sock)
   store_args=(--store-shell "$sandbox_shell" --nix "$sandbox_nix")

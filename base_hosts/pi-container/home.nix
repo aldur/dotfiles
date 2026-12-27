@@ -13,13 +13,11 @@ let
   base = import "${dotfiles}/modules/shared/environment.nix" { inherit pkgs lib; };
   agentSandbox =
     import "${dotfiles}/modules/home/agent-sandbox/package.nix"
+      { inherit pkgs lib; }
       {
-        inherit lib;
-        pkgs = pkgs // {
-          python3 = runtimePython;
-        };
-      }
-      {
+        # The image has no Nix database and already has a small Python runtime.
+        nixPackage = null;
+        python = runtimePython;
         enableDbus = false;
         # NOTE: Fine here, a container has no other running process usually.
         dangerouslyInheritProc = true;

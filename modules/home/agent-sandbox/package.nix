@@ -9,6 +9,8 @@ let sandboxOptions = import ./options.nix { inherit lib pkgs; }; in
   enableDbus ? true,
   network ? sandboxOptions.profile.network.default,
   privateStore ? false,
+  nixPackage ? pkgs.nix,
+  python ? import ./python.nix { inherit pkgs; },
   allowOutboundNetwork ? true,
 
   # Apple containers default to locked /proc. They cannot mount fresh procfs in a
@@ -61,7 +63,6 @@ let
       };
     });
   };
-  python = import ./python.nix { inherit pkgs; };
   seccompFilter =
     pkgs.runCommandCC "agent-sandbox-seccomp.bpf"
       {
@@ -174,7 +175,7 @@ let
     sandbox_shell=${lib.escapeShellArg "${if privateStore then pkgs.bashInteractive else pkgs.bash}/bin/bash"}
     sandbox_env=${lib.escapeShellArg "${pkgs.coreutils}/bin/env"}
     sandbox_python=${lib.escapeShellArg "${python}/bin/python3"}
-    sandbox_nix=${pkgs.nix}/bin/nix
+    sandbox_nix=${lib.optionalString (nixPackage != null) "${nixPackage}/bin/nix"}
     sandbox_syd=${sydbox}/bin/syd
     sandbox_bwrap=${lib.escapeShellArg "${pkgs.bubblewrap}/bin/bwrap"}
     sandbox_pasta=${lib.escapeShellArg "${passt}/bin/pasta"}
@@ -183,7 +184,7 @@ let
     # Grants are mounted nodev, so a hidden file is an empty file, not /dev/null.
     sandbox_empty_file=${lib.escapeShellArg "${pkgs.emptyFile}"}
     sandbox_launcher=${pkgs.replaceVars ./launch.py {
-      trustArgs = lib.optionalString (lib.versionOlder pkgs.nix.version "2.36")
+      trustArgs = lib.optionalString (nixPackage != null && lib.versionOlder nixPackage.version "2.36")
         "--extra-experimental-features daemon-trust-override";
     }}
     seccomp_filter=${lib.escapeShellArg "${seccompFilter}"}
@@ -212,6 +213,7 @@ let
   '';
 in
 assert !(profiles ? default);
+assert privateStore -> nixPackage != null;
 assert lib.assertMsg (lib.versionAtLeast pkgs.bubblewrap.version "0.12.0")
   "agent-sandbox requires Bubblewrap >= 0.12.0 (CVE-2026-87766)";
 (pkgs.writeArgcApplication {

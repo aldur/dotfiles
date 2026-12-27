@@ -4,7 +4,7 @@
   pkgs,
   lib,
   ...
-}:
+}@args:
 let
   agents = config.programs.aldur;
   sandbox = config.programs.agent-sandbox;
@@ -22,6 +22,7 @@ let
   };
 
   package = import ./package.nix { inherit pkgs lib; } {
+    nixPackage = args.osConfig.nix.package or pkgs.nix;
     profiles =
       lib.optionalAttrs agents.codex.enable {
         codex = profile agents.codex.sandbox // {
