@@ -78,6 +78,7 @@ let
   # sockets for the entire agent process.
   codex-yolo = import ../yolo-script.nix {
     inherit pkgs;
+    inherit (config.programs.agent-sandbox) launchPrefix;
     sandboxPackage = config.programs.agent-sandbox.package;
     agent = "codex";
     client = pkgsUnstable.codex;
@@ -88,7 +89,7 @@ let
         mode=--sandboxed-yolo
       elif [ "''${1-}" = update ]; then
         cd "$HOME"
-        exec codex "$@"
+        exec "''${launch[@]}" codex "$@"
       else
         mode=--yolo
       fi
@@ -99,11 +100,11 @@ let
         fi
         # The foreground server rejects the CLI workspace profile.
         shift
-        exec "''${sandbox[@]}" codex remote-control --no-daemon "$@"
+        exec "''${launch[@]}" "''${sandbox[@]}" codex remote-control --no-daemon "$@"
       fi
       # Supply workspace trust after --workspace handling without rewriting
       # the shared user config.toml.
-      exec "''${sandbox[@]}" ${lib.getExe tomlPython} -I ${./merge-codex-config.py} \
+      exec "''${launch[@]}" "''${sandbox[@]}" ${lib.getExe tomlPython} -I ${./merge-codex-config.py} \
         "$mode" codex --dangerously-bypass-approvals-and-sandbox "$@"
     '';
   };

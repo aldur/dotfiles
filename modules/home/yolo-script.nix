@@ -3,9 +3,8 @@
 # after them goes to the agent. `--no-sandbox` runs the agent on the host
 # for one launch, with a warning.
 #
-# `text` runs after the argument parsing. It launches the agent with the
-# `sandbox` array in front: `exec "''${sandbox[@]}" codex "$@"`. The array
-# is empty on the host. Each wrapper flag is available as `argc_<flag>`.
+# Put the launch and sandbox arrays before the command in `text`.
+# Each wrapper flag is available as `argc_<flag>`.
 {
   pkgs,
   sandboxPackage,
@@ -13,6 +12,7 @@
   client ? null,
   describe,
   sandbox,
+  launchPrefix ? null,
   flags ? { },
   runtimeInputs ? [ ],
   text,
@@ -79,6 +79,7 @@ let
         };
     }.${agent}
   '';
+  prefixFlags = if launchPrefix == null then { } else launchPrefix.flags;
   allFlags = flags // {
     no-sandbox = "Run on the host, outside the agent sandbox";
   };
@@ -87,18 +88,23 @@ let
   names = lib.attrNames allFlags;
   variables = map (name: "argc_" + lib.replaceStrings [ "-" ] [ "_" ] name) names;
 in
+assert lib.all (
+  name:
+  builtins.match "[a-z][a-z0-9-]*" name != null
+  && !(builtins.elem name (names ++ lib.attrNames cli.flags ++ optionNames ++ [ "help" "version" ]))
+) (lib.attrNames prefixFlags);
 pkgs.writeArgcApplication {
   name = "${agent}-yolo";
   inherit runtimeInputs;
   passthru = {
     inherit client;
-    wrapperFlags = names ++ lib.attrNames cli.flags;
+    wrapperFlags = names ++ lib.attrNames cli.flags ++ lib.attrNames prefixFlags;
     wrapperOptions = optionNames;
   };
   text = ''
     # @describe ${describe}
     ${lib.concatStringsSep "\n" (
-      lib.mapAttrsToList (name: description: "# @flag --${name} ${description}") allFlags
+      lib.mapAttrsToList (name: description: "# @flag --${name} ${description}") (allFlags // prefixFlags)
     )}
     ${cli.annotations}
     # @arg args~ Arguments for ${agent}
@@ -106,10 +112,17 @@ pkgs.writeArgcApplication {
     argc_args=()
     # Only the wrapper options at the front are for argc. The scan inserts
     # the `--` itself, so agent arguments need no separator.
+    launch=(${lib.optionalString (launchPrefix != null) (lib.escapeShellArgs launchPrefix.command)})
     wrapper_args=()
     sandbox_args=()
     while [ $# -gt 0 ]; do
       case "$1" in
+        ${lib.optionalString (prefixFlags != { }) ''
+          ${lib.concatMapStringsSep " | " (name: "--${name}") (lib.attrNames prefixFlags)})
+            launch+=("$1")
+            wrapper_args+=("$1")
+            ;;
+        ''}
         ${lib.concatMapStringsSep " | " (name: "--${name}") (lib.attrNames cli.flags)})
           sandbox_args+=("$1")
           wrapper_args+=("$1")

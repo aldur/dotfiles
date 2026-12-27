@@ -69,6 +69,22 @@ in
     description = "Block direct agent commands in interactive shells.";
   };
 
+  options.programs.agent-sandbox.launchPrefix = lib.mkOption {
+    type = lib.types.nullOr (lib.types.submodule {
+      options.command = lib.mkOption {
+        type = lib.types.nonEmptyListOf lib.types.str;
+        description = "Command and arguments to put before the sandbox or host command.";
+      };
+      options.flags = lib.mkOption {
+        type = lib.types.attrsOf lib.types.singleLineStr;
+        default = { };
+        description = "Extra flag names and help text. The prefix receives each selected flag.";
+      };
+    });
+    default = null;
+    description = "Run agent sessions through a host command.";
+  };
+
   options.programs.agent-sandbox.launchers = lib.mkOption {
     type = lib.types.attrsOf lib.types.package;
     default = { };
@@ -83,6 +99,7 @@ in
           inherit pkgs;
           pi = pkgs.pi;
           sandbox = config.programs.pi.sandbox.enable;
+          inherit (config.programs.agent-sandbox) launchPrefix;
           sandboxPackage = config.programs.agent-sandbox.package;
         }
       );

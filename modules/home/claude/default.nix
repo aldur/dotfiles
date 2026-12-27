@@ -101,6 +101,7 @@ let
 
   claude-yolo = import ../yolo-script.nix {
     inherit pkgs;
+    inherit (config.programs.agent-sandbox) launchPrefix;
     sandboxPackage = config.programs.agent-sandbox.package;
     agent = "claude";
     client = cfg.package;
@@ -115,9 +116,9 @@ let
       ${lib.optionalString needsPathPrefix ''export PATH="$HOME/.local/bin:$PATH"''}
       if [ "''${#sandbox[@]}" -eq 0 ] && [ "''${1-}" = update ]; then
         cd "$HOME"
-        exec env -u DISABLE_AUTOUPDATER -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC claude "$@"
+        exec "''${launch[@]}" env -u DISABLE_AUTOUPDATER -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC claude "$@"
       fi
-      exec "''${sandbox[@]}" ${claudeSession} "''${#sandbox[@]}" \
+      exec "''${launch[@]}" "''${sandbox[@]}" ${claudeSession} "''${#sandbox[@]}" \
         "''${argc_online:-0}" "''${argc_refresh:-0}" "$@"
     '';
   };

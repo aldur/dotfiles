@@ -3,6 +3,7 @@
   pi,
   sandboxPackage,
   sandbox ? true,
+  launchPrefix ? null,
 }:
 let
   inherit (pkgs) lib;
@@ -15,12 +16,12 @@ let
     else
       pi;
   wrapper = import ../../modules/home/yolo-script.nix {
-    inherit pkgs sandboxPackage sandbox;
+    inherit pkgs sandboxPackage sandbox launchPrefix;
     agent = "pi";
     client = pkgs.pi-coding-agent;
     describe = "Run Pi in the agent sandbox";
     text = ''
-      exec "''${sandbox[@]}" ${lib.getExe launcher} "$@"
+      exec "''${launch[@]}" "''${sandbox[@]}" ${lib.getExe launcher} "$@"
     '';
   };
 in
