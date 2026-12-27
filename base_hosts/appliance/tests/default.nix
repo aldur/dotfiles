@@ -14,7 +14,13 @@ in
     baguetteProbe
     // {
       configuration = configuration.extendModules {
-        modules = [ { baguette.imageCompression.level = pkgs.lib.mkForce 3; } ];
+        modules = [
+          {
+            baguette.imageCompression.level = pkgs.lib.mkForce 3;
+            # The release metadata changes on every commit.
+            environment.etc."appliance-release".enable = false;
+          }
+        ];
       };
       name = "${name}-baguette-smoke";
       probeFiles = (baguetteProbe.probeFiles or { }) // {

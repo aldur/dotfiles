@@ -23,7 +23,20 @@ assert
 assert !(pkgs.lib.any (p: p.outPath == configuration.pkgs.git.outPath)
   configuration.config.environment.systemPackages);
 crostini.lib.mkBaguetteSmokeTest {
-  inherit configuration;
+  # The switch probe uses the running system. Omit the checkout and its revision.
+  configuration = configuration.extendModules {
+    modules = [
+      {
+        environment.etc."current-system-flake".enable = false;
+        system.configurationRevision = pkgs.lib.mkForce null;
+        nixpkgs.overlays = pkgs.lib.mkAfter [
+          (_: prev: {
+            aldurs-dotfiles-version = prev.aldurs-dotfiles-version.override { self = { }; };
+          })
+        ];
+      }
+    ];
+  };
   user = mainUser;
   name = "crostini-baguette-smoke";
   probeFiles = {
