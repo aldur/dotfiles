@@ -521,6 +521,22 @@ assert json.loads(config.read_text())['fixture'] == 'sandbox'
     assert not config.exists()
     config.write_bytes(original)
 
+    login = Path.home() / '.claude/.credentials.json'
+    previous = login.read_bytes() if login.exists() else None
+    account = {'accountUuid': 'fixture-account', 'organizationUuid': 'fixture-organization'}
+    login.write_text(json.dumps({'claudeAiOauth': {'accessToken': 'fixture-token', **account}}))
+    login.chmod(0o600)
+    sandbox(repo, f'''
+import json
+config = Path.home() / '.claude/.claude.json'
+assert json.loads(config.read_text())['oauthAccount'] == {account!r}
+assert 'fixture-token' not in config.read_text()
+''', '--profile', 'claude')
+    if previous is None:
+        login.unlink()
+    else:
+        login.write_bytes(previous)
+
     if Path('/persist/home/tester/.codex').exists():
         preserved = Path('/home/tester/Work/preserved-repo')
         repository(preserved)

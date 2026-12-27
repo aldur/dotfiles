@@ -368,9 +368,16 @@ class Policy:
                 mounts += self.bind(managed / ".agents", self.home / ".agents")
             if kind == "claude":
                 # Workspace trust and the model cache belong to this launch.
-                fd = os.open(managed / ".claude.json", os.O_RDONLY | os.O_NOFOLLOW)
-                self.fds.append(fd)
-                mounts += ["--perms", "0600", "--file", str(fd), str(path / ".claude.json")]
+                with open(os.open(managed / ".claude.json", os.O_RDONLY | os.O_NOFOLLOW)) as stream:
+                    state = json.load(stream)
+                # Without these IDs, Claude lists only its built-in models.
+                oauth = json.loads(read_auth(private / AUTH[kind]) or b"{}").get("claudeAiOauth", {})
+                account = {key: oauth.get(key) for key in ("accountUuid", "organizationUuid")}
+                if all(account.values()):
+                    state["oauthAccount"] = account
+                target = private / ".claude.json"
+                target.write_text(json.dumps(state))
+                target.chmod(0o600)
         return mounts
 
     def project_control(self, path):
