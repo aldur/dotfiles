@@ -47,12 +47,6 @@ let
 in
 
 {
-  override-until-upgrade =
-    assert import ../utils/tests/override-until-upgrade.nix;
-    pkgs.runCommand "override-until-upgrade-test" { } ''
-      touch "$out"
-    '';
-
   # Fails if a package pins a source without saying how to bump it.
   pinned-packages = pkgs.callPackage ./pinned-packages.nix {
     discovered = self.legacyPackages.${system}.discoveredPins;
@@ -216,21 +210,25 @@ in
       ) candidates;
     };
 
-  # Forces every attribute the darwin overlays introduce, against the same
-  # stable/unstable fixpoint a nix-darwin system would build. Pure evaluation,
-  # so it runs on the cheaper Linux runners.
-  darwin-overlays = darwinPackages.check;
-
-  # Tests a darwin module's config merging, which is pure evaluation and so
-  # runs on the cheaper Linux runners.
-  merge-container-config =
-    pkgs.callPackage ../modules/darwin/tests/merge-container-config-test.nix
-      { };
-
   # agent-log is installed when any agent is, and only then.
   agent-log-gating = pkgs.callPackage ./agent-log-gating.nix {
     inherit self system;
   };
 
   headless-defaults = defaults.check;
+}
+// pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+  # One runner is sufficient for these platform-independent checks.
+  override-until-upgrade =
+    assert import ../utils/tests/override-until-upgrade.nix;
+    pkgs.runCommand "override-until-upgrade-test" { } ''
+      touch "$out"
+    '';
+
+  # Evaluate the Darwin overlays for stable and unstable packages.
+  darwin-overlays = darwinPackages.check;
+
+  merge-container-config =
+    pkgs.callPackage ../modules/darwin/tests/merge-container-config-test.nix
+      { };
 }
