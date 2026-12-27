@@ -3,26 +3,15 @@
 Home Manager and NixOS share the [stdlib](stdlib.nix) and
 [settings](default.nix). This policy applies to ordinary host shells too.
 
-Global direnv configuration checks tracked `*.nix`, `*.sh`, `flake.lock` and
-`.envrc*` files across its Git repository, including initialized submodules,
-before executing `.envrc`. This covers parent flakes and sibling imports.
-Existing files can stay as simple as:
+Before direnv runs `.envrc`, it checks all tracked files in the Git
+repository, including initialized submodules. This applies when you
+enter a subdirectory. Any tracked edit can require approval. Large
+repositories take longer to check.
 
-```sh
-use flake
-```
-
-Other source/data edits do not trigger reapproval or per-file timestamp checks.
-Cost scales with selected files across the repository; unrelated matching files
-also need approval. Pending approvals still rehash that set.
-Entry through subdirectories works too. Extend the patterns in
-[the shared config](stdlib.nix) for common inputs.
-Other formats, untracked inputs and non-Git projects need explicit declarations,
-such as `require_allowed environment.json` before use. External inputs are
-outside the automatic rule.
-Review changes before `direnv allow`. Initial setup approves `.envrc`,
-then its inputs. Missing selected files block loading until restored or
-their reviewed removal is staged.
+Use `require_allowed environment.json` for untracked inputs and projects
+outside Git. Review changes before `direnv allow`. Approve `.envrc`
+first, then its inputs. Restore missing files or stage their removal.
+Direnv approval does not authorize or block a separate system rebuild.
 Approval does not freeze files; stop writers before host execution.
 This uses upstream [`require_allowed`](https://github.com/direnv/direnv/pull/1530)
 from direnv 2.38, with checker errors made fatal and parent-relative inputs
