@@ -152,7 +152,7 @@ in
         pkgs.moreutils
       ];
 
-    file."Documents/Notes/.marksman.toml" = lib.mkIf full { text = ""; };
+    file."Documents/Notes/.marksman.toml" = lib.mkIf workstation { text = ""; };
 
     # Keep a stable SSH_AUTH_SOCK across reconnects: each new sshd session
     # rewrites this symlink to the current forwarded socket, so existing
