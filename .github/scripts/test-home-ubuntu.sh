@@ -27,8 +27,7 @@ home_dir=''
 home_uid=''
 nix_bin=''
 # Filled by Nix's shell-escaped configuration records below.
-bwrap='' configured_system='' expected_git_name='' expected_git_email=''
-custom_drv='' custom_git_email=''
+bwrap='' configured_system='' atuin_daemon='' expected_git_name='' expected_git_email=''
 run_home() {
   sudo --user="$home_user" env -i HOME="$home_dir" USER="$home_user" LOGNAME="$home_user" \
     PATH="$home_dir/.nix-profile/bin:$nix_bin:/usr/bin:/bin" \
@@ -36,21 +35,10 @@ run_home() {
     XDG_RUNTIME_DIR="/run/user/$home_uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$home_uid/bus" \
     /bin/sh -c 'cd "$HOME" && exec "$@"' home-test "$@"
 }
-# Activation can return while a service is still starting or restarting.
-wait_home_unit() {
-  local unit=$1 state deadline=$((SECONDS + 60))
-  while true; do
-    state=$(run_home /usr/bin/systemctl --user show "$unit" --property=ActiveState --value)
-    case "$state" in
-    active) return 0 ;;
-    failed) break ;;
-    esac
-    ((SECONDS < deadline)) || break
-    sleep 1
-  done
-  echo "$unit did not become active (last state: $state)." >&2
-  run_home /usr/bin/systemctl --user --no-pager --full status "$unit" >&2 || true
-  return 1
+
+check_home() {
+  run_home env EXPECTED_GIT_NAME="$expected_git_name" EXPECTED_GIT_EMAIL="$1" EXPECT_ATUIN_DAEMON="$atuin_daemon" \
+    /bin/bash -s -- activation "${@:2}" <.github/scripts/check-home-ubuntu.sh
 }
 
 report() {
@@ -70,24 +58,17 @@ report() {
   fi
   exit "$result"
 }
-trap report EXIT
+# A failed function can leave stdout in a log that tail reads.
+exec 3>&1
+trap 'report >&3' EXIT
 
 # Resolve the native output through the same #home interface used by users.
 echo 'Building the default home generation...'
 generation=$(nix build --quiet ${RUNNER_DEBUG:+-v} "${nix_args[@]}" --no-link --print-out-paths "$repo#home")
-activation=$(nix eval "${nix_args[@]}" --raw "$repo#apps.$system.home.program")
-[[ $activation == "$generation/activate" && -x $activation ]]
+activation="$generation/activate"
 home_config="$repo#legacyPackages.$system.homeConfiguration"
-# Interpolation inside this expression belongs to Nix.
-# shellcheck disable=SC2016
-nix eval "${nix_args[@]}" --raw "$home_config" --apply 'home: home.pkgs.lib.toShellVars {
-  configured_system = home.pkgs.stdenv.hostPlatform.system;
-  home_user = home.config.home.username;
-  home_dir = home.config.home.homeDirectory;
-  expected_git_name = home.config.programs.git.settings.user.name;
-  expected_git_email = home.config.programs.git.settings.user.email;
-  bwrap = "${home.pkgs.bubblewrap}/bin/bwrap";
-}' >"$work/home.env"
+nix eval "${nix_args[@]}" --raw "$home_config" \
+  --apply "$(cat .github/scripts/check-home-ubuntu.nix)" >"$work/home.env"
 # shellcheck source=/dev/null
 source "$work/home.env"
 [[ $configured_system == "$system" ]]
@@ -107,16 +88,7 @@ sudo useradd --create-home --home-dir "$home_dir" --shell /bin/bash "$home_user"
 home_uid=$(id -u "$home_user")
 sudo loginctl enable-linger "$home_user"
 sudo systemctl start "user@$home_uid.service"
-# Check the service manager's environment, not just run_home's clean shell.
-run_home /usr/bin/systemd-run --user --wait --pipe --collect \
-  --setenv="EXPECTED_HOME=$home_dir" /bin/sh -eu >"$logs/manager-environment.log" 2>&1 <<'SH'
-test "$HOME" = "$EXPECTED_HOME"
-test "${XDG_CONFIG_HOME:-$HOME/.config}" = "$HOME/.config"
-test "$XDG_RUNTIME_DIR" = "/run/user/$(id -u)"
-printf 'User service paths: HOME=%s, XDG_CONFIG_HOME=%s, XDG_RUNTIME_DIR=%s\n' \
-  "$HOME" "${XDG_CONFIG_HOME:-$HOME/.config}" "$XDG_RUNTIME_DIR"
-SH
-run_home mkdir -p "$home_dir/.local/state/nix/profiles" "$home_dir/.config/fish" "$home_dir/workspace"
+run_home mkdir -p "$home_dir/.local/state/nix/profiles" "$home_dir/.config/fish"
 run_home /bin/bash -euo pipefail <<'SH'
 printf '# existing fish config\n' > "$HOME/.config/fish/config.fish"
 printf 'keep me\n' > "$HOME/unmanaged-marker"
@@ -138,35 +110,8 @@ run_home grep -Fx '# existing fish config' "$home_dir/.config/fish/config.fish.b
 run_home grep -Fx 'keep me' "$home_dir/unmanaged-marker"
 [[ $(run_home readlink -f "$home_dir/.local/state/nix/profiles/home-manager") == "$generation" ]]
 echo 'Checking user tools and services...'
-run_home env EXPECTED_GIT_NAME="$expected_git_name" EXPECTED_GIT_EMAIL="$expected_git_email" /bin/bash -euo pipefail >"$logs/tools.log" 2>&1 <<'SH'
-# Home Manager's session initialization assumes ordinary shell unset-variable handling.
-set +u
-. "$HOME/.nix-profile/etc/profile.d/hm-session-vars.sh"
-set -u
-for tool in fish git tmux lazyvim rg jq direnv totp-cli age ctags watch rga tree rig difft; do
-  command -v "$tool"
-done
-test "$(git config --global user.name)" = "$EXPECTED_GIT_NAME"
-test "$(git config --global user.email)" = "$EXPECTED_GIT_EMAIL"
-fish -ic 'type -q ta; and type -q tls'
-tmux -L home-ci new-session -d -s smoke
-tmux -L home-ci show-options -gv prefix | grep -Fx C-a
-tmux -L home-ci kill-server
-lazyvim --headless '+qa!'
-SH
-{
-  wait_home_unit atuin-daemon.service
-  wait_home_unit gpg-agent.socket
-  run_home gpg-connect-agent /bye
-  # Exercise the daemon through its client, with a bound on an unresponsive socket.
-  run_home /usr/bin/timeout 30s /bin/bash -euo pipefail <<'SH'
-export ATUIN_SESSION
-ATUIN_SESSION=$(atuin uuid)
-entry=$(atuin history start -- 'home-manager-ci')
-test -n "$entry"
-atuin history end --exit 0 "$entry"
-SH
-} >"$logs/services.log" 2>&1
+check_home "$expected_git_email" home >"$logs/home.log" 2>&1
+run_home fish -ic 'type -q ta; and type -q tls'
 
 # Ubuntu's scoped userns allowance for this exact Nix-store bwrap. Keep the
 # global AppArmor policy active, unlike the separate nested-sandbox check job.
@@ -176,41 +121,26 @@ bash base_hosts/home-manager/install-bwrap-policy.sh "$bwrap"
 
 # Exercise lib.mkHome customization and a second generation, including agents.
 echo 'Building the customized home generation...'
+custom_git_email=home-manager-ci@example.invalid
 custom_options="{
   system = \"$system\";
   modules = [{
-    identity.email = \"home-manager-ci@example.invalid\";
+    identity.email = \"$custom_git_email\";
     programs.aldur.claude-code.enable = true;
     programs.aldur.codex.enable = true;
   }];
 }"
-nix eval "${nix_args[@]}" --raw "$repo#lib.mkHome" \
-  --apply "mkHome: let home = mkHome $custom_options; in home.pkgs.lib.toShellVars {
-    custom_drv = home.activationPackage.drvPath;
-    custom_git_email = home.config.programs.git.settings.user.email;
-  }" >"$work/custom.env"
-# shellcheck source=/dev/null
-source "$work/custom.env"
+custom_drv=$(nix eval "${nix_args[@]}" --raw "$repo#lib.mkHome" \
+  --apply "mkHome: (mkHome $custom_options).activationPackage.drvPath")
 custom=$(nix build --quiet ${RUNNER_DEBUG:+-v} --option pure-eval true --no-link --print-out-paths "$custom_drv^*")
 # Keep coverage of Ubuntu's user-private-group umask even if runner defaults change.
+# shellcheck disable=SC2016
 run_home /bin/bash -ec 'umask 0002; exec "$1"' home-test "$custom/activate" >"$logs/custom-activation.log" 2>&1
 [[ $(run_home readlink -f "$home_dir/.local/state/nix/profiles/home-manager") == "$custom" ]]
 echo 'Checking the customized environment and sandbox...'
-run_home env EXPECTED_GIT_EMAIL="$custom_git_email" /bin/bash -euo pipefail >"$logs/sandbox.log" 2>&1 <<'SH'
-set +u
-. "$HOME/.nix-profile/etc/profile.d/hm-session-vars.sh"
-set -u
-test "$(git config --global user.email)" = "$EXPECTED_GIT_EMAIL"
+check_home "$custom_git_email" sandbox >"$logs/sandbox.log" 2>&1
+run_home /bin/bash -euo pipefail <<'SH'
 cd "$HOME/workspace"
-printf 'workspace data\n' > visible
-agent-sandbox -- bash -euo pipefail <<'SANDBOX'
-test -r visible
-test ! -e "$HOME/unmanaged-marker"
-printf 'sandbox write\n' > written
-python3 -c 'import socket; assert socket.getaddrinfo("localhost", 443)'
-curl --fail --retry 2 --max-time 30 https://cache.nixos.org/nix-cache-info
-SANDBOX
-grep -Fx 'sandbox write' written
 agent-sandbox --profile codex -- codex --version
 agent-sandbox --profile claude -- claude --version
 SH
@@ -218,6 +148,5 @@ SH
 # The original generation must remain usable after a customized one.
 run_home "$activation" >"$logs/rollback.log" 2>&1
 [[ $(run_home readlink -f "$home_dir/.local/state/nix/profiles/home-manager") == "$generation" ]]
-run_home git config --global --get user.email | grep -Fx "$expected_git_email"
-wait_home_unit atuin-daemon.service
+check_home "$expected_git_email" rollback
 printf 'Ubuntu %s: activation, customization, services, sandbox and rollback passed.\n' "$system"

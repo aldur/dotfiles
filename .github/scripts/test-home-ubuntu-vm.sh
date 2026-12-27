@@ -25,10 +25,12 @@ cleanup() {
   remote 'sudo journalctl -b --no-pager -n 300' >"$work/logs/journal.txt" 2>&1 || true
   [[ -z $vm_pid ]] || kill "$vm_pid" 2>/dev/null || true
   [[ -z $agent_pid ]] || kill "$agent_pid" 2>/dev/null || true
-  if ((result != 0)); then tail -n 80 "$work/logs"/*.log; fi
+  if ((result != 0)); then tail -n 80 "$work/logs"/*.log || true; fi
   exit "$result"
 }
-trap cleanup EXIT
+# A failed function can leave stdout in a log that tail reads.
+exec 3>&1
+trap 'cleanup >&3' EXIT
 
 image_name=noble-server-cloudimg-amd64.img
 # The "current" directory can change to a new build between two downloads.
@@ -134,4 +136,4 @@ echo 'Reconnected after reboot. Checking the real login environment...'
 # shellcheck disable=SC2016
 remote 'test "$SHELL" = "$HOME/.nix-profile/bin/fish"; and fish --login --interactive --command "type -q ta; and type -q tls; and test \$EDITOR = nvim"' >"$work/logs/login.log" 2>&1
 remote 'bash ~/dotfiles/.github/scripts/test-home-ubuntu-login.sh' >"$work/logs/smoke.log" 2>&1
-printf 'PASS: fresh Ubuntu, Nix installation, ubuntu account, repeated activation, reboot, SSH, services, sandbox and signed Git commit.\n' | tee "$work/logs/result.log"
+printf 'PASS: fresh Ubuntu, Nix installation, ubuntu account, repeated activation, reboot, SSH, services, Bubblewrap and signed Git commit.\n' | tee "$work/logs/result.log"

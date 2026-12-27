@@ -7,44 +7,23 @@ trap 'echo "Login check failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 [[ $EDITOR == nvim ]]
 grep -qxF '# pre-existing config' "$HOME/.config/fish/config.fish.before-dotfiles"
 grep -qxF preserved "$HOME/unmanaged-marker"
-for tool in nix fish git tmux lazyvim rg jq direnv totp-cli age ctags watch rga tree rig difft; do
-  command -v "$tool"
-done
-nix eval --option pure-eval true --raw "path:$HOME/.config/home-manager#homeConfigurations.default.config.home.username" | grep -x ubuntu
-systemd-run --user --wait --pipe --collect /bin/sh -eu <<'SH'
-test "$HOME" = /home/ubuntu
-test "${XDG_CONFIG_HOME:-$HOME/.config}" = "$HOME/.config"
-test "$XDG_RUNTIME_DIR" = "/run/user/$(id -u)"
-SH
-deadline=$((SECONDS + 60))
-until systemctl --user is-active --quiet atuin-daemon.service gpg-agent.socket; do
-  ((SECONDS < deadline)) || {
-    systemctl --user --no-pager status atuin-daemon.service gpg-agent.socket
-    exit 1
-  }
-  sleep 1
-done
-gpg-connect-agent /bye
-export ATUIN_SESSION
-ATUIN_SESSION=$(atuin uuid)
-entry=$(timeout 30s atuin history start -- 'ubuntu-bootstrap')
-timeout 30s atuin history end --exit 0 "$entry"
-tmux -L bootstrap new-session -d -s smoke
-tmux -L bootstrap show-options -gv prefix | grep -Fx C-a
-tmux -L bootstrap kill-server
-lazyvim --headless '+qa!'
+scripts="$HOME/dotfiles/.github/scripts"
+config="path:$HOME/.config/home-manager#homeConfigurations.default"
+settings=$(mktemp)
+bwrap='' home_user='' home_dir='' expected_git_name='' expected_git_email='' atuin_daemon=''
+nix eval --option pure-eval true --raw "$config" --apply "$(cat "$scripts/check-home-ubuntu.nix")" >"$settings"
+# shellcheck source=/dev/null
+source "$settings"
+rm "$settings"
+[[ $home_user == ubuntu && $home_dir == "$HOME" ]]
+export EXPECTED_GIT_NAME="$expected_git_name" EXPECTED_GIT_EMAIL="$expected_git_email" EXPECT_ATUIN_DAEMON="$atuin_daemon"
+bash "$scripts/check-home-ubuntu.sh" login home
+
 [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]
+# Check that the AppArmor policy permits the configured Bubblewrap after reboot.
+"$bwrap" --unshare-user --ro-bind / / -- /usr/bin/true
 mkdir -p "$HOME/workspace"
 cd "$HOME/workspace"
-# HOME is evaluated inside the sandbox.
-# shellcheck disable=SC2016
-agent-sandbox -- bash -euc '
-  test ! -e "$HOME/unmanaged-marker"
-  echo sandbox-ok > sandbox-result
-  python3 -c "import socket; assert socket.getaddrinfo(\"localhost\", 443)"
-  curl --fail --retry 2 --max-time 30 https://cache.nixos.org/nix-cache-info
-'
-grep -qxF sandbox-ok sandbox-result
 git init signed-commit
 cd signed-commit
 # Use the disposable login key with the managed signing command.
