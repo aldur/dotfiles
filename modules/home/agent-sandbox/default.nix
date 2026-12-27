@@ -7,6 +7,7 @@
 }:
 let
   agents = config.programs.aldur;
+  sandbox = config.programs.agent-sandbox;
   profile = cfg: {
     runtimeAllowlist = cfg.extraRuntimeDirAllowlist;
     inherit (cfg)
@@ -59,13 +60,13 @@ in
     readOnly = true;
     internal = true;
     default = package // {
-      clients = lib.mapAttrs (_: launcher: launcher.client) config.programs.agent-sandbox.launchers;
+      clients = lib.mapAttrs (_: launcher: launcher.client) sandbox.launchers;
     };
     description = "Shared sandbox command, including the enabled agents' mount profiles.";
   };
 
   config.home = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
-    packages = [ config.programs.agent-sandbox.package ];
+    packages = lib.optional (sandbox.launchers != { }) sandbox.package;
 
     # A new nested repository can override the host's global Git settings.
     sessionVariables = {

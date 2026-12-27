@@ -74,10 +74,10 @@ let
     let
       home = homes.${name};
       sandbox = home.programs.agent-sandbox;
-      installedOnce = package: lib.count (p: toString p == toString package) home.home.packages == 1;
+      installCount = package: lib.count (p: toString p == toString package) home.home.packages;
     in
-    installedOnce sandbox.package
-    && lib.all installedOnce (lib.attrValues sandbox.launchers)
+    installCount sandbox.package == (if name == "empty" then 0 else 1)
+    && lib.all (launcher: installCount launcher == 1) (lib.attrValues sandbox.launchers)
     &&
       lib.all
         (
