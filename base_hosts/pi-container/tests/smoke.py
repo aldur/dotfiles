@@ -83,15 +83,6 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
 
-# Print mode does not refresh the llama.cpp catalog. Store the fixture model.
-LLAMA_CATALOG = json.dumps({"llama.cpp": {"checkedAt": 0, "models": [{
-    "id": "local", "name": "local", "provider": "llama.cpp", "api": "openai-completions",
-    "baseUrl": "http://127.0.0.1:8080/v1", "reasoning": False, "input": ["text"],
-    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-    "contextWindow": 65536, "maxTokens": 65536,
-}]}})
-
-
 def contains_expected_example_url(messages):
     def iter_strings(value):
         if isinstance(value, str):
@@ -496,10 +487,6 @@ PY
     else:
         run("/bin/bash", "-c", 'test -z "${PI_OPENAI_BASE_URL-}"',
             socket_path="/var/host-services/missing.sock")
-    catalog = state / "models-store.json"
-    catalog.write_text(LLAMA_CATALOG)
-    if privileged:
-        os.chown(catalog, 501, 100)
     # A TCP model outside the container tests the launch network policy.
     # Use a local fixture so this check needs no public service.
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Inference) as server:
@@ -508,14 +495,14 @@ PY
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            tcp_model = f'''
-export LLAMA_BASE_URL=http://localhost:{server.server_port}/v1
-exec pi-yolo --models 'llama.cpp/*' -p --no-session --no-tools --no-skills --no-extensions -e builtin:llama.cpp 'say hello'
-'''
+            # The sandbox hides the host model catalog. Discover the fixture over TCP.
+            endpoint = {"PI_OPENAI_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1"}
+            tcp_model = ("--env", "PI_OPENAI_BASE_URL", "--models", "openai-compatible/*",
+                         "-p", "--no-session", "--no-tools", "--no-skills", "--no-extensions", "say hello")
             Inference.completion = False
-            run("/bin/bash", "-c", tcp_model, success=False)
+            run(*tcp_model, environment=endpoint, success=False)
             assert not Inference.completion, "offline Pi reached the TCP model"
-            result = run("/bin/bash", "-c", tcp_model, network=True)
+            result = run(*tcp_model, environment=endpoint, network=True)
             assert Inference.completion and "inference works" in result.stdout, result
             print("Pi TCP inference follows the container network policy", flush=True)
             if not offline:
@@ -545,7 +532,6 @@ exec pi-yolo --models 'llama.cpp/*' -p --no-session --no-tools --no-skills --no-
             subprocess.run(["umount", str(home)], check=True)
         print("Online Pi: authenticated provider and Tavily requests, credential filtering and Git protection passed", flush=True)
         return
-    catalog.unlink(missing_ok=True)
     # A custom path must work without the default socket, including the root
     # ownership hand-off for a socket that only its owner can access.
     with Server(str(root / "var/host-services/custom.sock"), Inference) as server:
