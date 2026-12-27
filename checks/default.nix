@@ -164,7 +164,6 @@ in
     '';
 
   crostini-ssh = vmTest ../base_hosts/crostini/tests/ssh.nix;
-  crostini-pcscd = vmTest ../base_hosts/crostini/tests/pcscd.nix;
   crostini-piv = vmTest ../base_hosts/crostini/tests/piv.nix;
   avf-agent = vmTest ../base_hosts/avf/tests/agent.nix;
   avf-display = vmTest ../base_hosts/avf/tests/display.nix;

@@ -116,10 +116,28 @@ pkgs.testers.runNixOSTest {
     who = as_tester("xvfb-run ${loginTest}")
     assert who.splitlines() == ["tester", "tester"], who
 
-    # The hardened pcscd unit served all of it.
-    show = machine.succeed("systemctl show pcscd.service -p User -p DevicePolicy -p RestrictAddressFamilies")
-    for want in ["User=pcscd", "DevicePolicy=closed", "RestrictAddressFamilies=AF_NETLINK AF_UNIX"]:
+    # The restrictions are in the running unit. systemd prints the
+    # normalized values.
+    show = machine.succeed(
+        "systemctl show pcscd.service -p User -p DevicePolicy -p DeviceAllow -p RestrictAddressFamilies -p IPAddressDeny"
+    )
+    for want in [
+        "User=pcscd",
+        "DevicePolicy=closed",
+        "DeviceAllow=char-usb_device rw",
+        "RestrictAddressFamilies=AF_NETLINK AF_UNIX",
+    ]:
         assert want in show, show
+
+    # systemd may return the IPv4 and IPv6 deny rules in either order.
+    properties = dict(line.split("=", 1) for line in show.splitlines())
+    assert set(properties["IPAddressDeny"].split()) == {"0.0.0.0/0", "::/0"}, show
+
+    # Add a second reader after login so the agent can only select the CanoKey.
+    machine.send_monitor_command("device_add usb-ccid,bus=xhci.0,id=reader1")
+    machine.wait_until_succeeds("opensc-tool --list-readers | grep -q Gemalto")
+    readers = machine.succeed("opensc-tool --list-readers")
+    assert "Canokey" in readers and readers.count("Gemalto") == 1, readers
 
     failed = machine.succeed("systemctl list-units --state=failed --no-legend --plain")
     assert failed.strip() == "", failed
