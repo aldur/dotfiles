@@ -173,6 +173,7 @@ def store(wrapper):
                     test ! -e /run/agent-nix.sock
                     test ! -e /etc/nix/nix.conf
                     test ! -e /build-store
+                    test ! -e /dev/kvm
                     echo private-$RANDOM$RANDOM$RANDOM > $out
                   " ]; }"""
         (checkout / "flake.nix").write_text(
@@ -183,6 +184,16 @@ def store(wrapper):
             subprocess.run(["git", *args], cwd=checkout, check=True)
         # A new random value distinguishes a rebuild from reuse of the same store path.
         build = ["sh", "-ec", 'out=$(nix build --offline --impure --no-link --print-out-paths "$@"); cat "$out"', "test"]
+        # The fixture mounts /dev/null at /dev/kvm. Check scheduling and device access.
+        kvm = """derivation { name = "agent-kvm"; system = builtins.currentSystem;
+                 requiredSystemFeatures = [ "kvm" ];
+                 builder = "/bin/sh"; args = [ "-ec" "
+                   test -c /dev/kvm
+                   echo kvm > /dev/kvm
+                   echo ready > $out
+                 " ]; }"""
+        assert subprocess.check_output([*sandbox, checkout, "--kvm", "--", *build, "--expr", kvm],
+                                       text=True).strip() == "ready"
         with subprocess.Popen([*sandbox, checkout, "--", *build, "."],
                               text=True, stdout=subprocess.PIPE) as peer:
             output, value = local("sh", "-ec", 'out=$(nix build --offline --impure --print-out-paths .); '

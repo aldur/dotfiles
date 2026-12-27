@@ -47,7 +47,7 @@ let
     bwrap --unshare-pid --unshare-net --tmpfs / \
       --ro-bind "$PWD/store" /nix/store --bind "$PWD/state" /nix/var/nix \
       --ro-bind "$PWD/passwd" /etc/passwd --bind "$PWD/home" /home/tester \
-      --dev /dev --proc /proc --tmpfs /tmp --dir "/run/user/$uid" \
+      --dev /dev --dev-bind /dev/null /dev/kvm --proc /proc --tmpfs /tmp --dir "/run/user/$uid" \
       --setenv XDG_RUNTIME_DIR "/run/user/$uid" --setenv HOME /home/tester --chdir /home/tester/check \
       -- ${pkgs.bash}/bin/bash -ec '
         nix-store --store /tmp/seed --load-db

@@ -639,6 +639,8 @@ def start_daemon(resources, options, mounts, root, system, build_store, listener
     builder = []
     if not options.store_seed:
         builder = ["--bind", directory(build_store), "/build-store"]
+    if options.kvm:
+        builder += ["--dev-bind", "/dev/kvm", "/dev/kvm"]
     with listener:
         seed = options.store_seed.resolve(strict=True) if options.store_seed else Path("/")
         state = directory(root / "state")
@@ -708,6 +710,7 @@ def main(resources):
     parser.add_argument("--hosts", type=Path)
     parser.add_argument("--resolv-conf", type=Path)
     parser.add_argument("--store-seed", type=Path)
+    parser.add_argument("--kvm", action="store_true")
     parser.add_argument("--store-shell")
     parser.add_argument("--nix")
     parser.add_argument("--scratch", type=Path)

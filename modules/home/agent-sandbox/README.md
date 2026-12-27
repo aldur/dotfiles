@@ -20,7 +20,7 @@ agent-sandbox --workspace ~/Work/project --ro ~/Documents/reference --rw ~/Work/
 | `--env NAME` | Also pass this environment variable. Repeatable. |
 | `--no-syd` | Disable Syd for one launch. This permits new nested repositories. |
 | `--no-syd --git-write` | Also permit changes to existing Git metadata. |
-| `--kvm` | Forward `/dev/kvm` for hardware-accelerated VMs, including NixOS test drivers. |
+| `--kvm` | Give the agent and its Nix builds access to `/dev/kvm`. |
 | `--tun` | Forward `/dev/net/tun` for nested private networks. |
 | `--vsock` | Forward `/dev/vhost-vsock` for VM communication. |
 | `--gpu` | Forward `/dev/dri/renderD128` for GPU rendering. |

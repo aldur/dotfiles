@@ -255,6 +255,9 @@ if [ "$private_store" = 1 ] || [ -f /nix/var/nix/db/db.sqlite ]; then
   filesystem_args+=(--sandbox-store)
   nix_environment=(--setenv NIX_REMOTE unix:///run/agent-nix.sock)
   store_args=(--store-shell "$sandbox_shell" --nix "$sandbox_nix")
+  if [ "$argc_kvm" = 1 ]; then
+    store_args+=(--kvm)
+  fi
   if [ "$private_store" = 1 ]; then
     store_args+=(--store-seed "$argc_store_seed")
   fi
