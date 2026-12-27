@@ -4,11 +4,14 @@ let
     # This disposable test password is never present in the production image.
     printf 'test-only-keyring-password' | as_user gnome-keyring-daemon --replace --unlock --components=secrets
     in_session signal-desktop
-    for _ in $(seq 120); do
+    for attempt in $(seq 120); do
       if user="$user" bash -e "$probe/signal-probe.sh"; then break; fi
+      if [ "$attempt" -eq 120 ]; then
+        echo "Signal did not become ready" >&2
+        exit 1
+      fi
       sleep 1
     done
-    user="$user" bash -e "$probe/signal-probe.sh"
   '';
 in
 {
