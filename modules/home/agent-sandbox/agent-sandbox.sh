@@ -151,7 +151,8 @@ policy_args=(--writable "$workspace")
 add_mount() {
   local mode=$1 path=$2 optional=${3:-0}
   expand_path path
-  if [ "$optional" = 1 ] && [ ! -e "$path" ]; then
+  if [ ! -e "$path" ]; then
+    [ "$optional" = 1 ] || die "path does not exist: $path"
     return
   fi
   policy_args+=("$mode" "$path")
@@ -226,19 +227,14 @@ if [ "$enable_dbus" = 1 ]; then
   for bus in "${dbus_talk[@]}"; do
     proxy_args+=("--talk=$bus")
   done
-  (
+  # The proxy signals readiness on this pipe and exits when the reader closes.
+  exec {proxy_fd}< <(
     close_extra_fds
-    exec xdg-dbus-proxy "$bus_addr" "$proxy_sock" "${proxy_args[@]}"
-  ) &
+    exec xdg-dbus-proxy --fd=1 "$bus_addr" "$proxy_sock" "${proxy_args[@]}"
+  )
   proxy_pid=$!
   trap 'kill "$proxy_pid" 2>/dev/null || true; rm -rf -- "$proxy_dir"' EXIT
-  delay=0.005
-  for _ in {1..11}; do
-    [ -S "$proxy_sock" ] && break
-    sleep "$delay"
-    delay=0.1
-  done
-  [ -S "$proxy_sock" ] || die "xdg-dbus-proxy did not come up"
+  read -r -N 1 -t 1 -u "$proxy_fd" || die "xdg-dbus-proxy did not come up"
   service_mounts+=(--bind "$proxy_sock" "$runtime/bus")
 fi
 

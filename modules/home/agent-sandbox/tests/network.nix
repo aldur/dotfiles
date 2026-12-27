@@ -44,6 +44,9 @@ pkgs.testers.runNixOSTest {
       pkgs.dig
     ];
     virtualisation.memorySize = 1024;
+    virtualisation.graphics = false;
+    virtualisation.vlans = [ ];
+    boot.consoleLogLevel = lib.mkForce 0;
   };
   testScript = ''
     machine.start()

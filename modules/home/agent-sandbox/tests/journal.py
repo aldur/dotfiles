@@ -13,7 +13,7 @@ boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-
 roots = [Path("/var/log/journal"), Path("/run/log/journal")]
 assert not any(root.exists() for root in roots)
 assert not Path("/etc/machine-id").exists()
-subprocess.run([wrapper, "--journal", "--", "true"], check=True, timeout=20)
+subprocess.run([wrapper, "--journal", "--", "true"], check=True)
 Path("/etc/machine-id").write_text(machine_id + "\n")
 
 with socket.socket(socket.AF_UNIX) as journal_socket:
@@ -33,7 +33,7 @@ with socket.socket(socket.AF_UNIX) as journal_socket:
                      f"_MACHINE_ID={machine_id}\n{fields}\nMESSAGE={message}\n\n")
             subprocess.run([
                 "@journalRemote@", "--split-mode=none", f"--output={path}", "-",
-            ], input=entry, text=True, capture_output=True, check=True, timeout=20)
+            ], input=entry, text=True, capture_output=True, check=True)
             files.append(str(path))
 
         # Received journals of other machines can be unreadable to the caller.
@@ -50,7 +50,7 @@ with socket.socket(socket.AF_UNIX) as journal_socket:
             remote.chmod(mode)
             result = subprocess.run([
                 wrapper, "--journal", "--rw", str(grant), "--", "true",
-            ], capture_output=True, text=True, timeout=20)
+            ], capture_output=True, text=True)
             assert (result.returncode == 0) == allowed, result
             assert allowed or "Permission denied" in result.stderr, result
         remote.chmod(0o700)
@@ -62,13 +62,13 @@ with socket.socket(socket.AF_UNIX) as journal_socket:
             "assert not Path('/etc/machine-id').exists(); "
             "assert not Path('/var/log/journal').exists(); "
             "assert not Path('/run/log/journal').exists()",
-        ], check=True, timeout=20)
+        ], check=True)
         for options in (["--journal"], ["--profile", "journal"]):
             for scope, message in [("--system", "system fixture"), ("--user", "user fixture")]:
                 result = subprocess.run([
                     wrapper, *options, "--", "@journalctl@", scope, "--unit=fixture.service",
                     "--boot=0", "--no-pager", "--output=cat",
-                ], capture_output=True, text=True, check=True, timeout=20)
+                ], capture_output=True, text=True, check=True)
                 assert result.stdout.strip() == message, result
             subprocess.run([
                 wrapper, *options, "--", sys.executable, "-c", """
@@ -88,7 +88,7 @@ for name in ['/etc/machine-id', *sys.argv[1:]]:
     else:
         raise AssertionError(f'journal grant is writable: {name}')
 """, *files,
-            ], check=True, timeout=20)
+            ], check=True)
         shutil.rmtree(root)
 
 Path("/etc/machine-id").unlink()

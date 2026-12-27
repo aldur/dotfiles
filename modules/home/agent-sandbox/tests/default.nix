@@ -29,6 +29,34 @@ let
       };
   };
 
+  storeWrapper = mkWrapper {
+    enableDbus = false;
+    allowOutboundNetwork = false;
+  };
+  storeInputs = [ storeWrapper pkgs.gitMinimal pkgs.python3 pkgs.nix.out pkgs.bash pkgs.coreutils ];
+  closure = pkgs.closureInfo { rootPaths = storeInputs; };
+  storeTest = pkgs.runCommand "agent-sandbox-store" {
+    nativeBuildInputs = storeInputs ++ [ pkgs.bubblewrap ];
+  } ''
+    uid=$(id -u)
+    mkdir -p home/check state/daemon-socket store
+    # OverlayFS needs a single lower mount. Build inputs have separate mounts.
+    xargs -a ${closure}/store-paths cp -a -t store
+    cp ${./network.py} store/
+    echo "tester:x:$uid:$(id -g)::/home/tester:/bin/sh" > passwd
+    bwrap --unshare-pid --unshare-net --tmpfs / \
+      --ro-bind "$PWD/store" /nix/store --bind "$PWD/state" /nix/var/nix \
+      --ro-bind "$PWD/passwd" /etc/passwd --bind "$PWD/home" /home/tester \
+      --dev /dev --proc /proc --tmpfs /tmp --dir "/run/user/$uid" \
+      --setenv XDG_RUNTIME_DIR "/run/user/$uid" --setenv HOME /home/tester --chdir /home/tester/check \
+      -- ${pkgs.bash}/bin/bash -ec '
+        nix-store --store /tmp/seed --load-db
+        cp -r /tmp/seed/nix/var/nix/db /nix/var/nix/
+        python3 ${./network.py} store ${lib.getExe storeWrapper}
+      ' < ${closure}/registration
+    touch "$out"
+  '';
+
   seccompProbe = pkgs.runCommandCC "agent-seccomp-probe" { buildInputs = [ pkgs.libseccomp ]; } ''
     $CC -Wall -Wextra -Werror ${./seccomp.c} -lseccomp -o "$out"
   '';
@@ -138,6 +166,7 @@ let
 in
 pkgs.runCommand "agent-sandbox-test"
   {
+    passthru.tests.store = storeTest;
     nativeBuildInputs = [
       pkgs.bubblewrap
       pkgs.coreutils
@@ -146,6 +175,7 @@ pkgs.runCommand "agent-sandbox-test"
     ];
   }
   ''
+    test -e ${storeTest}
     fixture=$PWD/present
     user_state=$fixture/persist/home/tester
     mkdir -p "$fixture/home/.local/share/direnv"

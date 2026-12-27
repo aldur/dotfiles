@@ -33,7 +33,7 @@ ANSWER = "sandbox transport completed"
 PROMPT = "Return the transport fixture response."
 
 
-def run(command, timeout=30, **kwargs):
+def run(command, timeout=None, **kwargs):
     try:
         return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, timeout=timeout, **kwargs)
@@ -342,7 +342,7 @@ WRITES = {
         *(f"{db}.sqlite{suffix}" for db in (
             "sessions/.sqlite/goals_1", "log/logs_2", "sessions/.sqlite/memories_1",
             "sessions/.sqlite/queue_1", "sessions/.sqlite/state_5", "sessions/.sqlite/thread_history_1",
-            "sessions/.sqlite/turn_metadata_1") for suffix in ("", "-shm", "-wal")),
+            "sessions/.sqlite/turn_metadata_1") for suffix in ("", "-journal", "-shm", "-wal")),
     ],
     "claude": [
         ".claude.json",

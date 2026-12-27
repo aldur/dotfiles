@@ -120,7 +120,9 @@ in
       {
         # Reuse the transcript index for this workspace. Keep diagnostic logs temporary.
         ".codex/config.toml" = tomlFormat.generate "sandbox-codex-config" (
-          config.programs.codex.writableSettings
+          lib.recursiveUpdate {
+            features.api_key_model_discovery = false;
+          } config.programs.codex.writableSettings
           // {
             sqlite_home = "sessions/.sqlite";
             log_dir = "log";

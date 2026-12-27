@@ -1,6 +1,5 @@
 import os
 from pathlib import Path
-import select
 import subprocess
 import sys
 import tempfile
@@ -47,27 +46,26 @@ subprocess.run([
     '--ro-bind', '/etc/passwd', '/etc/passwd',
     '--ro-bind', '/etc/group', '/etc/group',
     '--', sys.executable, '-c', {check!r},
-], check=True, timeout=20)
+], check=True)
 """
     process = subprocess.Popen([
         "@bwrap@", "--dev-bind", "/", "/", "--bind", str(directory), "/etc",
         "--", wrapper, *flags, "--", sys.executable, "-c", script,
     ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        assert select.select([process.stdout], [], [], 20)[0], "sandbox did not start"
         ready = process.stdout.readline()
-        assert ready == "ready\n", (ready, process.communicate(timeout=5))
+        assert ready == "ready\n", (ready, process.communicate())
         # Replace the host files while the sandbox is running, as activation does.
         for name, data in contents.items():
             replacement = directory / (name + ".new")
             replacement.write_bytes(data + b"# replacement\n")
             replacement.replace(directory / name)
-        stdout, stderr = process.communicate("continue\n", timeout=30)
+        stdout, stderr = process.communicate("continue\n")
         assert process.returncode == 0, (stdout, stderr)
     finally:
         if process.poll() is None:
             process.kill()
-        process.communicate(timeout=5)
+        process.communicate()
 
 
 for flags in ((), ("--no-syd",)):

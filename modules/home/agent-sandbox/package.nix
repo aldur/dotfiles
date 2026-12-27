@@ -180,7 +180,10 @@ let
     sandbox_network=${pkgs.replaceVars ./network.py { rejectPrivate = ../../shared/reject-private.nft; }}
     # Grants are mounted nodev, so a hidden file is an empty file, not /dev/null.
     sandbox_empty_file=${lib.escapeShellArg "${pkgs.emptyFile}"}
-    sandbox_launcher=${./launch.py}
+    sandbox_launcher=${pkgs.replaceVars ./launch.py {
+      trustArgs = lib.optionalString (lib.versionOlder pkgs.nix.version "2.36")
+        "--extra-experimental-features daemon-trust-override";
+    }}
     seccomp_filter=${lib.escapeShellArg "${seccompFilter}"}
     private_store=${if privateStore then "1" else "0"}
     enable_dbus=${if enableDbus then "1" else "0"}

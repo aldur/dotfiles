@@ -27,13 +27,13 @@ def denied(operation):
 
 
 def call(args, **kwargs):
-    return subprocess.run(args, check=True, timeout=20, capture_output=True, text=True, **kwargs)
+    return subprocess.run(args, check=True, capture_output=True, text=True, **kwargs)
 
 
 def sandbox(workspace, code, *options, check=True):
     result = subprocess.run(
         [wrapper, "--workspace", str(workspace), *options, "--", sys.executable, "-c", DENIED + code],
-        capture_output=True, text=True, timeout=20,
+        capture_output=True, text=True,
     )
     if check and result.returncode:
         raise AssertionError(result.stdout + result.stderr)
@@ -355,18 +355,24 @@ for root in (home / '.cache', Path('/tmp'), Path('/var/tmp')):
 
     # Missing paths are reserved only while an owner is alive. Parallel launches
     # do not remove each other's placeholders or share private config files.
-    hold = '''
-import time
-from pathlib import Path
+    @contextmanager
+    def paused(workspace, setup="", *options):
+        program = "import sys\nfrom pathlib import Path\n" + setup + "\nprint('ready', flush=True)\nsys.stdin.read()"
+        with subprocess.Popen([wrapper, "--workspace", str(workspace), *options, "--", sys.executable, "-c", program],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as process:
+            try:
+                assert process.stdout.readline().strip() == "ready"
+                yield process
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+    hold = """
 (Path.home() / 'private').touch()
 (Path.home() / '.cache/private').touch()
-print('ready', flush=True)
-while not Path('release').exists():
-    time.sleep(0.02)
-'''
-    first = subprocess.Popen([wrapper, "--workspace", str(empty), "--", sys.executable, "-c", hold], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        assert first.stdout.readline().strip() == "ready"
+"""
+    with paused(empty, hold) as first:
         active, = registry.glob("scratch-*")
         sandbox(empty, """
 assert not (Path.home() / 'private').exists()
@@ -378,24 +384,12 @@ denied(lambda: (Path('.git') / 'config').write_text('changed'))
         assert list(active.rglob("private")) == [active / "cache/private"]
         assert (empty / ".git").is_dir()
         assert not (empty / ".lazygit.yml").exists()
-        (empty / "release").touch()
-        stdout, stderr = first.communicate(timeout=5)
+        stdout, stderr = first.communicate()
         assert first.returncode == 0, stdout + stderr
-    finally:
-        if first.poll() is None:
-            first.kill()
-            first.wait()
-    assert sorted(path.name for path in empty.iterdir()) == ["release"]
-    (empty / "release").unlink()
-    first = subprocess.Popen([wrapper, "--workspace", str(empty), "--", sys.executable, "-c", hold], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        assert first.stdout.readline().strip() == "ready"
+    assert not list(empty.iterdir())
+    with paused(empty, hold) as first:
         first.terminate()
-        first.communicate(timeout=5)
-    finally:
-        if first.poll() is None:
-            first.kill()
-            first.wait()
+        first.communicate()
     # Also reaps reservations if the shell was terminated before its child.
     sandbox(empty, "pass")
     assert not list(empty.iterdir())
@@ -532,49 +526,20 @@ assert json.loads(config.read_text())['fixture'] == 'sandbox'
         repository(preserved)
         sandbox(preserved, "denied(lambda: Path('/persist/home/tester/Work/preserved-repo/.git/config').write_text('changed'))", '--rw', '/persist/home/tester/Work/preserved-repo/.git/config')
 
-        processes = []
-        try:
-            for index, workspace in enumerate((str(preserved), '/persist/home/tester/Work/preserved-repo')):
-                program = f"import time; from pathlib import Path; print('ready', flush=True)\nwhile not Path('release-{index}').exists(): time.sleep(0.02)"
-                process = subprocess.Popen([wrapper, '--workspace', workspace, '--', sys.executable, '-c', program], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                processes.append(process)
-                assert process.stdout.readline().strip() == 'ready'
-            (preserved / 'release-0').touch()
-            processes[0].communicate(timeout=5)
-            assert processes[0].returncode == 0
-            assert not (preserved / '.lazygit.yml').exists(), 'sandbox created a Lazygit placeholder'
-            (preserved / 'release-1').touch()
-            processes[1].communicate(timeout=5)
-            assert processes[1].returncode == 0
-            assert not (preserved / '.lazygit.yml').exists()
-        finally:
-            for process in processes:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait()
+        with paused(preserved) as first, paused('/persist/home/tester/Work/preserved-repo') as second:
+            for process in (first, second):
+                process.communicate()
+                assert process.returncode == 0
+                assert not (preserved / '.lazygit.yml').exists()
 
-    @contextmanager
     def refreshing(token):
-        program = '''
-import json, sys
-from pathlib import Path
+        return paused(empty, f"""
+import json
 (Path.home() / '.codex/sessions/memory').write_text('concurrent update')
 replacement = Path.home() / '.codex/replacement'
-replacement.write_text(json.dumps({'token': sys.argv[1]}))
+replacement.write_text(json.dumps({{'token': {token!r}}}))
 replacement.replace(Path.home() / '.codex/auth.json')
-print('ready', flush=True)
-sys.stdin.read()
-'''
-        with subprocess.Popen([wrapper, '--workspace', str(empty), '--profile', 'codex',
-                               '--', sys.executable, '-c', program, token],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True) as process:
-            try:
-                assert process.stdout.readline().strip() == 'ready'
-                yield process
-            finally:
-                if process.poll() is None:
-                    process.kill()
+""", "--profile", "codex")
 
     # Equal refreshes can finish in either order. Different refreshes must report a conflict.
     for token, expected in [('late', 'first'), ('same', 'same')]:
@@ -585,7 +550,7 @@ assert (Path.home() / '.codex/sessions/memory').read_text() == 'concurrent updat
 (Path.home() / '.codex/auth.json').write_text(json.dumps({{'token': {expected!r}}}))
 ''', '--profile', 'codex')
             (empty / '.lazygit.yml').write_text('human edit')
-            stdout, stderr = first.communicate(timeout=5)
+            stdout, stderr = first.communicate()
             assert (empty / '.lazygit.yml').read_text() == 'human edit'
             if token == 'late':
                 assert first.returncode and 'concurrent credential change' in stderr, stdout + stderr
@@ -601,7 +566,7 @@ assert json.loads((Path.home() / '.codex/auth.json').read_text())['token'] == {e
         saved = login.with_name('.agent-sandbox-auth.json')
         previous = saved.read_bytes()
         login.write_text('{"token":"new-host-login"}')
-        first.communicate(timeout=5)
+        first.communicate()
         assert first.returncode == 0 and saved.read_bytes() == previous
 
     # Stop the supervisor after the client replaces the credential file.
@@ -610,7 +575,7 @@ assert json.loads((Path.home() / '.codex/auth.json').read_text())['token'] == {e
         record = next(entry for entry in records.values() if entry['path'] == str(empty / '.git'))
         owner, = record['owners']
         os.kill(int(owner.split(':')[0]), signal.SIGTERM)
-        first.communicate(timeout=5)
+        first.communicate()
         assert first.returncode == 128 + signal.SIGTERM, first.returncode
     sandbox(empty, """
 import json

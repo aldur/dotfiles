@@ -138,8 +138,8 @@ host processes. Extra grants and the two Git exceptions reduce protection.
   `HOME`, `TMPDIR`, `XDG_*`, `SHELL` and `GNUPGHOME` point into the sandbox.
   Bubblewrap itself starts with an empty environment, so its PID-1 supervisor
   does not expose inherited host variables through `/proc/1/environ`.
-- **Nix.** With a store database, a separate unprivileged Nix daemon runs
-  for this launch. It has a private copy of the database, a writable store
+- **Nix.** With a store database, the first connection starts a private Nix
+  daemon without privileges. It has a copy of the database, a writable store
   overlay and the same network policy. It cannot see the workspace. The
   client sends inputs through `/run/agent-nix.sock` and reads the store.
   The host daemon socket stays outside. Builds use the Nix sandbox.
@@ -234,7 +234,10 @@ directories persist by default.
 - Pi uses `sessions` under `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
 
 Codex keeps SQLite state under `sessions/.sqlite` to avoid indexing the
-same transcripts at each launch. Diagnostic logs stay temporary.
+same transcripts at each launch. Each workspace also has a model cache.
+With an API key, Codex uses the bundled model list. To request the live
+list, use `codex-yolo -- -c features.api_key_model_discovery=true`.
+Diagnostic logs stay temporary.
 
 Each host directory has a subdirectory per workspace. Its name is the
 SHA-256 hash of the resolved workspace path. The client sees only that
@@ -286,9 +289,11 @@ after real model turns against a local provider. Review new paths in
 [tests/transport.py](tests/transport.py) on upgrades. Only change persistence
 in [launch.py](launch.py) if a later launch needs the data.
 
+`agent-sandbox.tests.store` checks daemon startup, concurrent builds and
+reuse across workspaces in an offline namespace.
+
 `agent-sandbox-network` runs in a disposable VM, with software emulation when
-KVM is unavailable. It checks concurrent Nix builds and reuse across projects.
-It checks DNS, outbound HTTP to
+KVM is unavailable. It checks DNS, outbound HTTP to
 a separate network, port isolation, an allowed Unix activity socket, exit
 status, and cleanup after normal exit, TERM and KILL. It uses no public
 endpoint. Test application hooks separately on each host.

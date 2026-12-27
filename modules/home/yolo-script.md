@@ -4,7 +4,7 @@
 [`agent-sandbox`](agent-sandbox/README.md) with the matching `--profile`.
 On Linux, use `nix run .#codex-yolo`, `nix run .#claude-yolo` or
 `nix run .#pi-yolo`. Each launcher includes its client.
-Codex and Claude prefer an installed client on `PATH`.
+Outside the sandbox, Codex and Claude prefer an installed client on `PATH`.
 See the [Pi guide](../../packages/pi/README.md) for the `pi-yolo` environment.
 
 ```sh
@@ -41,6 +41,7 @@ On Linux, use `codex-yolo update`, `claude-yolo update`, or `pi-yolo update`.
 Nix downloads the latest upstream binary and checks its SHA-256 against
 the release metadata. This requires trust in the release service.
 The next session uses the newer of the downloaded and system versions.
+Shared profiles also select newer downloads for review commands.
 No system switch is necessary.
 To use the system package again, remove the link for the client under
 `~/.local/state/nix/agent-clients/` (`codex`, `claude`, or `pi`).

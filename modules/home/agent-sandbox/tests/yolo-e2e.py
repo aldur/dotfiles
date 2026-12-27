@@ -48,7 +48,7 @@ def link(path, target):
 
 
 def run(command, **kwargs):
-    result = subprocess.run(command, capture_output=True, text=True, timeout=25, **kwargs)
+    result = subprocess.run(command, capture_output=True, text=True, **kwargs)
     assert result.returncode == 0, (command, result.returncode, result.stdout, result.stderr)
     return result
 
@@ -138,15 +138,15 @@ assert os.environ['PI_CODING_AGENT_DIR'] == sys.argv[1]
                  ['--profile', 'pi', '--rw', str(state)]):
         result = subprocess.run([*sandbox, *args, '--', 'true'],
                                 env=dict(env, PI_CODING_AGENT_DIR=str(custom)),
-                                capture_output=True, text=True, timeout=10)
+                                capture_output=True, text=True)
         assert result.returncode and 'agent state must use --profile' in result.stderr, result
     other = subprocess.run([*sandbox, '--profile', 'pi', '--', 'true'],
                            env=dict(env, PI_CODING_AGENT_DIR='~/.codex'),
-                           capture_output=True, text=True, timeout=10)
+                           capture_output=True, text=True)
     assert other.returncode and 'agent state must use --profile' in other.stderr, other
     broad = subprocess.run([*sandbox, '--profile', 'pi', '--', 'true'],
                            env=dict(env, PI_CODING_AGENT_DIR=str(HOME)),
-                           capture_output=True, text=True, timeout=10)
+                           capture_output=True, text=True)
     assert broad.returncode and 'refusing broad filesystem grant' in broad.stderr, broad
     for profile in ('default', 'codex', 'claude'):
         run([*sandbox, '--profile', profile, '--', sys.executable, '-c', """
@@ -156,14 +156,14 @@ assert 'PI_OPENAI_API_KEY' not in os.environ
 assert not (Path.home() / '.pi/agent').exists()
 """], env=env)
     disabled = subprocess.run([config['withoutPi'], '--profile', 'pi', '--', 'true'],
-                              capture_output=True, text=True, timeout=10)
+                              capture_output=True, text=True)
     assert disabled.returncode and 'unknown sandbox profile: pi' in disabled.stderr, disabled
     run([config['cases']['all']['launchers']['pi'], '--vsock', '--gpu', '--', '--version'])
     check_update(config, "pi")
     state.rename(state.with_name('original'))
     state.symlink_to('/tmp')
     result = subprocess.run([*sandbox, '--profile', 'pi', '--', 'true'],
-                            capture_output=True, text=True, timeout=10)
+                            capture_output=True, text=True)
     assert result.returncode and 'refusing broad filesystem grant' in result.stderr, result
     print('passed: shared Pi profile, sessions, instructions and environment isolation', flush=True)
 
@@ -259,7 +259,8 @@ if 'review' in sys.argv:
     assert record['codex_state'] and not record['host_visible']
     assert json.loads((state.parent / '.credentials.json').read_text()) == {'token': 'claude'}
     assert not (Path.home() / '.pi/agent').exists()
-    assert subprocess.check_output(['claude', '--version']).strip() == b'fixture-1'
+    expected = b'updated-claude' if 'updated' in sys.argv else b'fixture-1'
+    assert subprocess.check_output(['claude', '--version']).strip() == expected
 if 'probe-devices' in sys.argv:
     for device in ('/dev/kvm', '/dev/vhost-vsock', '/dev/dri/renderD128'):
         fd = os.open(device, os.O_RDWR)
@@ -308,7 +309,7 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
     def invoke(launcher, args, environ=env, code=0):
         calls.unlink(missing_ok=True)
         result = subprocess.run([launcher, *args], env=environ, capture_output=True,
-                                text=True, timeout=25)
+                                text=True)
         assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
         records = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
         return result, records
@@ -403,6 +404,8 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
                 assert records[-1]['journal_visible'] and not records[-1]['host_visible'], records
                 _, records = invoke(launcher, ['--network', 'host', 'resume'])
                 assert records[-1]['argv'] == [*prefix, 'resume'], records
+                failed, records = invoke(launcher, ['--network', 'private', '--ro', 'missing-input'], code=1)
+                assert 'path does not exist:' in failed.stderr and 'missing-input' in failed.stderr and not records, failed
                 failed, records = invoke(launcher, ['--network', 'private', '--allow-host', 'bad/name'], code=1)
                 assert 'invalid --allow-host' in failed.stderr and not records, failed
                 failed, records = invoke(launcher, ['--network', 'private', '--allow-host=peer.test', 'resume'], code=1)
@@ -462,12 +465,19 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
     (HOME / '.claude/.credentials.json').write_text('{"token":"claude"}')
     _, records = invoke(launcher, ['--profile', 'codex', '--profile=claude', 'review'])
     assert records[-1]['argv'][-1] == 'review', records
+    run([config['cases']['all']['launchers']['claude'], 'update'])
+    _, records = invoke(launcher, ['--profile=claude', '--profile', 'codex', 'review', 'updated'])
+    assert records[-1]['argv'][-2:] == ['review', 'updated'], records
+    (HOME / '.local/state/nix/agent-clients/claude').unlink()
     failed, records = invoke(launcher, ['--profile', 'codex', '--profile', 'codex'], code=1)
     assert 'duplicate agent profile' in failed.stderr and not records, failed
+    cache = HOME / '.codex/models_cache.json'
+    cache.write_text('host')
     check = """
 import json
 from pathlib import Path
 home = Path.home()
+assert (home / '.codex/models_cache.json').read_text() == 'workspace'
 for kind in ['codex', 'claude']:
     root = home / ('.' + kind)
     assert (root / 'sessions/review').read_text() == kind
@@ -478,6 +488,9 @@ for kind in ['codex', 'claude']:
     run([config['sandbox'], '--profile', 'claude', '--profile', 'codex', '--', sys.executable, '-c', """
 from pathlib import Path
 import json
+cache = Path.home() / '.codex/models_cache.json'
+assert cache.read_bytes() == b''
+cache.write_text('workspace')
 for kind in ['codex', 'claude']:
     root = Path.home() / ('.' + kind)
     (root / 'sessions/review').write_text(kind)
@@ -487,6 +500,9 @@ for kind in ['codex', 'claude']:
     run([config['sandbox'], '--profile', 'codex', '--profile', 'claude', '--', sys.executable, '-c', check])
     run([config['sandbox'], '--profile', 'codex', '--', sys.executable, '-c',
          "from pathlib import Path; assert not (Path.home() / '.claude').exists()"])
+    run([config['sandbox'], '--profile', 'codex', '--workspace', str(HOME / 'Other workspace'),
+         '--', sys.executable, '-c', "from pathlib import Path; assert not (Path.home() / '.codex/models_cache.json').read_bytes()"])
+    assert cache.read_text() == 'host'
     print('passed: shared profiles isolate state and retain independent credentials and sessions', flush=True)
     _, records = invoke(launcher, ['remote-control'])
     [remote] = records
@@ -575,7 +591,7 @@ for kind in ['codex', 'claude']:
             processes.append(subprocess.Popen([launcher, '-C', str(target), 'concurrent'],
                                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
         for proc in processes:
-            stdout, stderr = proc.communicate(timeout=25)
+            stdout, stderr = proc.communicate()
             assert proc.returncode == 0, stderr
             record = json.loads(stdout)
             assert record['profile_name'] in profile_names, record
@@ -638,12 +654,13 @@ def check_refresh(config, invoke, env, stamp):
                       str(int(time.time()) + 86400),
                       str(int(time.time()) - 7 * 24 * 3600)):
         stamp.write_text(f'fixture-1 {timestamp}\n')
+        started = int(time.time())
         result, records = invoke(host, ['resume'])
         assert len(records) == 2, (timestamp, result.stderr, records)
         assert records[0]['argv'][0:2] == ['-p', '/model'], records
         assert records[1]['argv'] == [FLAGS['claude'], 'resume'], records
         version, refreshed = stamp.read_text().split()
-        assert version == 'fixture-1' and abs(int(refreshed) - time.time()) < 30, timestamp
+        assert version == 'fixture-1' and started <= int(refreshed) <= int(time.time()), timestamp
     for age in (0, 7 * 24 * 3600 - 60):
         stamp.write_text(f'fixture-1 {int(time.time()) - age}\n')
         previous_stamp = stamp.read_text()
@@ -706,9 +723,8 @@ class Terminal:
     def text(self):
         return '\n'.join(self.screen.display)
 
-    def until(self, condition, description, timeout=35):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+    def until(self, condition, description):
+        while True:
             self.pump()
             if condition():
                 return
@@ -795,7 +811,7 @@ result.with_suffix('.tmp').replace(result)
                 terminal.send(b'/exit')
                 terminal.until(lambda: '/exit' in terminal.text(), f'{kind} did not accept the exit command')
                 terminal.send(b'\r')
-                terminal.until(lambda: terminal.proc.poll() is not None, f'{kind} did not exit', timeout=10)
+                terminal.until(lambda: terminal.proc.poll() is not None, f'{kind} did not exit')
                 assert terminal.proc.returncode == 0, terminal.text()
                 assert termios.tcgetattr(terminal.slave) == terminal.saved, f'{kind} left terminal settings changed'
                 if kind == 'codex':
@@ -901,10 +917,6 @@ link.symlink_to(package)
             index = command.index('--')
             for kind, path in [('codex', '.codex/config.toml'), ('claude', '.claude/settings.json')]:
                 command[index:index] = ['--ro-bind', str(home / path), str(Path(config['managed'][kind]) / path)]
-        # Recording-client modes run hundreds of individually bounded launches,
-        # including a refresh and a normal launch for each stale timestamp.
-        # Allow the full matrix to finish on CI while keeping each call's
-        # 25-second deadline and the shorter interactive-client suite budget.
         timeout = 240 if mode == 'cli' else 600
         subprocess.run(command, check=True, timeout=timeout)
 

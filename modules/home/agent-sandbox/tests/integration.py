@@ -1,26 +1,20 @@
 import os
 import errno
+import faulthandler
 import fcntl
 from pathlib import Path
 import pty
-import select
 import signal
 import socket
 import struct
 import subprocess
+from subprocess import run
 import sys
 import termios
 import time
 
 
-def run(*args, **kwargs):
-    try:
-        return subprocess.run(*args, timeout=20, **kwargs)
-    except subprocess.TimeoutExpired as error:
-        if error.stderr:
-            sys.stderr.write(error.stderr.decode(errors="replace"))
-        raise
-
+faulthandler.dump_traceback_later(900, exit=True)
 
 # Only synthetic values; no ambient host credentials enter these fixtures.
 os.environ.update(
@@ -351,11 +345,10 @@ for code in (0, 23):
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 35, 100, 0, 0))
 terminal_program = '''
-import errno, fcntl, os, signal, struct, termios, time, tty
+import errno, fcntl, os, signal, struct, termios, tty
 assert all(os.isatty(fd) for fd in (0, 1, 2))
 assert os.get_terminal_size(0).columns == 100
-resized = []
-signal.signal(signal.SIGWINCH, lambda *_: resized.append(os.get_terminal_size(0).columns))
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGWINCH})
 assert int(open('/proc/self/stat').read().split(') ', 1)[1].split()[4]) != 0
 for request, argument in (
     (termios.TIOCSTI, b'x'),
@@ -382,10 +375,8 @@ try:
     tty.setraw(0)
     print('terminal-ready', flush=True)
     assert os.read(0, 1) == b'q'
-    deadline = time.monotonic() + 5
-    while not resized and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert resized == [120], resized
+    signal.sigwait({signal.SIGWINCH})
+    assert os.get_terminal_size(0).columns == 120
 finally:
     termios.tcsetattr(0, termios.TCSANOW, saved)
 print('terminal-passed', flush=True)
@@ -393,6 +384,20 @@ print('terminal-passed', flush=True)
 def controlling_terminal():
     os.setsid()
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
+def terminal_output(master):
+    while True:
+        try:
+            chunk = os.read(master, 65536)
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            return
+        if not chunk:
+            return
+        yield chunk
+
 
 proc = subprocess.Popen(
     [wrapper, "--", "@python@", "-c", terminal_program],
@@ -402,31 +407,13 @@ os.close(slave)
 output = b""
 sent = False
 try:
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        # Read the exit state before the select. Output written before the
-        # exit is then readable in this select.
-        exited = proc.poll() is not None
-        ready, _, _ = select.select([master], [], [], 0.1)
-        if ready:
-            try:
-                chunk = os.read(master, 65536)
-            except OSError as error:
-                if error.errno != errno.EIO:
-                    raise
-                break
-            if not chunk:
-                break
-            output += chunk
-            if b"terminal-ready" in output and not sent:
-                # Resize first. The keystroke marks the point where the child
-                # expects the new width.
-                fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
-                os.write(master, b"q")
-                sent = True
-        elif exited:
-            break
-    assert proc.wait(timeout=2) == 0, output
+    for chunk in terminal_output(master):
+        output += chunk
+        if b"terminal-ready" in output and not sent:
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+            os.write(master, b"q")
+            sent = True
+    assert proc.wait() == 0, output
     assert b"terminal-passed" in output, output
 finally:
     if proc.poll() is None:
@@ -440,20 +427,19 @@ print("passed: exit status, shell environment and interactive terminal", flush=T
 # leave a command waiting after the user exits.
 master, slave = pty.openpty()
 proc = subprocess.Popen(
-    [wrapper, "--", "@python@", "-c", "import time; print('interrupt-ready', flush=True); time.sleep(60)"],
+    [wrapper, "--", "@python@", "-c", "import signal; print('interrupt-ready', flush=True); signal.pause()"],
     stdin=slave, stdout=slave, stderr=slave, preexec_fn=controlling_terminal,
 )
 os.close(slave)
 output = b""
 try:
-    deadline = time.monotonic() + 20
-    while b"interrupt-ready" not in output and time.monotonic() < deadline:
-        ready, _, _ = select.select([master], [], [], 0.1)
-        if ready:
-            output += os.read(master, 65536)
+    for chunk in terminal_output(master):
+        output += chunk
+        if b"interrupt-ready" in output:
+            break
     assert b"interrupt-ready" in output, output
     os.write(master, b"\x03")
-    assert proc.wait(timeout=3) in (130, -signal.SIGINT), output
+    assert proc.wait() in (130, -signal.SIGINT), output
 finally:
     if proc.poll() is None:
         proc.kill()
@@ -504,7 +490,7 @@ try:
 finally:
     for service in services:
         service.terminate()
-        service.wait(timeout=5)
+        service.wait()
 assert not list(Path("/tmp").glob("*-dbus-proxy.*"))
 print("passed: session bus allowlist", flush=True)
 
@@ -519,9 +505,8 @@ with open("/home/tester/Unrelated/secret", "rb") as secret:
 assert result.returncode == 0, result.stderr
 print("passed: inherited descriptors closed", flush=True)
 
-subprocess.run([sys.executable, "@accountTests@", wrapper], check=True, timeout=60)
-# The metadata suite starts many sandboxes. Allow time for concurrent CI builds.
-subprocess.run([sys.executable, "@metadataTests@", wrapper], check=True, timeout=300)
-subprocess.run([sys.executable, "@direnvTests@", wrapper], check=True, timeout=120)
-subprocess.run([sys.executable, "@dockerTests@", wrapper], check=True, timeout=60)
-subprocess.run([sys.executable, "@journalTests@", wrapper], check=True, timeout=60)
+run([sys.executable, "@accountTests@", wrapper], check=True)
+run([sys.executable, "@metadataTests@", wrapper], check=True)
+run([sys.executable, "@direnvTests@", wrapper], check=True)
+run([sys.executable, "@dockerTests@", wrapper], check=True)
+run([sys.executable, "@journalTests@", wrapper], check=True)

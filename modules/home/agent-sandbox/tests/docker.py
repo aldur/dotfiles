@@ -56,7 +56,7 @@ def service(path, reply, rootless=True):
 def launch(options, code, *args, env=None, error=None):
     result = subprocess.run(
         [wrapper, *options, "--", sys.executable, "-c", code, *args],
-        env=base_env | (env or {}), capture_output=True, text=True, timeout=15,
+        env=base_env | (env or {}), capture_output=True, text=True,
     )
     if error is None:
         assert result.returncode == 0, (options, result.stderr)

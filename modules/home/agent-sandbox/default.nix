@@ -58,7 +58,9 @@ in
     type = lib.types.package;
     readOnly = true;
     internal = true;
-    default = package;
+    default = package // {
+      clients = lib.mapAttrs (_: launcher: launcher.client) config.programs.agent-sandbox.launchers;
+    };
     description = "Shared sandbox command, including the enabled agents' mount profiles.";
   };
 

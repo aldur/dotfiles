@@ -1,5 +1,6 @@
 """Exercise private networking against local fixtures in a disposable VM."""
 
+import faulthandler
 import http.client
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,8 +12,9 @@ import socket
 from socketserver import UnixStreamServer
 import subprocess
 import sys
-from threading import Thread
+from threading import Barrier, Thread
 import time
+from unittest.mock import patch
 from urllib.request import urlopen
 
 
@@ -26,7 +28,25 @@ def wait_for(predicate):
 
 
 def check_resolver(path):
-    resolver = runpy.run_path(path)["resolver"]
+    network = runpy.run_path(path)
+    resolver = network["resolver"]
+    lookups = Barrier(2, timeout=5)
+
+    def lookup(name, port, *, type):
+        lookups.wait()
+        return [(socket.AF_INET, type, 6, "", ("10.1.2.3", port))]
+
+    with patch.object(socket, "getaddrinfo", side_effect=lookup) as resolve:
+        _, hosts = network["endpoints"](["one.test", "one.test", "two.test"])
+        assert hosts == "10.1.2.3 one.test\n10.1.2.3 two.test\n"
+        assert resolve.call_count == 2
+    with patch.object(socket, "getaddrinfo", side_effect=socket.gaierror()):
+        try:
+            network["endpoints"](["missing.test", "other.test"], explicit=True)
+        except SystemExit as error:
+            assert "cannot resolve --allow-host" in str(error)
+        else:
+            raise AssertionError("unresolved explicit host was accepted")
     text, args = resolver(
         "search fixture.test\n"
         "nameserver 127.0.0.53\n"
@@ -87,12 +107,12 @@ def inside():
     connection.request("GET", "/info")
     assert "name=rootless" in json.loads(connection.getresponse().read())["SecurityOptions"]
     connection.close()
-    Path("ready").write_text(os.readlink("/proc/self/ns/net"))
     if "hang" in sys.argv:
-        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], start_new_session=True)
-        while True:
-            time.sleep(1)
-    wait_for(lambda: Path("finish").exists())
+        subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()"], start_new_session=True)
+    print(os.readlink("/proc/self/ns/net"), flush=True)
+    if "hang" in sys.argv:
+        signal.pause()
+    assert sys.stdin.readline() == "finish\n"
     raise SystemExit(23)
 
 
@@ -130,6 +150,66 @@ def descendants(pid):
         result.add(child)
         result.update(descendants(child))
     return result
+
+
+def store(wrapper):
+    with socket.socket(socket.AF_UNIX) as daemon:
+        daemon.bind("/nix/var/nix/daemon-socket/socket")
+        checkout = Path("/home/tester/check")
+        sandbox = [wrapper, "--workspace"]
+        assert Path("/nix/var/nix/daemon-socket/socket").is_socket()
+        def local(*args, workspace=checkout):
+            return subprocess.check_output([*sandbox, workspace, "--", *args],
+                                           text=True).strip()
+        assert local("sh", "-ec", 'test ! -e /nix/var/nix/daemon-socket/socket; echo "$NIX_REMOTE"') == "unix:///run/agent-nix.sock"
+        assert not Path("/home/tester/.cache/nix/agent-sandbox").exists()
+        assert json.loads(local("nix", "store", "info", "--json"))["trusted"] is False
+        existing = str(Path(sys.executable).resolve().parents[1])
+        assert local("nix", "path-info", "--offline", existing) == existing
+        expr = """derivation { name = "agent-local"; system = builtins.currentSystem;
+                  requiredSystemFeatures = [ "nixos-test" "big-parallel" ];
+                  builder = "/bin/sh"; args = [ "-ec" "
+                    test ! -e /home/tester/check
+                    test ! -e /run/agent-nix.sock
+                    test ! -e /etc/nix/nix.conf
+                    test ! -e /build-store
+                    echo private-$RANDOM$RANDOM$RANDOM > $out
+                  " ]; }"""
+        (checkout / "flake.nix").write_text(
+            '{ outputs = { self }: { packages.${builtins.currentSystem}.default = ' + expr + '; }; }'
+        )
+        for args in (["init", "-q"], ["add", "flake.nix"],
+                     ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"]):
+            subprocess.run(["git", *args], cwd=checkout, check=True)
+        # A new random value distinguishes a rebuild from reuse of the same store path.
+        build = ["sh", "-ec", 'out=$(nix build --offline --impure --no-link --print-out-paths "$@"); cat "$out"', "test"]
+        with subprocess.Popen([*sandbox, checkout, "--", *build, "."],
+                              text=True, stdout=subprocess.PIPE) as peer:
+            output, value = local("sh", "-ec", 'out=$(nix build --offline --impure --print-out-paths .); '
+                                  'test ! -e /build-store; '
+                                  'if touch /nix/store/agent-marker; then exit 1; fi; '
+                                  'mkdir new; if mkdir new/.git; then exit 1; fi; echo "$out"; cat result').splitlines()
+            assert value.startswith("private-")
+            assert peer.communicate()[0].strip() == value and peer.returncode == 0
+        assert (checkout / "result").readlink() == Path(output)
+        (checkout / "result").unlink()
+        assert output.startswith("/nix/store/") and not Path(output).exists()
+        local("test", "!", "-e", output)
+        assert local(*build, ".") == value
+        other = Path("/home/tester/other")
+        other.mkdir()
+        # A second workspace can reuse the output without a builder or network.
+        assert local("sh", "-ec", 'nix build --option substitute true --builders "" -j0 --no-link --impure --expr "$2"; '
+                     'cat "$1"', "test", output, expr, workspace=other) == value
+        assert subprocess.check_output([*sandbox, other, "--rw", checkout, "--", *build, "--expr", expr],
+                                        text=True).strip() == value
+        cache = Path("/home/tester/.cache/nix/agent-sandbox")
+        assert (cache / output.lstrip("/")).read_text().strip() == value
+        for grant in ("--ro", "--rw"):
+            refused = subprocess.run([*sandbox, checkout, grant, str(cache), "--", "true"],
+                                      text=True, capture_output=True)
+            assert refused.returncode and "cannot grant the agent Nix store" in refused.stderr
+    print("passed: on-demand untrusted Nix daemon, concurrent builds and offline reuse")
 
 
 def main():
@@ -193,7 +273,7 @@ def main():
     def launch(work, *args):
         process = subprocess.Popen([wrapper, "--docker", "--profile", "hooks", "--workspace", str(work),
                                     "--", sys.executable, __file__, "inside", *args],
-                                   env=env, preexec_fn=user, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                   env=env, preexec_fn=user, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         processes.append(process)
         return process
 
@@ -229,7 +309,7 @@ def main():
               outputHash = builtins.hashString "sha256" "peer"; outputHashAlgo = "sha256";
             }}"""
             result = subprocess.run(["nix-build", "--no-out-link", "-E", expr], env=env,
-                                    preexec_fn=user, capture_output=True, text=True, timeout=20)
+                                    preexec_fn=user, capture_output=True, text=True)
             if allowed:
                 assert result.returncode == 0, result.stderr
                 assert Path(result.stdout.strip()).read_text() == "peer"
@@ -244,88 +324,45 @@ def main():
         fetch("local", "192.0.2.1", False, 18080)
         fetch("public-restart", "fixture.test", True)
 
-        # Reuse the VM store without exposing the daemon or publishing outputs.
-        checkout = Path("/home/tester/check")
-        sandbox = [wrapper, "--network", "private", "--profile", "offline", "--workspace"]
-        assert Path("/nix/var/nix/daemon-socket/socket").is_socket()
-        def local(*args, workspace=checkout):
-            return subprocess.check_output([*sandbox, workspace, "--", *args], env=env, preexec_fn=user,
-                                           text=True, timeout=30).strip()
-        assert local("sh", "-ec", 'test ! -e /nix/var/nix/daemon-socket/socket; echo "$NIX_REMOTE"') == "unix:///run/agent-nix.sock"
-        assert json.loads(local("nix", "store", "info", "--json"))["trusted"] is False
-        existing = str(Path(sys.executable).resolve().parents[1])
-        assert local("nix", "path-info", "--offline", existing) == existing
-        expr = """derivation { name = "agent-local"; system = builtins.currentSystem;
-                  requiredSystemFeatures = [ "nixos-test" "big-parallel" ];
-                  builder = "/bin/sh"; args = [ "-ec" "
-                    test ! -e /home/tester/check
-                    test ! -e /run/agent-nix.sock
-                    test ! -e /etc/nix/nix.conf
-                    test ! -e /build-store
-                    echo private-$RANDOM$RANDOM$RANDOM > $out
-                  " ]; }"""
-        (checkout / "flake.nix").write_text(
-            '{ outputs = { self }: { packages.${builtins.currentSystem}.default = ' + expr + '; }; }'
-        )
-        for args in (["init", "-q"], ["add", "flake.nix"],
-                     ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"]):
-            subprocess.run(["git", *args], cwd=checkout, env=env, preexec_fn=user, check=True)
-        # A new random value distinguishes a rebuild from reuse of the same store path.
-        build = ["sh", "-ec", 'out=$(nix build --offline --impure --no-link --print-out-paths "$@"); cat "$out"', "test"]
-        with subprocess.Popen([*sandbox, checkout, "--", *build, "."], env=env, preexec_fn=user,
-                              text=True, stdout=subprocess.PIPE) as peer:
-            output, value = local("sh", "-ec", 'out=$(nix build --offline --impure --print-out-paths .); '
-                                  'test ! -e /build-store; '
-                                  'if touch /nix/store/agent-marker; then exit 1; fi; '
-                                  'mkdir new; if mkdir new/.git; then exit 1; fi; echo "$out"; cat result').splitlines()
-            assert value.startswith("private-")
-            assert peer.communicate(timeout=30)[0].strip() == value and peer.returncode == 0
-        local(sys.executable, "-c", "import os; os.mkdir('new/sub'); os.rename('new/sub', 'moved')")
-        assert (checkout / "moved").is_dir()
-        assert (checkout / "result").readlink() == Path(output)
-        (checkout / "result").unlink()
-        assert output.startswith("/nix/store/") and not Path(output).exists()
-        local("test", "!", "-e", output)
-        assert local(*build, ".") == value
-        other = Path("/home/tester/other")
-        other.mkdir()
-        os.chown(other, 1000, 100)
-        # A second workspace can reuse the output without a builder or network.
-        assert local("sh", "-ec", 'nix build --option substitute true --builders "" -j0 --no-link --impure --expr "$2"; '
-                     'cat "$1"', "test", output, expr, workspace=other) == value
-        assert subprocess.check_output([*sandbox, other, "--rw", checkout, "--", *build, "--expr", expr],
-                                       env=env, preexec_fn=user, text=True, timeout=30).strip() == value
-        cache = Path("/home/tester/.cache/nix/agent-sandbox")
-        assert (cache / output.lstrip("/")).read_text().strip() == value
-        for grant in ("--ro", "--rw"):
-            refused = subprocess.run([*sandbox, checkout, grant, str(cache), "--", "true"],
-                                     env=env, preexec_fn=user, text=True, capture_output=True, timeout=20)
-            assert refused.returncode and "cannot grant the agent Nix store" in refused.stderr
-        for mode, profile, hostname in [
-            ("private", "codex", "api.openai.com"),
-            ("internet", "offline", "api.openai.com"),
-            ("private", "custom", "custom.test"),
-            ("private", "offline", ""),
-            ("private", "offline", "internal.test"),
-            ("internet", "offline", "internal.test"),
+        for mode, profile, hosts, grant in [
+            ("private", "offline", [], []),
+            ("private", "codex", ["api.openai.com"], []),
+            ("internet", "offline", ["api.openai.com"], []),
+            ("private", "custom", ["custom.test"], ["internal.test"]),
+            ("internet", "offline", [], ["internal.test"]),
         ]:
-            extra = ["--allow-host", hostname] if hostname == "internal.test" else []
+            extra = ["--allow-host", *grant] if grant else []
             subprocess.run([wrapper, "--network", mode, "--profile", profile, *extra, "--workspace",
-                            "/home/tester/check", "--", sys.executable, "-c", """
-from urllib.request import urlopen
+                            "/home/tester/check", "--", sys.executable, "-S", "-c", """
 import socket, sys
-mode, host = sys.argv[1:]
-endpoint = (socket.gethostbyname(host), 443) if host else None
-if host:
+mode, *hosts = sys.argv[1:]
+endpoints = set()
+for host in hosts:
+    from urllib.request import urlopen
+    endpoints.add((socket.gethostbyname(host), 443))
     assert urlopen(f"http://{host}:443/answer", timeout=3).read() == b"peer"
 assert int(open('/proc/self/status').read().split('CapEff:')[1].split()[0], 16) == 0
+if not hosts:
+    import json, os, subprocess
+    os.makedirs("new/sub")
+    os.rename("new/sub", "moved")
+    assert os.path.isdir("moved")
+    with open("new/file", "w") as stream:
+        stream.write("data")
+    os.rename("new/file", "moved/file")
+    os.link("moved/file", "new/link")
+    assert os.path.samefile("moved/file", "new/link")
+    assert open("/etc/resolv.conf").read() == "options timeout:0 attempts:1\\n"
+    info = subprocess.check_output(["nix", "store", "info", "--json"])
+    assert json.loads(info)["trusted"] is False
 for addr in [('10.1.2.3', 443), ('10.1.2.4', 443), ('10.1.2.3', 18080),
              ('192.0.2.3', 443), ('192.0.2.2', 443), ('192.0.2.2', 18080)]:
     with socket.socket() as sock:
         sock.settimeout(2)
-        allowed = addr == endpoint or (mode == 'internet' and addr[0].startswith('192.0.2.'))
+        allowed = addr in endpoints or (mode == 'internet' and addr[0].startswith('192.0.2.'))
         assert (sock.connect_ex(addr) == 0) == allowed, addr
-""", mode, hostname], env=env, preexec_fn=user, check=True, timeout=20)
+""", mode, *hosts, *grant],
+                           env=env, preexec_fn=user, check=True)
         for number, stop in enumerate((None, signal.SIGTERM, signal.SIGKILL)):
             if number == 1:
                 # The first server has no listener. The peer is the backup.
@@ -338,16 +375,8 @@ for addr in [('10.1.2.3', 443), ('10.1.2.4', 443), ('10.1.2.3', 18080),
             work.mkdir()
             os.chown(work, 1000, 100)
             process = launch(work, *(["hang"] if stop else []))
-            def ready():
-                if process.poll() is not None:
-                    raise AssertionError(process.communicate())
-                return (work / "ready").exists()
-            try:
-                wait_for(ready)
-            except AssertionError:
-                process.terminate()
-                raise AssertionError(process.communicate(timeout=30))
-            assert (work / "ready").read_text() != os.readlink("/proc/self/ns/net")
+            namespace = process.stdout.readline().strip()
+            assert namespace.startswith("net:[") and namespace != os.readlink("/proc/self/ns/net"), namespace
             try:
                 socket.create_connection(("127.0.0.1", 18081), timeout=1)
             except OSError:
@@ -358,18 +387,16 @@ for addr in [('10.1.2.3', 443), ('10.1.2.4', 443), ('10.1.2.3', 18080),
             assert pids
             if stop:
                 process.send_signal(stop)
-            else:
-                (work / "finish").touch()
-            stdout, stderr = process.communicate(timeout=30)
+            stdout, _ = process.communicate(None if stop else "finish\n")
             if not stop:
-                assert process.returncode == 23, (process.returncode, stdout, stderr)
+                assert process.returncode == 23, (process.returncode, stdout)
             wait_for(lambda: all(not Path(f"/proc/{pid}").exists() for pid in pids))
             assert not list(Path("/tmp").glob("agent-sandbox-network-*"))
         assert len(Activity.events) == 3, Activity.events
         result = subprocess.run([wrapper, "--network", "host", "--profile", "hooks", "--workspace",
                                  str(work), "--", sys.executable, "-c",
                                  "import socket; socket.create_connection(('127.0.0.1',18080),timeout=1)"],
-                                env=env, preexec_fn=user, capture_output=True, timeout=15)
+                                env=env, preexec_fn=user, capture_output=True)
         assert result.returncode == 0, result.stderr
         print("passed: DNS fallback, outbound access, port isolation, Unix activity socket, rootless Docker, exit status and cleanup")
     finally:
@@ -383,7 +410,10 @@ for addr in [('10.1.2.3', 443), ('10.1.2.4', 443), ('10.1.2.3', 18080),
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["inside"]:
+    if sys.argv[1:2] == ["store"]:
+        faulthandler.dump_traceback_later(300, exit=True)
+        store(sys.argv[2])
+    elif sys.argv[1:2] == ["inside"]:
         inside()
     elif sys.argv[1:2] == ["docker"]:
         with UnixStreamServer(os.environ["XDG_RUNTIME_DIR"] + "/docker.sock", Docker) as server:

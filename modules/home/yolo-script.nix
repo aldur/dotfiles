@@ -175,13 +175,28 @@ pkgs.writeArgcApplication {
                 ${pkgs.coreutils}/bin/install -d -m 700 "$state"
                 exec ${pkgs.nix}/bin/nix build --refresh --impure --print-out-paths --out-link "$link" --file ${updater}
               fi
-              client_bin=${lib.getBin client}/bin
-              candidate=$(${pkgs.coreutils}/bin/readlink "$link" || true)
-              if [[ "$candidate" =~ ^/nix/store/[a-z0-9]{32}-${lib.getName client}-([0-9.]+)$ ]] &&
-                 [[ -x "$candidate/bin/${agent}" ]] &&
-                 printf '%s\n' '${lib.getVersion client}' "''${BASH_REMATCH[1]}" | ${pkgs.coreutils}/bin/sort -VCu; then
-                client_bin="$candidate/bin"
-              fi
+              client_bin=
+              select_client() {
+                local name=$1 package=$2 version=$3 fallback=$4 candidate
+                candidate=$(${pkgs.coreutils}/bin/readlink "$state/$name" || true)
+                if [[ "$candidate" =~ ^/nix/store/[a-z0-9]{32}-"$package"-([0-9]+[.][0-9]+[.][0-9]+)$ ]] &&
+                   [[ -x "$candidate/bin/$name" ]] &&
+                   printf '%s\n' "$version" "''${BASH_REMATCH[1]}" | ${pkgs.coreutils}/bin/sort -VCu; then
+                  client_bin="$candidate/bin:$client_bin"
+                elif [ -n "$fallback" ]; then
+                  client_bin="$fallback:$client_bin"
+                fi
+              }
+              for profile in "''${argc_profile[@]}"; do
+                case "$profile" in
+                  ${lib.concatStringsSep "\n" (
+                    lib.mapAttrsToList (name: other: ''
+                      ${name}) select_client ${name} ${lib.getName other} ${lib.getVersion other} "" ;;
+                    '') (builtins.removeAttrs (sandboxPackage.clients or { }) [ agent ])
+                  )}
+                esac
+              done
+              select_client ${agent} ${lib.getName client} ${lib.getVersion client} ${lib.getBin client}/bin
             ''
         }
         sandbox=(${lib.getExe sandboxPackage} "''${sandbox_args[@]}")
@@ -190,7 +205,7 @@ pkgs.writeArgcApplication {
         fi
         sandbox+=(--)
         ${lib.optionalString (client != null) ''
-          sandbox+=(${pkgs.coreutils}/bin/env "PATH=$client_bin:$PATH")
+          sandbox+=(${pkgs.coreutils}/bin/env "PATH=$client_bin$PATH")
         ''}
     ''}fi
     ${lib.optionalString (client != null) ''export PATH="$PATH:${lib.getBin client}/bin"''}

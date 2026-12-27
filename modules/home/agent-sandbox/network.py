@@ -1,10 +1,12 @@
 """Supervise pasta and provide DNS inside its network namespace."""
 
 import argparse
+from contextlib import ExitStack
 import ctypes
 import ipaddress
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import subprocess
@@ -44,14 +46,24 @@ def resolver(text):
 def endpoints(names, *, explicit=False):
     hosts = []
     addresses = {4: set(), 6: set()}
-    for name in names:
+
+    def resolve(name):
         try:
-            records = socket.getaddrinfo(name, 443, type=socket.SOCK_STREAM)
+            return socket.getaddrinfo(name, 443, type=socket.SOCK_STREAM)
         except socket.gaierror:
             if explicit:
                 raise SystemExit("agent-sandbox: cannot resolve --allow-host")
             print(f"agent-sandbox: cannot resolve {name}", file=sys.stderr)
-            continue
+            return []
+
+    names = list(dict.fromkeys(names))
+    if len(names) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = pool.map(resolve, names)
+    else:
+        results = map(resolve, names)
+    for name, records in zip(names, results, strict=True):
         for *_, address in records:
             ip = ipaddress.ip_address(address[0])
             if explicit and (ip.is_loopback or ip.is_link_local or ip.is_multicast
@@ -59,7 +71,7 @@ def endpoints(names, *, explicit=False):
                 raise SystemExit("agent-sandbox: invalid --allow-host address")
             addresses[ip.version].add(str(ip))
             hosts.append(f"{ip} {name}\n")
-    return addresses, "".join(hosts)
+    return addresses, "".join(dict.fromkeys(hosts))
 
 
 def allow_https(addresses):
@@ -112,9 +124,9 @@ def children():
 def cleanup():
     # Reap descendants too, including helpers left by a failed setup.
     deadline = time.monotonic() + 3
-    while children():
+    while pending := children():
         signum = signal.SIGTERM if time.monotonic() < deadline else signal.SIGKILL
-        for pid in children():
+        for pid in pending:
             try:
                 os.kill(pid, signum)
             except ProcessLookupError:
@@ -185,10 +197,11 @@ def main():
         addresses = None
         extra, pinned = endpoints(options.extra_host, explicit=True)
         if options.internet:
-            entries = Path("/etc/hosts").read_text() if pinned else ""
+            hosts = Path("/etc/hosts")
+            entries = hosts.read_text() if pinned and hosts.exists() else ""
             text, dns = resolver(host.read_text() if host.exists() else "")
         else:
-            addresses, entries = endpoints(options.allow_host)
+            addresses, entries = endpoints(name for name in options.allow_host if name not in options.extra_host)
             entries = "127.0.0.1 localhost\n::1 localhost\n" + entries
             text, dns = "", []
         if entries or pinned:
@@ -230,16 +243,24 @@ def main():
             ])
             wait_file(directory / "pasta.pid", [process, pasta])
             (directory / "go").touch()
-            while process.poll() is None:
-                if pasta.poll() is not None:
-                    # pasta can exit before bubblewrap reports the launcher's status.
-                    if pasta.returncode == 0:
-                        try:
-                            os.kill(pid, 0)
-                        except ProcessLookupError:
-                            break
+            # Sleep until either child exits. An interactive session can last days.
+            with ExitStack() as stack:
+                poll = select.poll()
+                for child in (process, pasta):
+                    fd = os.pidfd_open(child.pid)
+                    stack.callback(os.close, fd)
+                    poll.register(fd, select.POLLIN)
+                poll.poll()
+            if process.poll() is None:
+                # pasta can exit before bubblewrap reports the launcher's status.
+                if pasta.poll() != 0:
                     raise RuntimeError("private network helper stopped")
-                time.sleep(0.02)
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    raise RuntimeError("private network helper stopped")
             result = process.wait()
             return result if result >= 0 else 128 - result
         finally:

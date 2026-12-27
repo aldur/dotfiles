@@ -9,7 +9,7 @@ import sys
 
 
 def run(*args, **kwargs):
-    return subprocess.run(args, check=True, timeout=15, **kwargs)
+    return subprocess.run(args, check=True, **kwargs)
 
 
 # Syd hides the supervisor's environment.
@@ -97,7 +97,7 @@ for _ in range(4):
 os.kill(os.getpid(), signal.SIGKILL)
 """
 for _ in range(5):
-    result = subprocess.run([sys.executable, "-c", crash], timeout=15)
+    result = subprocess.run([sys.executable, "-c", crash])
     assert result.returncode == -signal.SIGKILL, result
 try:
     run(sys.executable, "-V")

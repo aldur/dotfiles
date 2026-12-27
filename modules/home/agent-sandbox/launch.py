@@ -9,6 +9,7 @@ import http.client
 import json
 import os
 import resource
+import select
 from pathlib import Path
 import shutil
 import signal
@@ -344,6 +345,13 @@ class Policy:
         login = directory(path / ".sandbox-auth") if os.statvfs(path).f_flag & os.ST_RDONLY else path
         credentials(login, private, AUTH[kind], resources)
         mounts = self.bind(private, path, readonly=False)
+        if kind == "codex":
+            cache = directory(login / ".sandbox-models") / key
+            os.close(os.open(cache, os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
+            mounts += self.bind(cache, path / "models_cache.json", readonly=False)
+            info = os.fstat(self.fds[-1])
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+                fail(f"unsafe model cache: {cache}")
         if kind == "pi" and not self.git_write:
             mounts += self.bind(directory(scratch / "pi-git"), path / ".git")
         for name in HISTORY[kind]:
@@ -384,6 +392,8 @@ class Policy:
         # authority for further instruction-file symlinks.
         admitted_roots = tuple(root for root, _ in (*writable, *readonly))
         git = () if self.git_write else (".git",)
+        metadata_names = {".git", *self.controls}
+        pi_roots = {str(root) for root, _ in pi_state}
         protected = set()
         git_dirs = set()
         hardlinks = {}
@@ -470,9 +480,11 @@ class Policy:
             for directory_name, dirs, files in os.walk(
                 source, followlinks=False, onerror=lambda error: walk_error(error, source)
             ):
-                parent = Path(directory_name)
-                if (parent, parent) in pi_state:
+                if directory_name in pi_roots:
                     dirs.clear()
+                    continue
+                ordinary = metadata_names.isdisjoint(dirs) and metadata_names.isdisjoint(files)
+                if ordinary and not direnv_stats and directory_name != str(source):
                     continue
                 try:
                     info = os.stat(directory_name)
@@ -482,6 +494,9 @@ class Policy:
                     continue
                 if any(os.path.samestat(info, root) for root in direnv_stats):
                     fail(f"writable grant includes host direnv state: {destination}")
+                if ordinary:
+                    continue
+                parent = Path(directory_name)
                 if parent != source and (".git" in dirs or ".git" in files):
                     # The repository mount alone does not pin its ancestors.
                     pinned = parent.parent
@@ -496,7 +511,8 @@ class Policy:
                     if name in dirs or name in files:
                         protect(parent / name)
                 if ".git" in dirs or ".git" in files:
-                    git_pointer(parent / ".git")
+                    if self.git_write:
+                        git_pointer(parent / ".git")
                     if parent != source:
                         for name in self.controls:
                             protect(parent / name, reserve=True)
@@ -608,7 +624,7 @@ class Policy:
             os.close(fd)
 
 
-def start_daemon(resources, options, mounts, root, system, build_store):
+def start_daemon(resources, options, mounts, root, system, build_store, listener):
     # The daemon and agent have separate roots and PID namespaces. Only
     # the daemon can write the overlay. It cannot see the workspace.
     # Nix locks outputs in the shared store across concurrent launches.
@@ -616,10 +632,19 @@ def start_daemon(resources, options, mounts, root, system, build_store):
     builder = []
     if not options.store_seed:
         builder = ["--bind", directory(build_store), "/build-store"]
-    address = root / "socket"
-    with socket.socket(socket.AF_UNIX) as listener:
-        listener.bind(str(address))
-        listener.listen()
+    with listener:
+        seed = options.store_seed.resolve(strict=True) if options.store_seed else Path("/")
+        state = directory(root / "state")
+        db = directory(state / "db")
+        source = seed / "nix/var/nix/db"
+        # Take a consistent snapshot, including committed WAL pages.
+        import sqlite3
+        uri = (source / "db.sqlite").as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as host:
+            with closing(sqlite3.connect(db / "db.sqlite")) as local:
+                host.backup(local)
+        (db / "schema").write_bytes((source / "schema").read_bytes())
+
         # Bubblewrap consumes its filter. Open an independent file description.
         with open("/proc/self/fd/3", "rb") as seccomp:
             command = [
@@ -647,7 +672,7 @@ def start_daemon(resources, options, mounts, root, system, build_store):
 extra-substituters = $store&priority=1&trusted=true"
                 fi
                 export LISTEN_PID=$$ LISTEN_FDS=1
-                exec "$1" --quiet daemon --force-untrusted 3<&"$2"
+                exec "$1" --quiet @trustArgs@ daemon --force-untrusted 3<&"$2"
                 """,
                 "agent-nix", options.nix, str(listener.fileno()), Path(options.store_shell).parents[1],
             ]
@@ -658,11 +683,6 @@ extra-substituters = $store&priority=1&trusted=true"
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             ))
             resources.callback(daemon.terminate)
-    return [
-        "--ro-bind", str(root / "store"), "/nix/store",
-        "--ro-bind", str(address), "/run/agent-nix.sock",
-        "--ro-bind", str(root / "nix.conf"), "/etc/nix/nix.conf",
-    ]
 
 
 def main(resources):
@@ -732,7 +752,15 @@ def main(resources):
             *private("cache", options.home / ".cache"),
         ]
         system = []
-        network = {Path("/etc/hosts"): options.hosts, Path("/etc/resolv.conf"): options.resolv_conf}
+        resolver = Path("/etc/resolv.conf")
+        config = options.resolv_conf
+        # An empty resolver makes musl wait for a DNS server on loopback.
+        if (config and not config.stat().st_size) or (
+            not config and ("--unshare-net" in mounts or resolver not in options.system)
+        ):
+            config = scratch / "resolv.conf"
+            config.write_text("options timeout:0 attempts:1\n")
+        network = {Path("/etc/hosts"): options.hosts, resolver: config}
         for path in options.system:
             if network.get(path):
                 continue
@@ -748,21 +776,10 @@ def main(resources):
                 system += ["--ro-bind", str(source), str(path)]
         index = mounts.index("--sandbox-system")
         mounts[index:index + 1] = system
-        writable = [policy.grant(path) for path in options.writable]
-        readonly = [policy.grant(path) for path in options.readonly]
+        writable = [policy.grant(path) for path in dict.fromkeys(options.writable)]
+        readonly = [policy.grant(path) for path in dict.fromkeys(options.readonly)]
         if options.store_shell:
             root = directory(scratch / "nix")
-            seed = options.store_seed.resolve(strict=True) if options.store_seed else Path("/")
-            state = directory(root / "state")
-            db = directory(state / "db")
-            source = seed / "nix/var/nix/db"
-            # Take a consistent snapshot, including committed WAL pages.
-            import sqlite3
-            uri = (source / "db.sqlite").as_uri() + "?mode=ro"
-            with closing(sqlite3.connect(uri, uri=True)) as host:
-                with closing(sqlite3.connect(db / "db.sqlite")) as local:
-                    host.backup(local)
-            (db / "schema").write_bytes((source / "schema").read_bytes())
             config = root / "nix.conf"
             config.write_text(
                 "experimental-features = nix-command flakes\n"
@@ -778,7 +795,14 @@ def main(resources):
                 "max-jobs = auto\n"
             )
             index = mounts.index("--sandbox-store")
-            mounts[index:index + 1] = start_daemon(resources, options, mounts, root, system, policy.build_store)
+            listener = resources.enter_context(socket.socket(socket.AF_UNIX))
+            listener.bind(str(root / "socket"))
+            listener.listen()
+            mounts[index:index + 1] = [
+                "--ro-bind", str(root / "store"), "/nix/store",
+                "--ro-bind", str(root / "socket"), "/run/agent-nix.sock",
+                "--ro-bind", str(config), "/etc/nix/nix.conf",
+            ]
         grants = []
         pinned = []
         key = hashlib.sha256(os.fsencode(writable[0][0])).hexdigest()
@@ -843,6 +867,19 @@ def main(resources):
             mounts += ["--setenv", "SYD_LOG_FD", str(log.fileno())]
             fds.append(log.fileno())
         process = subprocess.Popen(mounts + protections + hides + child, env={}, pass_fds=fds)
+        if options.store_shell:
+            # Snapshot the database only when a client connects. Keep the
+            # connection in the socket queue until Nix takes the listener.
+            poll = select.poll()
+            poll.register(listener, select.POLLIN)
+            pidfd = os.pidfd_open(process.pid)
+            try:
+                poll.register(pidfd, select.POLLIN)
+                ready = dict(poll.poll())
+            finally:
+                os.close(pidfd)
+            if pidfd not in ready:
+                start_daemon(resources, options, mounts, root, system, policy.build_store, listener)
         result = process.wait()
         if result and log is not None:
             log.seek(0)

@@ -23,7 +23,7 @@ data = Path(env["XDG_DATA_HOME"]) / "direnv"
 
 
 def run(args, *, cwd, environ=env, check=True):
-    result = subprocess.run(args, cwd=cwd, env=environ, capture_output=True, text=True, timeout=20)
+    result = subprocess.run(args, cwd=cwd, env=environ, capture_output=True, text=True)
     if check and result.returncode:
         raise AssertionError(result.stdout + result.stderr)
     return result
