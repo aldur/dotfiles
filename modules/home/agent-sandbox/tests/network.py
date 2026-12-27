@@ -328,8 +328,8 @@ def store(wrapper):
 
 
 def main():
-    wrapper = sys.argv[1]
-    check_resolver(sys.argv[2])
+    wrapper, network, wget, codex_sandbox = sys.argv[1:]
+    check_resolver(network)
     def command(*args):
         subprocess.run(args, check=True)
 
@@ -440,15 +440,15 @@ def main():
         fetch("local", "192.0.2.1", False, 18080)
         fetch("public-restart", "fixture.test", True)
 
-        for mode, profile, hosts, grant in [
-            ("private", "offline", [], []),
-            ("private", "codex", ["api.openai.com"], []),
-            ("internet", "offline", ["api.openai.com"], []),
-            ("private", "custom", ["custom.test"], ["internal.test"]),
-            ("internet", "offline", [], ["internal.test"]),
+        for sandbox, mode, profile, hosts, grant in [
+            (wrapper, "private", "offline", [], []),
+            (wrapper, "private", "codex", ["api.openai.com"], []),
+            (wrapper, "internet", "offline", ["api.openai.com"], []),
+            (codex_sandbox, "private", "codex", ["custom.test"], ["internal.test"]),
+            (wrapper, "internet", "offline", [], ["internal.test"]),
         ]:
             extra = ["--allow-host", *grant] if grant else []
-            subprocess.run([wrapper, "--network", mode, "--profile", profile, *extra, "--workspace",
+            subprocess.run([sandbox, "--network", mode, "--profile", profile, *extra, "--workspace",
                             "/home/tester/check", "--", sys.executable, "-S", "-c", """
 import socket, sys
 mode, *hosts = sys.argv[1:]
@@ -519,7 +519,7 @@ with socket.socket(type=socket.SOCK_DGRAM) as sock:
     sock.bind(("0.0.0.0", 0))
     assert sock.getsockname()[0] == "127.0.0.1"
 assert subprocess.check_output([sys.argv[1], "-qO-", "http://chatgpt.com:443/answer"]) == b"peer"
-""", sys.argv[3]], env=env, preexec_fn=user, check=True)
+""", wget], env=env, preexec_fn=user, check=True)
         print("passed: DNS fallback, outbound access, port isolation, Unix activity socket, rootless Docker, exit status and cleanup")
     finally:
         for process in reversed(processes):

@@ -21,24 +21,11 @@ let
     };
   home = mkHome { hooks.Stop = [ { hooks = [ { command = "declared"; } ]; } ]; };
   activation = activate home;
-  # Execute the real settings and file-linking steps in Home Manager's order.
-  # A small generation fixture avoids activating unrelated services/packages.
-  activate =
-    home:
-    pkgs.writeShellScript "claude-activation-test" ''
-      set -e
-      ${home.config.lib.bash.initHomeManagerLib}
-      ${pkgs.lib.concatMapStringsSep "\n" (entry: entry.data) (
-        builtins.filter (
-          entry:
-          builtins.elem entry.name [
-            "checkLinkTargets"
-            "claudeSettings"
-            "linkGeneration"
-          ]
-        ) (inputs.home-manager.lib.hm.dag.topoSort home.config.home.activation).result
-      )}
-    '';
+  activate = home: import ../../tests/activation.nix { inherit pkgs inputs; } home [
+    "checkLinkTargets"
+    "claudeSettings"
+    "linkGeneration"
+  ];
 in
 pkgs.runCommand "claude-state-test" { nativeBuildInputs = [ pkgs.gettext ]; } ''
   ${pkgs.python3}/bin/python3 ${./claude-state.py} ${../claude-state.py} ${pkgs.jq}/bin/jq

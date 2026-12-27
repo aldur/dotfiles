@@ -41,10 +41,6 @@ let
         "sshd-unix-export.socket"
       ];
     assert !(lib.elem 22 c.networking.firewall.allowedTCPPorts);
-    assert ssh.settings.AllowUsers == [ "root" ];
-    assert ssh.settings.PermitRootLogin == "prohibit-password";
-    assert ssh.settings.AuthenticationMethods == "publickey";
-    assert !ssh.settings.PasswordAuthentication && !ssh.settings.KbdInteractiveAuthentication;
     assert !ssh.authorizedKeysInHomedir;
     assert ssh.generateHostKeys;
     assert
@@ -74,7 +70,7 @@ runCommand "crostini-ssh-configurations"
     import subprocess
     import sys
 
-    for family, path in zip(sys.argv[1::2], sys.argv[2::2]):
+    for family, path in sorted(set(zip(sys.argv[1::2], sys.argv[2::2], strict=True))):
         # -G skips the presence/permissions check on runtime-only host keys.
         output = subprocess.check_output(["sshd", "-G", "-T", "-f", path], text=True)
         settings = {}

@@ -29,30 +29,7 @@ let
     };
   };
 
-  # Poll rather than sleep: a loaded builder stretches every step, and a
-  # fixed sleep would only trade flakiness for wall-clock.
-  waitFor = what: cond: ''
-    found=
-    for attempt in {1..125}; do
-      if ${cond}; then
-        found=1
-        break
-      fi
-      if (( attempt <= 5 )); then
-        sleep 0.05
-      else
-        sleep 1
-      fi
-    done
-    if [ -z "$found" ]; then
-      echo "timed out waiting for: ${what}"
-      tmux -S "$sock" list-sessions || true
-      tmux -S "$sock" capture-pane -t "$session" -p || true
-      exit 1
-    fi
-  '';
-
-  popupSessions = ''tmux -S "$sock" list-sessions -F '#{session_name}' 2>/dev/null | grep -c '^_lazygit_' || true'';
+  inherit (import ./tmux-popup.nix) setup waitFor;
   clients = ''tmux -S "$sock" list-clients -t "=$session" 2>/dev/null | wc -l'';
 in
 runCommand "lazygit-popup-check"
@@ -64,11 +41,7 @@ runCommand "lazygit-popup-check"
     ];
   }
   ''
-    export HOME=$TMPDIR \
-      XDG_CONFIG_HOME=$TMPDIR/.config \
-      XDG_DATA_HOME=$TMPDIR/.data \
-      XDG_STATE_HOME=$TMPDIR/.state
-    sock=$TMPDIR/tsock
+    ${setup}
 
     repo=$TMPDIR/repo
     git init -q "$repo"
@@ -76,8 +49,7 @@ runCommand "lazygit-popup-check"
       commit -q --allow-empty -m "popup check"
 
     # A session standing in for the window the popup covers, with its pane
-    # in the repo. On a fresh server it gets id $0 — which is what the faked
-    # $TMUX names below.
+    # in the repo. On a fresh server it gets id $0 — as set in open_popup.
     tmux -S "$sock" -f ${config} new-session -d -s outer -x 120 -y 40 -c "$repo" sleep 600
 
     # The pane process starts after new-session returns. Until it has
@@ -87,31 +59,10 @@ runCommand "lazygit-popup-check"
     # can hit that.
     ${waitFor "the outer pane to enter the repo" ''[ "$(tmux -S "$sock" display-message -t '$0' -p '#{pane_current_path}')" = "$repo" ]''}
 
-    # What a real popup inherits: socket, a pid the script never reads,
-    # and the originating session's id.
-    export TMUX="$sock,0,0"
-
-    # Only the final attach can fail in a build without a terminal.
-    open_popup() {
-      local error
-      if error=$(lazygit-popup "$@" 2>&1); then
-        return 0
-      fi
-      if [[ "$error" != "open terminal failed:"* ]]; then
-        echo "$error" >&2
-        return 1
-      fi
-    }
-
     # First summon: creates the session, then fails to attach (no tty).
-    open_popup
+    open_popup lazygit-popup
 
-    session=$(tmux -S "$sock" list-sessions -F '#{session_name}' | grep '^_lazygit_' || true)
-    if [ -z "$session" ]; then
-      echo "no popup session created"
-      tmux -S "$sock" list-sessions
-      exit 1
-    fi
+    session=$(popup_session _lazygit_)
 
     ${waitFor "lazygit to show the repo" ''tmux -S "$sock" capture-pane -t "$session" -p | grep -aq "popup check"''}
 
@@ -129,23 +80,19 @@ runCommand "lazygit-popup-check"
     fi
 
     # Second summon: reattaches to the same session, then fails to attach.
-    open_popup
-    if [ "$(${popupSessions})" -ne 1 ]; then
-      echo "the second summon did not reuse the popup session"
-      tmux -S "$sock" list-sessions
-      exit 1
-    fi
+    open_popup lazygit-popup
+    test "$(popup_session _lazygit_)" = "$session"
 
     tmux -S "$sock" send-keys -t "$session" Q
     ${waitFor "Q to quit lazygit" ''! tmux -S "$sock" has-session -t "=$session" 2>/dev/null''}
 
-    open_popup
+    open_popup lazygit-popup
     test "$(tmux -S "$sock" display -p -t "$session" '#{remain-on-exit}')" = off
     test "$(tmux -S "$sock" display -p -t outer '#{remain-on-exit}')" = failed
     kill -TERM "$(tmux -S "$sock" display -p -t "$session" '#{pane_pid}')"
     ${waitFor "terminated popup to disappear" ''! tmux -S "$sock" has-session -t "=$session" 2>/dev/null''}
 
-    open_popup
+    open_popup lazygit-popup
     tmux -S "$sock" new-session -ds other sleep 600
     tmux -S "$sock" link-window -s outer -t other:3
     tmux -S "$sock" unlink-window -t other:3

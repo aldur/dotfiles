@@ -1,12 +1,8 @@
-{ pkgs, lib }:
+{ pkgs, lib, codexSandbox }:
 let
   sandbox = import ../package.nix { inherit pkgs lib; } {
     enableDbus = false;
     profiles.codex.stateKind = "codex";
-    profiles.custom = {
-      stateKind = "codex";
-      allowedHosts = [ "custom.test" ];
-    };
     profiles.offline = {
       stateKind = "codex";
       allowedHosts = [ ];
@@ -52,6 +48,6 @@ pkgs.testers.runNixOSTest {
     machine.start()
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_unit("register-nix-paths.service")
-    machine.succeed("${pkgs.python3}/bin/python3 ${./network.py} ${lib.getExe sandbox} ${../network.py} ${pkgs.pkgsStatic.busybox}/bin/wget", timeout=600)
+    machine.succeed("${pkgs.python3}/bin/python3 ${./network.py} ${lib.getExe sandbox} ${../network.py} ${pkgs.pkgsStatic.busybox}/bin/wget ${lib.getExe codexSandbox}", timeout=600)
   '';
 }

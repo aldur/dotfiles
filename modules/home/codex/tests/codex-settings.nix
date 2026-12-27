@@ -31,11 +31,6 @@ let
       ${home.home.activation.codexSettings.data}
     '';
 in
-# Exercise the real activation snippets and their generated TOML, so a host
-# setting that evaluates correctly but never reaches config.toml fails here.
-assert crostini.programs.codex.writableSettings.tui.whimsy == false;
-assert !(generic.programs.codex.writableSettings.tui ? whimsy);
-assert !(crostini.programs.codex.writableSettings.tui ? animations);
 pkgs.runCommand "codex-settings-migration" { nativeBuildInputs = [ pkgs.python3 ]; } ''
   python3 ${./codex-settings.py} ${activation crostini} ${activation generic}
   touch "$out"

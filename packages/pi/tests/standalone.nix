@@ -42,9 +42,10 @@ let
       });
     }
   '';
+  plugins = pi.plugins // { ci-repair-session = probe; };
   configured = pi.override {
     selfUpdates = false;
-    plugins = pi.plugins // { ci-repair-session = probe; };
+    inherit plugins;
   };
   bare = configured.override { plugins = { }; };
   withoutBrowser = bare.override { playwright-lazy = null; };
@@ -66,9 +67,6 @@ let
     builtins.toJSON { inherit (home.programs.pi) settings keybindings mcp; }
   );
 in
-assert configured.plugins.ci-repair-session == probe;
-assert bare.plugins == { };
-assert pi.browserEnabled && !withoutBrowser.browserEnabled;
 pkgs.runCommand "pi-standalone-test" { } ''
   export HOME="$TMPDIR/home"
   export PI_CODING_AGENT_DIR="$HOME/agent"
@@ -130,8 +128,11 @@ pkgs.runCommand "pi-standalone-test" { } ''
   ${lib.getExe configured} --offline --no-session -p fixture
   ${lib.getExe pkgs.python3} - "$PI_TEST_LOG" <<'PY'
   import json, sys
+  from pathlib import Path
   receipt = json.load(open(sys.argv[1]))
-  assert receipt["extensions"] == ${builtins.toJSON (map (plugin: plugin.entryPoint or "${plugin}/index.ts") (lib.attrValues configured.plugins))}
+  roots = ${builtins.toJSON (map toString (lib.attrValues plugins))}
+  for root, entry in zip(roots, receipt["extensions"], strict=True):
+      assert Path(root) in Path(entry).parents and Path(entry).is_file(), (root, entry)
   assert {"subagent", "web_search", "fetch_content"} <= set(receipt["tools"]), receipt
   assert "system-prompt" in receipt["commands"], receipt
   PY

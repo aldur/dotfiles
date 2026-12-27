@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import os
 import errno
 import faulthandler
@@ -148,10 +149,6 @@ run([
     "for name in ('ca-bundle.crt', 'ca-certificates.crt'))",
 ], check=True)
 
-for args in [[], ["--"], ["--profile", "codex"], ["--profile", "missing", "--", "true"]]:
-    result = run([wrapper, *args], capture_output=True)
-    assert result.returncode != 0, args
-
 for agent in ["claude", "codex"]:
     launch = [wrapper, "--profile", agent]
     for advertised in [True, False]:
@@ -270,28 +267,14 @@ for agent in ["claude", "codex"]:
         result = run([*launch, *args, "--", "true"], capture_output=True)
         assert result.returncode != 0, args
 
-    # Without a usable tun device, a private network fails at once instead of
-    # using the host network.
-    try:
-        os.close(os.open("/dev/net/tun", os.O_RDWR))
-        usable_tun = True
-    except OSError:
-        usable_tun = False
-    if not usable_tun:
-        result = run([*launch, "--network", "private", "--", "true"], capture_output=True, text=True)
-        assert result.returncode != 0
-        assert "/dev/net/tun" in result.stderr
+    # The fixture removed the TUN device after the forwarding checks.
+    result = run([*launch, "--network", "private", "--", "true"], capture_output=True, text=True)
+    assert result.returncode != 0 and "/dev/net/tun" in result.stderr, result
     result = run([*launch, "--network", "invalid", "--", "true"],
                  capture_output=True, text=True)
     assert result.returncode != 0 and "must be private, internet or host" in result.stderr
 
-    help_result = run([wrapper, "--help"], capture_output=True, text=True, check=True)
-    for option in ["--profile", "--workspace", "--ro", "--rw", "--env", "--no-syd", "--git-write", *devices, "--docker", "--journal",
-                   "--hide", "--network"]:
-        assert option in help_result.stdout + help_result.stderr
-
     print(f"passed: {agent} workspace selection and invalid grants", flush=True)
-print("passed: generic command and required command", flush=True)
 
 # The sandbox preserves successful and failed command status and cleans up.
 for code in [0, 23]:
@@ -342,8 +325,6 @@ for code in (0, 23):
 # after start. The child retains the caller's controlling terminal, so it
 # receives SIGWINCH, while dangerous operations on it and the inherited
 # process group remain blocked.
-master, slave = pty.openpty()
-fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 35, 100, 0, 0))
 terminal_program = '''
 import errno, fcntl, os, signal, struct, termios, tty
 assert all(os.isatty(fd) for fd in (0, 1, 2))
@@ -399,14 +380,32 @@ def terminal_output(master):
         yield chunk
 
 
-proc = subprocess.Popen(
-    [wrapper, "--", "@python@", "-c", terminal_program],
-    stdin=slave, stdout=slave, stderr=slave, preexec_fn=controlling_terminal,
-)
-os.close(slave)
-output = b""
-sent = False
-try:
+@contextmanager
+def terminal(program):
+    master, slave = pty.openpty()
+    try:
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 35, 100, 0, 0))
+            proc = subprocess.Popen(
+                [wrapper, "--", "@python@", "-c", program],
+                stdin=slave, stdout=slave, stderr=slave, preexec_fn=controlling_terminal,
+            )
+        finally:
+            os.close(slave)
+        try:
+            yield master, proc
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    finally:
+        os.close(master)
+    assert not list(Path("/tmp").glob("*-dbus-proxy.*"))
+
+
+with terminal(terminal_program) as (master, proc):
+    output = b""
+    sent = False
     for chunk in terminal_output(master):
         output += chunk
         if b"terminal-ready" in output and not sent:
@@ -415,24 +414,13 @@ try:
             sent = True
     assert proc.wait() == 0, output
     assert b"terminal-passed" in output, output
-finally:
-    if proc.poll() is None:
-        proc.kill()
-        proc.wait()
-    os.close(master)
-assert not list(Path("/tmp").glob("*-dbus-proxy.*"))
 print("passed: exit status, shell environment and interactive terminal", flush=True)
 
 # Ctrl-C in a canonical terminal must end the command and its proxy. Do not
 # leave a command waiting after the user exits.
-master, slave = pty.openpty()
-proc = subprocess.Popen(
-    [wrapper, "--", "@python@", "-c", "import signal; print('interrupt-ready', flush=True); signal.pause()"],
-    stdin=slave, stdout=slave, stderr=slave, preexec_fn=controlling_terminal,
-)
-os.close(slave)
-output = b""
-try:
+interrupt = "import signal; print('interrupt-ready', flush=True); signal.pause()"
+with terminal(interrupt) as (master, proc):
+    output = b""
     for chunk in terminal_output(master):
         output += chunk
         if b"interrupt-ready" in output:
@@ -440,12 +428,6 @@ try:
     assert b"interrupt-ready" in output, output
     os.write(master, b"\x03")
     assert proc.wait() in (130, -signal.SIGINT), output
-finally:
-    if proc.poll() is None:
-        proc.kill()
-        proc.wait()
-    os.close(master)
-assert not list(Path("/tmp").glob("*-dbus-proxy.*"))
 print("passed: terminal interrupt and cleanup", flush=True)
 
 # Failure to install the filter must prevent the requested command from

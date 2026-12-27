@@ -158,13 +158,13 @@ in
 assert defaults.programs.aldur.codex.sandbox.network == "internet";
 assert defaults.programs.aldur.claude-code.sandbox.network == "internet";
 assert defaults.programs.aldur.codex.sandbox.allowedHosts == null;
-assert homes.all.programs.aldur.codex.sandbox.allowedHosts == [ "custom.test" ];
 assert !defaults.programs.aldur.codex.sandbox.allowJournal;
 assert !defaults.programs.aldur.claude-code.sandbox.allowJournal;
 assert lib.assertMsg (lib.all lib.id (
   lib.mapAttrsToList check cases
 )) "agent-sandbox package or -yolo script integration failed";
 runCommand "agent-sandbox-modules" {
+  passthru.codexSandbox = homes.codex.programs.agent-sandbox.package;
   passthru.transportManifest = manifest "wrappers";
   passthru.tests.cli = runCommand "agent-yolo-cli" { } (runTests "cli");
 } ''

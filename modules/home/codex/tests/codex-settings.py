@@ -94,11 +94,6 @@ class MigrationTests(unittest.TestCase):
                 self.activate()
                 self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o600)
 
-    def test_migrate_existing_config_without_whimsy(self):
-        self.seed(EXISTING)
-        self.activate()
-        self.assert_preserved()
-
     def test_migrate_explicit_whimsy_true(self):
         self.seed(EXISTING.replace("[tui]\n", "[tui]\nwhimsy = true\n"))
         self.activate()
@@ -108,6 +103,7 @@ class MigrationTests(unittest.TestCase):
         self.seed(EXISTING)
         self.activate(GENERIC_ACTIVATION)
         expected = self.read()
+        self.assertNotIn("whimsy", expected["tui"])
         expected["tui"]["whimsy"] = False
         self.activate()
         self.assertEqual(self.read(), expected)
@@ -122,11 +118,6 @@ class MigrationTests(unittest.TestCase):
         before = self.target.read_bytes()
         self.activate()
         self.assertEqual(self.target.read_bytes(), before)
-
-    def test_generic_host_does_not_introduce_whimsy(self):
-        self.seed(EXISTING)
-        self.activate(GENERIC_ACTIVATION)
-        self.assertNotIn("whimsy", self.read()["tui"])
 
     def test_generic_host_preserves_user_whimsy_choice(self):
         for value in ("true", "false"):

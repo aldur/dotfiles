@@ -33,11 +33,15 @@ async function session(model, mode = "tui") {
 const selected = { provider: "local", id: "a" };
 const initial = { provider: "remote", id: "a" };
 
-test("/new keeps the selected provider and model across extension instances", async () => {
-  const first = await session(selected);
-  first.ctx.thinkingLevel = "high";
+async function newSession(defaultModel, level, mode = "tui") {
+  const first = await session(selected, mode);
+  first.ctx.thinkingLevel = level;
   await first.emit("session_shutdown", "new");
-  const next = await session(initial);
+  return session(defaultModel, mode);
+}
+
+test("/new keeps the selected provider and model across extension instances", async () => {
+  const next = await newSession(initial, "high");
   await next.emit("session_start", "new");
   assert.deepEqual(next.ctx.model, selected);
   assert.equal(next.ctx.thinkingLevel, "high");
@@ -47,29 +51,20 @@ test("/new keeps the selected provider and model across extension instances", as
 });
 
 test("/new keeps thinking off when the model stays the same", async () => {
-  const first = await session(selected);
-  first.ctx.thinkingLevel = "off";
-  await first.emit("session_shutdown", "new");
-  const next = await session(selected);
+  const next = await newSession(selected, "off");
   await next.emit("session_start", "new");
   assert.equal(next.ctx.thinkingLevel, "off");
 });
 
 test("RPC sessions retain Pi's default behavior", async () => {
-  const first = await session(selected, "rpc");
-  first.ctx.thinkingLevel = "high";
-  await first.emit("session_shutdown", "new");
-  const next = await session(initial, "rpc");
+  const next = await newSession(initial, "high", "rpc");
   await next.emit("session_start", "new");
   assert.equal(next.ctx.model, initial);
   assert.equal(next.ctx.thinkingLevel, "medium");
 });
 
 test("/new warns and keeps the default if the previous model is unavailable", async () => {
-  const first = await session(selected);
-  first.ctx.thinkingLevel = "high";
-  await first.emit("session_shutdown", "new");
-  const next = await session(initial);
+  const next = await newSession(initial, "high");
   next.ctx.modelRegistry.find = () => undefined;
   const warnings = [];
   next.ctx.ui = { notify: (message, level) => warnings.push([message, level]) };

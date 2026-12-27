@@ -216,13 +216,20 @@ pkgs.runCommand "agent-sandbox-test"
     echo "tester:x:$uid:$(id -g)::/home/tester:${pkgs.bash}/bin/bash" > "$fixture/passwd"
 
     # writeArgcApplication installs completions from the same option annotations.
-    test -s ${wrapper}/share/bash-completion/completions/agent-sandbox.bash
     test -s ${wrapper}/share/zsh/site-functions/_agent-sandbox
-    test -s ${wrapper}/share/fish/vendor_completions.d/agent-sandbox.fish
 
     # Completion runs outside the script's runtime PATH: argc need not be installed.
     ${pkgs.python3}/bin/python3 - <<'PY'
     import os, subprocess
+    wrapper = "${lib.getExe wrapper}"
+    help_result = subprocess.run([wrapper, "--help"], capture_output=True, text=True, check=True)
+    for option in ["--profile", "--workspace", "--ro", "--rw", "--env", "--no-syd", "--git-write",
+                   "--kvm", "--tun", "--vsock", "--gpu", "--docker", "--journal", "--hide", "--network"]:
+        assert option in help_result.stdout + help_result.stderr, option
+    for args in [[], ["--"], ["--profile", "codex"], ["--profile", "missing", "--", "true"]]:
+        result = subprocess.run([wrapper, *args], capture_output=True)
+        assert result.returncode != 0, args
+
     env = dict(os.environ, PATH='${
       lib.makeBinPath [
         wrapper

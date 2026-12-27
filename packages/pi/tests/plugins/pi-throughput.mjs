@@ -309,26 +309,18 @@ test("live decoding refreshes through pauses and stops refreshing after completi
 
 test("live refresh cannot update an aborted or replaced session", (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
-  for (const event of ["model_select", "session_tree", "session_shutdown", "agent_end"]) {
+  for (const event of ["model_select", "session_tree", "session_shutdown", "agent_end", "abort"]) {
     const h = setup(t);
     h.start();
     h.advance(400);
     h.delta("text_delta", "Hello");
-    h.emit(event);
+    if (event === "abort") h.ctx.signal = AbortSignal.abort();
+    else h.emit(event);
     const count = h.statuses.length;
     h.advance(10000);
     t.mock.timers.tick(10000);
     assert.equal(h.statuses.length, count);
   }
-  const h = setup(t);
-  h.start();
-  h.advance(400);
-  h.delta("text_delta", "Hello");
-  h.ctx.signal = AbortSignal.abort();
-  const count = h.statuses.length;
-  h.advance(10000);
-  t.mock.timers.tick(10000);
-  assert.equal(h.statuses.length, count);
 });
 
 test("Pi's OpenAI adapter sends flags and forwards progress and timing chunks", async (t) => {

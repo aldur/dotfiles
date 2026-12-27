@@ -5,7 +5,6 @@
 # Android app.
 { pkgs }:
 let
-  managementKey = "010203040506070801020304050607080102030405060708";
   # The PIN prompt of ssh. Each request leaves a line in the log.
   askpass = pkgs.writeShellScript "askpass" ''
     echo "$*" >> /tmp/askpass.log
@@ -17,17 +16,16 @@ pkgs.testers.runNixOSTest {
   defaults.virtualisation.diskImage = null;
 
   nodes.machine =
-    { lib, pkgs, ... }:
+    { pkgs, ... }:
     {
       imports = [
+        ../../../modules/nixos/tests/canokey.nix
         ../smartcard.nix
         ../../../modules/nixos/ssh-policy.nix
         ../../../modules/nixos/ssh-local-root.nix
       ];
       environment.systemPackages = [
-        pkgs.opensc
         pkgs.vsmartcard-vpcd
-        pkgs.yubico-piv-tool
       ];
       users.users.aldur.isNormalUser = true;
 
@@ -39,13 +37,6 @@ pkgs.testers.runNixOSTest {
         requires = [ "dev-canokey.device" ];
         after = [ "dev-canokey.device" ];
       };
-
-      virtualisation.qemu.package = lib.mkForce (pkgs.qemu_test.override { canokeySupport = true; });
-      virtualisation.qemu.options = [
-        "-device nec-usb-xhci,id=xhci"
-        # The device creates its state file when it is missing.
-        "-device canokey,bus=xhci.0,file=\${TMPDIR:-/tmp}/canokey-file"
-      ];
     };
 
   testScript = ''
@@ -58,17 +49,8 @@ pkgs.testers.runNixOSTest {
             assert unwanted not in closure, closure
 
     with subtest("root logs in with the PIV key"):
-        # Slot 9a as `yubikey-agent -setup` fills it, with the default PIN
-        # and management key of a new card.
-        tool = "yubico-piv-tool --reader Canokey"
-        machine.wait_until_succeeds(f"{tool} -a version")
-        machine.succeed(
-            f"{tool} -a generate -s 9a -A ECCP256 --pin-policy=once --touch-policy=never"
-            f" --key=${managementKey} -o /tmp/9a.pub",
-            f"{tool} -a verify-pin -P 123456 -a selfsign-certificate -s 9a"
-            f" -S /CN=avf-smartcard/ -i /tmp/9a.pub -o /tmp/9a.crt",
-            f"{tool} -a import-certificate -s 9a --key=${managementKey} -i /tmp/9a.crt",
-        )
+        machine.wait_until_succeeds("yubico-piv-tool --reader Canokey -a version")
+        machine.succeed("provision-canokey")
         pub = machine.succeed("ssh-keygen -D ${pkgs.opensc}/lib/opensc-pkcs11.so").strip()
         assert pub.startswith("ecdsa-sha2-nistp256 "), pub
         machine.succeed(

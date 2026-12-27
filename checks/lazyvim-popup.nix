@@ -25,28 +25,10 @@ let
     lazyvim-bin = lib.getExe' lazyvim-light "lazyvim-light";
   };
 
-  # Poll rather than sleep: nvim boots in this sandbox in seconds, but a
-  # loaded builder can stretch that, and a fixed sleep would only trade
-  # flakiness for wall-clock.
-  waitForPane = pattern: ''
-    found=
-    for attempt in {1..125}; do
-      if tmux -S "$sock" capture-pane -t "$session" -p | grep -aq ${lib.escapeShellArg pattern}; then
-        found=1
-        break
-      fi
-      if (( attempt <= 5 )); then
-        sleep 0.05
-      else
-        sleep 1
-      fi
-    done
-    if [ -z "$found" ]; then
-      echo "pane never showed: ${pattern}"
-      tmux -S "$sock" capture-pane -t "$session" -p
-      exit 1
-    fi
-  '';
+  inherit (import ./tmux-popup.nix) setup waitFor;
+  waitForPane =
+    pattern:
+    waitFor pattern ''tmux -S "$sock" capture-pane -t "$session" -p | grep -aq ${lib.escapeShellArg pattern}'';
 in
 runCommand "lazyvim-popup-check"
   {
@@ -56,43 +38,18 @@ runCommand "lazyvim-popup-check"
     ];
   }
   ''
-    export HOME=$TMPDIR \
-      XDG_CONFIG_HOME=$TMPDIR/.config \
-      XDG_DATA_HOME=$TMPDIR/.data \
-      XDG_STATE_HOME=$TMPDIR/.state
-    sock=$TMPDIR/tsock
+    ${setup}
 
     # A session standing in for the window the popup covers. On a fresh
-    # server it gets id $0 — which is what the faked $TMUX names below.
+    # server it gets id $0 — as set in open_popup.
     tmux -S "$sock" new-session -d -s outer -x 80 -y 24 sleep 600
-
-    # What a real popup inherits: socket, a pid the script never reads,
-    # and the originating session's id.
-    export TMUX="$sock,0,0"
-
-    # Only the final attach can fail in a build without a terminal.
-    open_popup() {
-      local error
-      if error=$(lazyvim-popup "$@" 2>&1); then
-        return 0
-      fi
-      if [[ "$error" != "open terminal failed:"* ]]; then
-        echo "$error" >&2
-        return 1
-      fi
-    }
 
     printf 'original content\n' > "$TMPDIR/tmux-capture.first"
 
     # First summon: creates the session, then fails to attach (no tty).
-    open_popup capture "$TMPDIR/tmux-capture.first"
+    open_popup lazyvim-popup capture "$TMPDIR/tmux-capture.first"
 
-    session=$(tmux -S "$sock" list-sessions -F '#{session_name}' | grep '^_lazyvim_capture_' || true)
-    if [ -z "$session" ]; then
-      echo "no popup session created"
-      tmux -S "$sock" list-sessions
-      exit 1
-    fi
+    session=$(popup_session _lazyvim_capture_)
 
     ${waitForPane "original content"}
 
@@ -102,7 +59,7 @@ runCommand "lazyvim-popup-check"
     printf 'fresh content\n' > "$TMPDIR/tmux-capture.first"
 
     # Second summon: the reattach branch reloads FILE, then fails to attach.
-    open_popup capture "$TMPDIR/tmux-capture.first"
+    open_popup lazyvim-popup capture "$TMPDIR/tmux-capture.first"
 
     ${waitForPane "fresh content"}
     if tmux -S "$sock" capture-pane -t "$session" -p | grep -aq "user typing"; then
@@ -113,7 +70,7 @@ runCommand "lazyvim-popup-check"
 
     # Each palette capture uses a new file.
     printf 'next capture\n' > "$TMPDIR/tmux-capture.second"
-    open_popup capture "$TMPDIR/tmux-capture.second"
+    open_popup lazyvim-popup capture "$TMPDIR/tmux-capture.second"
     ${waitForPane "next capture"}
     tmux -S "$sock" send-keys -t "$session" \
       ":call writefile([string(bufexists('$TMPDIR/tmux-capture.first'))], '$TMPDIR/result')" Enter

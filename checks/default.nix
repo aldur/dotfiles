@@ -175,7 +175,9 @@ in
   };
 
   agent-sandbox = pkgs.callPackage ../modules/home/agent-sandbox/tests { };
-  agent-sandbox-network = vmTest ../modules/home/agent-sandbox/tests/network.nix;
+  agent-sandbox-network = pkgs.callPackage ../modules/home/agent-sandbox/tests/network.nix {
+    inherit (agentSandboxModules) codexSandbox;
+  };
   pi-model-relay = pkgs.callPackage ../base_hosts/pi-container/tests/relay.nix { };
   agent-sandbox-transport = pkgs.callPackage ../modules/home/agent-sandbox/tests/transport.nix {
     manifest = agentSandboxModules.transportManifest;

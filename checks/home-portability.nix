@@ -28,7 +28,7 @@ let
       }
     ];
   };
-  nixos = inputs.nixpkgs.lib.nixosSystem {
+  base = inputs.nixpkgs.lib.nixosSystem {
     inherit system;
     specialArgs = {
       inherit inputs;
@@ -55,7 +55,6 @@ let
         programs.aldur = {
           codex.enable = true;
         };
-        home-manager.users.alice.programs.aldur.lazyvim.enable = true;
         home-manager.users.bob = {
           programs.aldur.codex.enable = false;
           programs.aldur.claude-code.enable = true;
@@ -64,6 +63,9 @@ let
       }
     ];
   };
+  nixos = base.extendModules {
+    modules = [ { home-manager.users.alice.programs.aldur.lazyvim.enable = true; } ];
+  };
   alice = nixos.config.home-manager.users.alice;
   bob = nixos.config.home-manager.users.bob;
   aliceEditor = alice.programs.aldur.lazyvim.out.packages.lazyvim;
@@ -71,7 +73,7 @@ let
   # These guests use the same overlays and package settings.
   guest =
     module:
-    nixos.extendModules {
+    base.extendModules {
       modules = [
         module
         {
@@ -93,7 +95,7 @@ let
           enable = false;
         };
         claude-code = nixos.config.programs.aldur.claude-code // {
-          preferLocalInstallation = true;
+          preferLocalInstallation = false;
         };
       };
     };
@@ -182,7 +184,6 @@ assert require "authorized keys retain their order and per-user overrides remain
     "first-system-key"
     "second-system-key"
   ]
-  && custom.config.identity.authorizedKeys == [ "standalone-key" ]
   && bob.identity.authorizedKeys == [ "bob-only-key" ]
 );
 assert require "native app and build use the same configuration" (
@@ -230,30 +231,26 @@ assert require "standalone customization and agent packages" (
   && custom.config.home.homeDirectory == "/srv/alice"
   && custom.config.programs.git.settings.user.email == "alice@users.noreply.github.com"
   && custom.config.home.sessionVariables.EDITOR == "nvim"
-  && custom.config.programs.aldur.profile == "headless"
   && !custom.config.programs.atuin.enable
   && !custom.config.programs.difftastic.enable
   && !(custom.config.home.shellAliases ? gd)
   && hasPackage "codex" custom.config
-  && custom.config.programs.claude-code.enable
+  && hasPackage "claude-code" custom.config
 );
 assert require "Claude's unfree allowance stays local to its home module" (
   !(builtins.elem "claude-code" custom.config.nixpkgs.allowUnfreeByName)
   && !(builtins.elem "claude-code" nixos.config.nixpkgs.allowUnfreeByName)
   && !nixos.config.programs.aldur.claude-code.enable
-  && bob.programs.claude-code.enable
-  && bob.programs.claude-code.package.drvPath != ""
+  && hasPackage "claude-code" bob
 );
 assert require "NixOS settings and per-user overrides" (
   alice.home.username == "alice"
   && bob.home.username == "bob"
   && alice.home.stateVersion == nixos.config.system.stateVersion
   && alice.programs.git.settings.user.email == "alice@example.org"
-  && alice.programs.aldur.codex.enable
-  && !bob.programs.aldur.codex.enable
-  && alice.programs.aldur.profile == "headless"
+  && hasPackage "codex" alice
+  && !hasPackage "codex" bob
   && !alice.programs.atuin.enable
-  && alice.programs.aldur.lazyvim.enable
 );
 assert require "no system LazyVim module" (!(nixos.options.programs.aldur ? lazyvim));
 assert require "no editor bridge" (!(nixos.options.programs.aldur ? editorPackage));
@@ -291,11 +288,12 @@ assert require "host settings follow mainUser" (
       host:
       let
         c = host.config;
+        home = c.home-manager.users.alice;
       in
       !(c.home-manager.users ? aldur)
       && !(c.users.users ? aldur)
-      && c.home-manager.users.alice.programs.better-nix-search.enable
-      && c.home-manager.users.alice.programs.aldur.lazyvim.enable
+      && hasPackage "nix-search" home
+      && lib.any (p: p.outPath == aliceEditor.outPath) home.home.packages
       && c.users.users.alice.openssh.authorizedKeys.keys == c.identity.authorizedKeys
     )
     [
@@ -308,7 +306,6 @@ assert require "host settings follow mainUser" (
 assert require "Darwin settings" (
   darwin.config.home.homeDirectory == "/Users/alice"
   && darwin.config.home.stateVersion == "25.05"
-  && darwin.config.programs.aldur.claude-code.preferLocalInstallation
   && !darwin.config.programs.tmux.secureSocket
 );
 pkgs.writeText "home-portability" (

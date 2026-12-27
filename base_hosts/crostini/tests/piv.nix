@@ -37,7 +37,6 @@ let
     restart_agent
     sign_in
   '';
-  managementKey = "010203040506070801020304050607080102030405060708";
   agentSock = "/run/user/1000/yubikey-agent/yubikey-agent.sock";
 in
 pkgs.testers.runNixOSTest {
@@ -46,9 +45,12 @@ pkgs.testers.runNixOSTest {
   defaults.nix.enable = false;
 
   nodes.machine =
-    { lib, pkgs, ... }:
+    { pkgs, ... }:
     {
-      imports = [ ../pcscd.nix ];
+      imports = [
+        ../../../modules/nixos/tests/canokey.nix
+        ../pcscd.nix
+      ];
       networking.useDHCP = false;
       services.yubikey-agent.enable = true;
       fonts.fontconfig.enable = true;
@@ -56,8 +58,6 @@ pkgs.testers.runNixOSTest {
       environment.systemPackages = [
         pkgs.xvfb-run
         pkgs.xdotool
-        pkgs.opensc
-        pkgs.yubico-piv-tool
       ];
 
       users.users.tester = {
@@ -66,13 +66,6 @@ pkgs.testers.runNixOSTest {
         # The user manager, and with it yubikey-agent, starts at boot.
         linger = true;
       };
-
-      virtualisation.qemu.package = lib.mkForce (pkgs.qemu_test.override { canokeySupport = true; });
-      virtualisation.qemu.options = [
-        "-device nec-usb-xhci,id=xhci"
-        # The device creates its state file when it is missing.
-        "-device canokey,bus=xhci.0,file=\${TMPDIR:-/tmp}/canokey-file"
-      ];
     };
 
   testScript = ''
@@ -83,25 +76,8 @@ pkgs.testers.runNixOSTest {
     def as_tester(command):
         return machine.succeed(f"su - tester -c 'XDG_RUNTIME_DIR=/run/user/1000 SSH_AUTH_SOCK=${agentSock} {command}'")
 
-    # The card is there, through pcscd.
-    readers = machine.succeed("opensc-tool --list-readers")
-    assert "Canokey" in readers, readers
-    tool = "yubico-piv-tool --reader Canokey"
-    version = machine.succeed(f"{tool} -a version")
-    assert "version" in version, version
-
-    # Slot 9a as `yubikey-agent -setup` fills it: an EC P-256 key with the
-    # PIN asked once per session and no touch, plus a self-signed
-    # certificate. Use a short name to keep the certificate response
-    # off the CanoKey USB packet boundary.
-    machine.succeed(
-        f"{tool} -a generate -s 9a -A ECCP256 --pin-policy=once --touch-policy=never"
-        f" --key=${managementKey} -o /tmp/9a.pub",
-        f"{tool} -a verify-pin -P 123456 -a selfsign-certificate -s 9a"
-        f" -S /CN=piv/ -i /tmp/9a.pub -o /tmp/9a.crt",
-        f"{tool} -a import-certificate -s 9a --key=${managementKey} -i /tmp/9a.crt",
-    )
-
+    machine.wait_until_succeeds("yubico-piv-tool --reader Canokey -a version")
+    machine.succeed("provision-canokey")
     # The agent serves the key of the slot.
     pub = as_tester("ssh-add -L").strip()
     assert pub.startswith("ecdsa-sha2-nistp256 "), pub

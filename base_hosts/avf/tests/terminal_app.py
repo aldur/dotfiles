@@ -160,6 +160,16 @@ def vsock_listen(port):
     return server
 
 
+def recv_exact(sock, size):
+    data = b""
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise ConnectionError("connection closed")
+        data += chunk
+    return data
+
+
 class Connection:
     """One RPC connection. Calls HANDLER for each transaction that comes in."""
 
@@ -168,15 +178,6 @@ class Connection:
     ):
         self.sock, self.version, self.handler = sock, version, handler
         self.lock = threading.Lock()
-
-    def recv(self, size):
-        data = b""
-        while len(data) < size:
-            chunk = self.sock.recv(size - len(data))
-            if not chunk:
-                raise ConnectionError("connection closed")
-            data += chunk
-        return data
 
     def send(self, command, body):
         with self.lock:
@@ -211,8 +212,8 @@ class Connection:
             self.dispatch(command, body)
 
     def next_command(self):
-        command, size = struct.unpack("<II8x", self.recv(16))
-        return command, self.recv(size)
+        command, size = struct.unpack("<II8x", recv_exact(self.sock, 16))
+        return command, recv_exact(self.sock, size)
 
     def dispatch(self, command, body):
         if command != COMMAND_TRANSACT:
@@ -259,8 +260,8 @@ class VirtualMachineService:
 
     def establish(self, sock):
         connection = Connection(sock, PROTOCOL_VERSION)
-        version, options, _, id_size = struct.unpack("<IBB8xH", connection.recv(16))
-        session_id = connection.recv(id_size)
+        version, options, _, id_size = struct.unpack("<IBB8xH", recv_exact(sock, 16))
+        session_id = recv_exact(sock, id_size)
         if not session_id:
             session_id = os.urandom(32)
             version = min(version, PROTOCOL_VERSION)
@@ -274,7 +275,7 @@ class VirtualMachineService:
             sock.sendall(CONNECTION_INIT)
             session["agent"] = connection
             return
-        if connection.recv(8) != CONNECTION_INIT:
+        if recv_exact(sock, 8) != CONNECTION_INIT:
             raise ConnectionError("no connection init")
         connection.serve()
 
@@ -312,7 +313,7 @@ class DebianService:
         self.report_times = []
         sock = vsock_connect(DEBIAN_SERVICE_PORT)
         sock.sendall(connection_header() + CONNECTION_INIT)
-        version = struct.unpack("<I4x", Connection(sock, 0).recv(8))[0]
+        version = struct.unpack("<I4x", recv_exact(sock, 8))[0]
         self.connection = Connection(sock, version, self.handle)
         self.connection.call(0, SPECIAL_GET_MAX_THREADS, Parcel())
         session_id = self.connection.call(0, SPECIAL_GET_SESSION_ID, Parcel()).read_bytes()
@@ -320,7 +321,7 @@ class DebianService:
         incoming = vsock_connect(DEBIAN_SERVICE_PORT)
         incoming.sendall(connection_header(session_id, incoming=True))
         callbacks = Connection(incoming, version, self.handle)
-        if callbacks.recv(8) != CONNECTION_INIT:
+        if recv_exact(incoming, 8) != CONNECTION_INIT:
             raise ConnectionError("no connection init")
         threading.Thread(target=callbacks.serve, daemon=True).start()
         self.root = self.connection.call(0, SPECIAL_GET_ROOT, Parcel()).read_binder()
@@ -400,24 +401,15 @@ class Terminal:
         self.sock.sendall(header + mask + masked)
 
     def read(self):
-        def exact(size):
-            data = b""
-            while len(data) < size:
-                chunk = self.sock.recv(size - len(data))
-                if not chunk:
-                    raise ConnectionError
-                data += chunk
-            return data
-
         try:
             while True:
-                first, second = exact(2)
+                first, second = recv_exact(self.sock, 2)
                 length = second & 0x7F
                 if length == 126:
-                    length = struct.unpack("!H", exact(2))[0]
+                    length = struct.unpack("!H", recv_exact(self.sock, 2))[0]
                 elif length == 127:
-                    length = struct.unpack("!Q", exact(8))[0]
-                payload = exact(length)
+                    length = struct.unpack("!Q", recv_exact(self.sock, 8))[0]
+                payload = recv_exact(self.sock, length)
                 opcode = first & 0x0F
                 if opcode == 9:  # ttyd closes the connection without a pong.
                     self.frame(10, payload)
@@ -581,19 +573,11 @@ def main():
         sock.settimeout(30)
         requests = []
 
-        def receive(size):
-            data = b""
-            while len(data) < size:
-                chunk = sock.recv(size - len(data))
-                if not chunk:
-                    raise EOFError("vpcd closed the connection")
-                data += chunk
-            return data
-
         def card():
             try:
                 while True:
-                    request = receive(struct.unpack(">H", receive(2))[0])
+                    size = struct.unpack(">H", recv_exact(sock, 2))[0]
+                    request = recv_exact(sock, size)
                     requests.append(request.hex())
                     if request == b"\x04":
                         reply = atr

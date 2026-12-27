@@ -109,6 +109,15 @@ pkgs.testers.runNixOSTest {
         return machine.succeed(f"ssh-keygen -lf {key}").split()[1]
 
 
+    def check_closed(machine, family, ip):
+        probe = (
+            f"import errno, socket; s = socket.socket(socket.{family}); "
+            f"s.settimeout(3); result = s.connect_ex(('{ip}', 22)); "
+            "assert result == errno.ECONNREFUSED, result"
+        )
+        machine.succeed("python3 -c " + shlex.quote(probe))
+
+
     def check_boundary(machine, peer):
         # Assert actual listeners, not just the Nix option values.
         assert not machine.succeed("ss -H -ltn 'sport = :22'").strip()
@@ -123,12 +132,7 @@ pkgs.testers.runNixOSTest {
         # journald can store the sshd message after ssh exits.
         machine.succeed("journalctl --sync", "journalctl --grep='User aldur .*not listed in AllowUsers'")
         for family, ip in (("AF_INET", "127.0.0.1"), ("AF_INET6", "::1")):
-            probe = (
-                f"import errno, socket; s = socket.socket(socket.{family}); "
-                f"s.settimeout(3); result = s.connect_ex(('{ip}', 22)); "
-                "assert result == errno.ECONNREFUSED, result"
-            )
-            machine.succeed("python3 -c " + shlex.quote(probe))
+            check_closed(machine, family, ip)
 
         addresses = json.loads(machine.succeed("ip -j address show"))
         interfaces = {entry["ifname"]: entry for entry in addresses}
@@ -140,14 +144,9 @@ pkgs.testers.runNixOSTest {
                 # Positive routing control for every address we reject.
                 peer.succeed(f"ping -c 1 -W 2 {ip}")
                 family = "AF_INET6" if address["family"] == "inet6" else "AF_INET"
-                probe = (
-                    f"import errno, socket; s = socket.socket(socket.{family}); "
-                    f"s.settimeout(3); result = s.connect_ex(('{ip}', 22)); "
-                    "assert result == errno.ECONNREFUSED, result"
-                )
                 # Both the guest itself and a peer see a closed external port.
                 for source in (machine, peer):
-                    source.succeed("python3 -c " + shlex.quote(probe))
+                    check_closed(source, family, ip)
 
 
     first.start(allow_reboot=True)

@@ -21,11 +21,12 @@ let
       })
     ];
   }).config;
+  agents = [ "claude" "codex" "pi" ];
   enabled = home true;
   disabled = home false;
   source = enabled.home.file.".codex".source;
   claudeSource = enabled.home.file."${enabled.programs.claude-code.configDir}".source;
-  closure = pkgs.closureInfo { rootPaths = [ source claudeSource enabled.home-files ]; };
+  closure = pkgs.closureInfo { rootPaths = [ source claudeSource enabled.home.file.".pi/agent".source enabled.home-files ]; };
   activation = pkgs.writeShellScript "activate-agent-instructions" ''
     set -euo pipefail
     ${enabled.lib.bash.initHomeManagerLib}
@@ -43,17 +44,12 @@ assert !(disabled.home.activation ? agentInstructions);
 assert !(disabled.home.file ? ".codex");
 assert !(disabled.home.file ? ".pi/agent");
 assert !(disabled.home.file ? "${disabled.programs.claude-code.configDir}");
-assert lib.all (name: builtins.hasAttr name enabled.home.shellAliases && !(builtins.hasAttr name disabled.home.shellAliases)) [
-  "claude" "codex" "pi"
-];
-assert toString source == toString enabled.home.file.".pi/agent".source;
+assert lib.all (name: !(builtins.hasAttr name disabled.home.shellAliases)) agents;
 pkgs.runCommand "agent-instructions-test" { nativeBuildInputs = [ pkgs.gettext ]; } ''
   ${lib.concatMapStringsSep "\n" (name: ''
     if ${enabled.home.shellAliases.${name}} --version 2>error; then exit 1; fi
     test "$(cat error)" = 'Use ${name}-yolo instead.'
-  '') [ "claude" "codex" "pi" ]}
-  test "$(readlink ${source}/AGENTS.md)" = /home/instructions-check/.config/agents/AGENTS.md
-  test "$(readlink ${claudeSource}/CLAUDE.md)" = /home/instructions-check/.config/agents/AGENTS.md
+  '') agents}
   for file in .codex/AGENTS.md .claude/CLAUDE.md .pi/agent/AGENTS.md; do
     test "$(readlink ${enabled.home-files}/$file)" = /home/instructions-check/.config/agents/AGENTS.md
   done

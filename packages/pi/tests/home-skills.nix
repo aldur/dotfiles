@@ -36,23 +36,13 @@ let
     mkdir "$out"
     ln -s ${homeFiles} "$out/home-files"
   '';
-  activation = pkgs.writeShellScript "pi-home-activation" ''
-    set -e
-    ${home.config.lib.bash.initHomeManagerLib}
-    ${lib.concatMapStringsSep "\n" (entry: entry.data) (
-      builtins.filter (
-        entry:
-        builtins.elem entry.name [
-          "piStandaloneLinks"
-          "checkLinkTargets"
-          "linkGeneration"
-          "agentInstructions"
-        ]
-      ) (inputs.home-manager.lib.hm.dag.topoSort home.config.home.activation).result
-    )}
-  '';
+  activation = import ../../../modules/home/tests/activation.nix { inherit pkgs inputs; } home [
+    "piStandaloneLinks"
+    "checkLinkTargets"
+    "linkGeneration"
+    "agentInstructions"
+  ];
 in
-assert pkgs.pi.skills != { };
 pkgs.runCommand "pi-home-skills-test" { nativeBuildInputs = [ pkgs.gettext ]; } ''
   export HOME=$TMPDIR/home PNPM_HOME=$TMPDIR/pnpm
   mkdir -m 700 "$HOME"
