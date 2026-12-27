@@ -206,7 +206,7 @@ jobs:
     name: nixos-ci (${{ matrix.runner }}, ${{ matrix.target }})
     strategy:
       fail-fast: false  # The targets are independent.
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         include:
           # Build the QEMU VM configuration as a test.
@@ -225,13 +225,11 @@ jobs:
             target: ./base_hosts/crostini#checks.x86_64-linux.baguette-boot
 
           - runner: ubuntu-26.04
-            target: ./base_hosts/crostini#checks.x86_64-linux.baguette-verifier
-
-          - runner: ubuntu-26.04
-            target: ./base_hosts/crostini#checks.x86_64-linux.rebuild-resources
-
-          - runner: ubuntu-26.04
-            target: ./base_hosts/crostini#checks.x86_64-linux.ssh-configurations
+            target: crostini-checks
+            targets: |-
+              ./base_hosts/crostini#checks.x86_64-linux.baguette-verifier
+              ./base_hosts/crostini#checks.x86_64-linux.rebuild-resources
+              ./base_hosts/crostini#checks.x86_64-linux.ssh-configurations
 
           # Build the Android Terminal (AVF) image as a test (only aarch64).
           - runner: ubuntu-26.04-arm
@@ -270,14 +268,11 @@ jobs:
       - *setup-nix
 
       - uses: $/.github/actions/reclaim-disk
-        with:
-          minimum-free-gib: ${{ endsWith(matrix.target, '.baguette-verifier') && 4 || 64 }}
-
       - *fetch-signing-keys
-
       - run: |
+          mapfile -t targets <<< "$NIX_TARGETS"
           build_options=()
-          case "$NIX_TARGET" in
+          case "${targets[0]}" in
             ./base_hosts/browser#*|./base_hosts/signal#*)
               # Limit concurrent builds to reduce memory use.
               build_options+=(--max-jobs 1 --cores 4)
@@ -286,11 +281,11 @@ jobs:
           .github/scripts/sample-resources.sh &
           sampler=$!
           trap 'kill "$sampler"' EXIT
-          nix build --quiet ${RUNNER_DEBUG:+-v} "${build_options[@]}" --override-input aldur-dotfiles . \
+          nix build --no-link --keep-going --quiet ${RUNNER_DEBUG:+-v} "${build_options[@]}" --override-input aldur-dotfiles . \
             --override-input aldur-dotfiles/gh-signing-keys "file+file://$SIGNING_KEYS" \
-            "$NIX_TARGET"
+            "${targets[@]}"
         env:
-          NIX_TARGET: ${{ matrix.target }}
+          NIX_TARGETS: ${{ matrix.targets || matrix.target }}
 
   nix-darwin-ci:
     needs: flake-check
