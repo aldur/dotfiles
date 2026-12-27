@@ -1,9 +1,9 @@
 """Exercise concurrent Pi relays in separate network namespaces."""
 
+import faulthandler
 from http.server import BaseHTTPRequestHandler
 import os
 from pathlib import Path
-import select
 import socket
 from socketserver import ThreadingUnixStreamServer
 import subprocess
@@ -33,6 +33,7 @@ def client():
 
 
 def main():
+    faulthandler.dump_traceback_later(180, exit=True)
     wrapper, relay = sys.argv[1:]
     with tempfile.TemporaryDirectory(prefix="pi-relay-test-") as directory:
         root = Path(directory)
@@ -54,24 +55,23 @@ def main():
                 processes.append(subprocess.Popen([
                     wrapper, "--profile", "pi", "--workspace", str(work), "--ro", str(endpoint),
                     "--", relay, sys.executable, __file__, "client",
-                ], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+                ], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
             for process in processes:
-                assert select.select([process.stdout], [], [], 15)[0], "relay did not start"
                 line = process.stdout.readline()
-                assert line == "ready\n", (line, process.communicate(timeout=5))
+                assert line == "ready\n", line
             for process in processes:
-                stdout, stderr = process.communicate("fixture input\n", timeout=10)
-                assert process.returncode == 23, (process.returncode, stdout, stderr)
+                stdout, _ = process.communicate("fixture input\n")
+                assert process.returncode == 23, (process.returncode, stdout)
             occupied.close()
             # The relay also serves explicit commands outside the sandbox.
             result = subprocess.run([relay, sys.executable, __file__, "client"], env=env,
-                                    input="fixture input\n", capture_output=True, text=True, timeout=15)
+                                    input="fixture input\n", capture_output=True, text=True)
             assert result.returncode == 23, (result.stdout, result.stderr)
             with socket.socket() as probe:
                 assert probe.connect_ex(("127.0.0.1", 8080)) != 0, "relay did not stop"
             missing = dict(env, LLAMA_SOCKET_PATH=str(root / "missing.sock"))
             result = subprocess.run([relay, sys.executable, "-c", "raise SystemExit(90)"], env=missing,
-                                    capture_output=True, text=True, timeout=5)
+                                    capture_output=True, text=True)
             assert result.returncode == 1 and "inference socket missing" in result.stderr, result
             print("passed: private relays, large responses, stdin, exit status and cleanup")
         finally:

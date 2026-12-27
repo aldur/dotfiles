@@ -70,8 +70,13 @@ server.wait_for_unit("api.service")
 client.wait_until_succeeds("curl -fsS --max-time 2 http://server:8080/health")
 ```
 
-Retry only safe probes. For a state change, issue the command once and
-poll for its effect. In a custom loop, probe immediately, then back off.
+Wait for process exit or a readiness signal. If you control both processes,
+use a pipe to tell the parent when the child is ready. Set one time limit
+for the test to catch hangs. Use a separate limit for a step only if the
+test checks timing or must recover from a stalled operation.
+
+If no signal is available, issue the command once and poll for its effect.
+Retry only safe probes. In a custom loop, probe immediately, then back off.
 Keep a bounded timeout and report the last failure. Repeated delays of the
 same length can indicate an unanswered request.
 
