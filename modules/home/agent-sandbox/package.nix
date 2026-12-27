@@ -184,6 +184,9 @@ let
     # Grants are mounted nodev, so a hidden file is an empty file, not /dev/null.
     sandbox_empty_file=${lib.escapeShellArg "${pkgs.emptyFile}"}
     sandbox_launcher=${pkgs.replaceVars ./launch.py {
+      inherit (pkgs) coreutils;
+      network = ./network.py;
+      openai = lib.concatStringsSep " " openai;
       trustArgs = lib.optionalString (nixPackage != null && lib.versionOlder nixPackage.version "2.36")
         "--extra-experimental-features daemon-trust-override";
     }}

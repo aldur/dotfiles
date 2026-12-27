@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import runpy
+import shutil
 import signal
 import socket
 from socketserver import UnixStreamServer
@@ -152,6 +153,107 @@ def descendants(pid):
     return result
 
 
+def check_gc(sandbox):
+    host = ["nix-store", "--store", "local"]
+
+    def add(name):
+        source = Path("/tmp") / name
+        source.mkdir()
+        (source / "value").write_text(name)
+        return Path(subprocess.check_output([*host, "--add", source], text=True).strip())
+
+    def protected(path):
+        result = subprocess.run([*host, "--delete", path], capture_output=True, text=True)
+        assert result.returncode and "still alive" in result.stderr, result.stderr
+
+    profile = Path("/nix/var/nix/profiles/default")
+    profile.parent.mkdir(exist_ok=True)
+    old = add("profile")
+    profile.symlink_to(old)
+    script = """
+        echo ready
+        read -r line
+        test "$(cat /nix/var/nix/profiles/default/value)" = profile
+        nix store info --json >/dev/null
+        echo snapshot
+        read -r input
+        cat "$input/value"
+    """
+    with subprocess.Popen([*sandbox, "--", "sh", "-ec", script],
+                          text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as session:
+        assert session.stdout.readline() == "ready\n"
+        profile.unlink()
+        protected(old)
+        later = add("later")
+        # Pause Nix after it scans /proc and before it deletes paths.
+        gate = "/tmp/gc-ready"
+        os.mkfifo(gate)
+        with subprocess.Popen([*host, "--delete", later],
+                              env=dict(os.environ, _NIX_TEST_GC_SYNC_2=gate)) as gc:
+            with open(gate, "w"):
+                session.stdin.write("resume\n")
+                session.stdin.flush()
+                assert session.stdout.readline() == "snapshot\n"
+            assert gc.wait() != 0 and later.exists()
+        protected(later)
+        subprocess.run([*host, "--delete", add("newer")], check=True)
+        assert session.communicate(f"{later}\n")[0] == "later" and session.returncode == 0
+    subprocess.run([*host, "--delete", old, later], check=True)
+    assert not old.exists() and not later.exists()
+
+
+def check_build_gc(wrapper):
+    home = Path("/home/pressure")
+    cache = home / ".cache/nix/agent-sandbox"
+
+    def add(name):
+        source = home / name
+        source.write_text(name)
+        return Path(subprocess.check_output(
+            ["nix-store", "--store", cache, "--add", source], text=True
+        ).strip())
+
+    dead = add("unused")
+    live = add("needed")
+    (cache / "nix/var/nix/gcroots/needed").symlink_to(live)
+    command = [wrapper, "--workspace", home / "check", "--"]
+    env = dict(os.environ, HOME=str(home))
+    subprocess.run([*command, "true"], env=env, check=True)
+    assert (cache / dead.relative_to("/")).exists()
+    expr = """derivation {
+        name = "pressure-build";
+        system = builtins.currentSystem;
+        builder = "/bin/sh";
+        input = builtins.toFile "pressure-input" "active";
+        args = [ "-ec" "
+            : > $out
+            while test ! -s $out; do
+                test $SECONDS -lt 25
+                ${builtins.storePath @coreutils@}/bin/sleep 0.1
+            done
+            echo $(<$input) > $out
+        " ];
+    }""".replace("@coreutils@", str(Path(shutil.which("sleep")).parents[1]))
+    with subprocess.Popen([*command, "nix", "build", "-L", "--no-link", "--offline", "--impure",
+                           "--expr", expr], env=env) as build:
+        store = cache / "nix/store"
+        wait_for(lambda: build.poll() is not None or any(store.rglob("*-pressure-build")))
+        assert build.poll() is None
+        output = next(store.rglob("*-pressure-build"))
+        assert not (cache / dead.relative_to("/")).exists()
+        # Trigger another check while the builder still needs its input.
+        garbage = add("later-garbage")
+        with (cache / "pressure").open("wb") as pressure:
+            os.posix_fallocate(pressure.fileno(), 0, 20 * 1024**2)
+        wait_for(lambda: build.poll() is not None or not (cache / garbage.relative_to("/")).exists())
+        assert build.poll() is None
+        assert next(store.glob("*-pressure-input")).read_text() == "active"
+        assert (cache / live.relative_to("/")).read_text() == "needed"
+        output.write_text("resume")
+        assert build.wait() == 0
+        assert next(store.glob("*-pressure-build")).read_text().strip() == "active"
+
+
 def store(wrapper):
     with socket.socket(socket.AF_UNIX) as daemon:
         daemon.bind("/nix/var/nix/daemon-socket/socket")
@@ -163,6 +265,8 @@ def store(wrapper):
                                            text=True).strip()
         assert local("sh", "-ec", 'test ! -e /nix/var/nix/daemon-socket/socket; echo "$NIX_REMOTE"') == "unix:///run/agent-nix.sock"
         assert not Path("/home/tester/.cache/nix/agent-sandbox").exists()
+        check_gc([*sandbox, checkout])
+        check_build_gc(wrapper)
         assert json.loads(local("nix", "store", "info", "--json"))["trusted"] is False
         existing = str(Path(sys.executable).resolve().parents[1])
         assert local("nix", "path-info", "--offline", existing) == existing
@@ -220,7 +324,7 @@ def store(wrapper):
             refused = subprocess.run([*sandbox, checkout, grant, str(cache), "--", "true"],
                                       text=True, capture_output=True)
             assert refused.returncode and "cannot grant the agent Nix store" in refused.stderr
-    print("passed: on-demand untrusted Nix daemon, concurrent builds and offline reuse")
+    print("passed: on-demand untrusted Nix daemon, garbage collection, concurrent builds and offline reuse")
 
 
 def main():
@@ -261,7 +365,8 @@ def main():
                           "--address=/fixture.test/192.0.2.2", "--address=/api.openai.com/192.0.2.2"]),
         subprocess.Popen(["ip", "netns", "exec", "peer", "dnsmasq", "--no-daemon",
                           "--no-resolv", "--bind-interfaces", "--listen-address=192.0.2.2",
-                          "--address=/fixture.test/192.0.2.2", "--address=/api.openai.com/192.0.2.2"]),
+                          "--address=/fixture.test/192.0.2.2", "--address=/api.openai.com/192.0.2.2",
+                          "--local=/chatgpt.com/", "--address=/chatgpt.com/192.0.2.2"]),
     ]
     # Force pasta to select a different source port on the host.
     occupied = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -404,11 +509,17 @@ for addr in [('10.1.2.3', 443), ('10.1.2.4', 443), ('10.1.2.3', 18080),
             wait_for(lambda: all(not Path(f"/proc/{pid}").exists() for pid in pids))
             assert not list(Path("/tmp").glob("agent-sandbox-network-*"))
         assert len(Activity.events) == 3, Activity.events
-        result = subprocess.run([wrapper, "--network", "host", "--profile", "hooks", "--workspace",
-                                 str(work), "--", sys.executable, "-c",
-                                 "import socket; socket.create_connection(('127.0.0.1',18080),timeout=1)"],
-                                env=env, preexec_fn=user, capture_output=True)
-        assert result.returncode == 0, result.stderr
+        # The standalone Codex client uses musl. The DNS server is on the peer.
+        Path("/etc/resolv.conf").write_text("nameserver 192.0.2.2\noptions timeout:1 attempts:1\n")
+        subprocess.run([wrapper, "--network", "host", "--profile", "hooks", "--profile", "codex",
+                        "--workspace", str(work), "--", sys.executable, "-c", """
+import socket, subprocess, sys
+socket.create_connection(("127.0.0.1", 18080), timeout=1).close()
+with socket.socket(type=socket.SOCK_DGRAM) as sock:
+    sock.bind(("0.0.0.0", 0))
+    assert sock.getsockname()[0] == "127.0.0.1"
+assert subprocess.check_output([sys.argv[1], "-qO-", "http://chatgpt.com:443/answer"]) == b"peer"
+""", sys.argv[3]], env=env, preexec_fn=user, check=True)
         print("passed: DNS fallback, outbound access, port isolation, Unix activity socket, rootless Docker, exit status and cleanup")
     finally:
         for process in reversed(processes):

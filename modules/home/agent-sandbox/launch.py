@@ -10,6 +10,7 @@ import json
 import os
 import re
 import resource
+import runpy
 import select
 from pathlib import Path
 import shutil
@@ -632,6 +633,39 @@ class Policy:
             os.close(fd)
 
 
+@contextmanager
+def pin_store_paths(paths):
+    # Nix scans /proc/*/fd for roots. Only the supervisor keeps these
+    # descriptors. The kernel also closes them on SIGKILL.
+    roots = {}
+    try:
+        for path in paths:
+            roots[path] = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+
+        # A running collector can have finished its scan. Use the same
+        # temporary root protocol as LocalStore::addTempRoots in gc.cc.
+        with socket.socket(socket.AF_UNIX) as gc:
+            try:
+                gc.connect("/nix/var/nix/gc-socket/socket")
+                for path in roots:
+                    gc.sendall(os.fsencode(path) + b"\n")
+                    reply = gc.recv(1)
+                    if not reply:
+                        break
+                    if reply != b"1":
+                        fail("unexpected response from the host garbage collector")
+            except (FileNotFoundError, ConnectionRefusedError, BrokenPipeError, ConnectionResetError):
+                # No collector, or it finished during registration.
+                pass
+        for path, fd in roots.items():
+            if not os.path.samestat(os.fstat(fd), os.lstat(path)):
+                fail(f"host garbage collection removed {path} during setup")
+        yield
+    finally:
+        for fd in roots.values():
+            os.close(fd)
+
+
 def start_daemon(resources, options, mounts, root, system, build_store, listener):
     # The daemon and agent have separate roots and PID namespaces. Only
     # the daemon can write the overlay. It cannot see the workspace.
@@ -653,6 +687,16 @@ def start_daemon(resources, options, mounts, root, system, build_store, listener
         with closing(sqlite3.connect(uri, uri=True)) as host:
             with closing(sqlite3.connect(db / "db.sqlite")) as local:
                 host.backup(local)
+                if not options.store_seed:
+                    # Nix keeps dependencies of each root. A path that only
+                    # refers to itself still needs a root.
+                    roots = local.execute("""
+                        SELECT path FROM ValidPaths WHERE NOT EXISTS (
+                            SELECT 1 FROM Refs WHERE reference = ValidPaths.id
+                            AND referrer != reference
+                        )
+                    """)
+                    resources.enter_context(pin_store_paths(path for path, in roots))
         (db / "schema").write_bytes((source / "schema").read_bytes())
 
         # Bubblewrap consumes its filter. Open an independent file description.
@@ -672,6 +716,27 @@ def start_daemon(resources, options, mounts, root, system, build_store, listener
                 "--", "/bin/sh", "-ec",
                 """
                 if test -d /build-store; then
+                    # Daemon-wide min-free would also collect the private overlay.
+                    free_space() {
+                        read -r blocks size <<< "$(@coreutils@/bin/stat -f -c '%a %S' /build-store)"
+                        free=$((blocks * size))
+                    }
+                    collect() {
+                        free_space
+                        if (( free < 8 * 1024**3 && free < threshold )); then
+                            "$1" --quiet --offline store gc --store /build-store --max "$((16 * 1024**3 - free))"
+                            # As in Nix autoGC, skip repeated scans if little space changed.
+                            free_space
+                            threshold=$((free * 97 / 100))
+                        fi
+                    }
+                    threshold=$((8 * 1024**3))
+                    collect "$1"
+                    (
+                        listener=$2
+                        exec {listener}<&-
+                        while @coreutils@/bin/sleep 10; do collect "$1"; done
+                    ) &
                     # The pinned host shell can have an unsigned local build.
                     "$1" --quiet copy --offline --no-check-sigs --from local --to /build-store "$3"
                     features=$("$1" --offline config show system-features)
@@ -787,6 +852,16 @@ def main(resources):
             config = scratch / "resolv.conf"
             config.write_text("options timeout:0 attempts:1\n")
         network = {Path("/etc/hosts"): options.hosts, resolver: config}
+        # In host mode Syd binds musl's DNS socket to loopback. Resolve
+        # Codex service names before Syd starts so wildcard binds stay restricted.
+        if config is None and options.syd and any(kind == "codex" for kind, *_ in options.agent):
+            _, entries = runpy.run_path("@network@")["endpoints"]("@openai@".split())
+            if entries:
+                hosts = Path("/etc/hosts")
+                snapshot = scratch / "hosts"
+                original = hosts.read_bytes() if hosts in options.system else b""
+                snapshot.write_bytes(original + b"\n" + entries.encode())
+                network[hosts] = snapshot
         for path in options.system:
             if network.get(path):
                 continue
@@ -895,6 +970,11 @@ def main(resources):
             log = resources.enter_context((scratch / "syd.log").open("x+b"))
             mounts += ["--setenv", "SYD_LOG_FD", str(log.fileno())]
             fds.append(log.fileno())
+        if not options.store_seed:
+            # The host can switch profiles before the first Nix request.
+            paths = set(re.findall(r"/nix/store/[0-9a-z]{32}-[a-zA-Z0-9+._?=-]+",
+                                   "\0".join(map(str, [*sys.argv, *system]))))
+            resources.enter_context(pin_store_paths(path for path in paths if os.path.lexists(path)))
         process = subprocess.Popen(mounts + protections + hides + child, env={}, pass_fds=fds)
         if options.store_shell:
             # Snapshot the database only when a client connects. Keep the

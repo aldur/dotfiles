@@ -144,7 +144,9 @@ host processes. Extra grants and the two Git exceptions reduce protection.
   client sends inputs through `/run/agent-nix.sock` and reads the store.
   The host daemon socket stays outside. Builds use the Nix sandbox.
   Use `nix build --no-link` to avoid stale links on the host.
-  Host garbage collection can remove inputs during a session.
+  The host keeps launch inputs until the session ends. After the first Nix
+  request, it also keeps all paths in the database copy. Garbage collection
+  can still remove newer paths.
   Without a database, only the read-only store is available.
 - **Services.** A session bus proxy that reaches only the listed bus names
   (`extraDbusTalk`). Selected sockets from the runtime directory
@@ -175,8 +177,10 @@ the private daemon trusts unsigned outputs from the shared store.
 Builds in the overlay and evaluations with `--store-seed` do not add
 outputs to the shared store.
 
-Host garbage collection skips this store. To clear it, stop all agents
-and remove `~/.cache/nix/agent-sandbox`.
+The host does not collect this store. The private daemon checks free space
+at startup and every 10 seconds. Below 8 GiB, Nix removes unused paths
+to recover up to 16 GiB of free space. If space stays low, Nix waits for
+a further 3% decrease before it tries again.
 
 ## Protected Git metadata
 
@@ -287,8 +291,8 @@ after real model turns against a local provider. Review new paths in
 [tests/transport.py](tests/transport.py) on upgrades. Only change persistence
 in [launch.py](launch.py) if a later launch needs the data.
 
-`agent-sandbox.tests.store` checks daemon startup, concurrent builds and
-reuse across workspaces in an offline namespace.
+`agent-sandbox.tests.store` checks daemon startup, garbage collection,
+concurrent builds and offline reuse across workspaces.
 
 `agent-sandbox-network` runs in a disposable VM, with software emulation when
 KVM is unavailable. It checks DNS, outbound HTTP to

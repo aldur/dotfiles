@@ -52,6 +52,6 @@ pkgs.testers.runNixOSTest {
     machine.start()
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_unit("register-nix-paths.service")
-    machine.succeed("${pkgs.python3}/bin/python3 ${./network.py} ${lib.getExe sandbox} ${../network.py}", timeout=600)
+    machine.succeed("${pkgs.python3}/bin/python3 ${./network.py} ${lib.getExe sandbox} ${../network.py} ${pkgs.pkgsStatic.busybox}/bin/wget", timeout=600)
   '';
 }
