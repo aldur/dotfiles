@@ -496,7 +496,7 @@ for kind in ['codex', 'claude']:
     root = Path.home() / ('.' + kind)
     (root / 'sessions/review').write_text(kind)
     (root / 'temp').touch()
-    (root / ('auth.json' if kind == 'codex' else '.credentials.json')).write_text(json.dumps({'token': kind}))
+    (root / ('auth.json' if kind == 'codex' else '.credentials.json')).resolve().write_text(json.dumps({'token': kind}))
 """])
     run([config['sandbox'], '--profile', 'codex', '--profile', 'claude', '--', sys.executable, '-c', check])
     run([config['sandbox'], '--profile', 'codex', '--', sys.executable, '-c',
@@ -725,7 +725,8 @@ class Terminal:
         return '\n'.join(self.screen.display)
 
     def until(self, condition, description):
-        while True:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
             self.pump()
             if condition():
                 return
@@ -766,6 +767,18 @@ result.with_suffix('.tmp').replace(result)
             continue
         version = run([launcher, '--version']).stdout.strip()
         print(f'testing real {kind}-yolo: {version}', flush=True)
+        if kind == 'codex':
+            sandbox = [config['sandbox'], '--network', 'host', '--profile', 'codex', '--']
+            client = [*sandbox, config['native']['codex'], '--no-daemon']
+            run([*client, 'login', '--with-api-key'], input='sk-fixture-no-network')
+            run([*client, 'login', 'status'])
+            print('passed: Codex login across launches', flush=True)
+            run([*sandbox, sys.executable, '-c', """
+from pathlib import Path
+import json
+entry = dict(session_id='12345678-1234-1234-1234-123456789012', ts=1, text='previous-fixture-prompt')
+(Path.home() / '.codex/history.jsonl').write_text(json.dumps(entry) + chr(10))
+"""])
         previous_index = None
         for variable in ('EDITOR', 'VISUAL'):
             result = WORK / 'editor-result.json'
@@ -809,6 +822,13 @@ result.with_suffix('.tmp').replace(result)
                 # sequence and text write as pasted input.
                 terminal.until(lambda: 'edited-in-external-editor' not in terminal.text(),
                                f'{kind} did not clear the edited draft')
+                if kind == 'codex' and variable == 'EDITOR':
+                    terminal.send(b'\x10')
+                    terminal.until(lambda: 'previous-fixture-prompt' in terminal.text(),
+                                   'Ctrl-P did not recall the previous prompt')
+                    terminal.send(b'\x15')
+                    terminal.until(lambda: 'previous-fixture-prompt' not in terminal.text(),
+                                   'Ctrl-U did not clear the previous prompt')
                 terminal.send(b'/exit')
                 terminal.until(lambda: '/exit' in terminal.text(), f'{kind} did not accept the exit command')
                 terminal.send(b'\r')

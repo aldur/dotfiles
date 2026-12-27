@@ -375,7 +375,7 @@ for root in (home / '.cache', Path('/tmp'), Path('/var/tmp')):
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True) as process:
             try:
-                assert process.stdout.readline().strip() == "ready"
+                assert process.stdout.readline().strip() == "ready", process.stderr.read()
                 yield process
             finally:
                 if process.poll() is None:
@@ -463,7 +463,7 @@ assert not (root / 'sessions/thread').exists()
 assert not (root / 'fixture.sqlite').exists()
 assert not (root / 'hooks/test').exists()
 ''', '--profile', kind)
-        for invalid in ("auth.unlink(); auth.symlink_to('/dev/null')", "auth.write_text('invalid')"):
+        for invalid in ("auth.unlink(); auth.symlink_to('/dev/null')", "auth.resolve().write_text('invalid')"):
             result = sandbox(repo, f"auth = Path.home() / '.{kind}' / {auth_name!r}; {invalid}",
                              '--profile', kind, check=False)
             assert result.returncode != 0, invalid
@@ -561,6 +561,38 @@ assert 'fixture-token' not in config.read_text()
                 assert process.returncode == 0
                 assert not (preserved / '.lazygit.yml').exists()
 
+    with paused(empty, """
+root = Path.home() / '.codex'
+(root / 'history.jsonl').write_text('previous prompt')
+(root / 'session_index.jsonl').write_text('session name')
+(root / 'thread-writer-locks/fixture').touch()
+# Codex resolves the login path before the atomic replacement.
+auth = (root / 'auth.json').resolve()
+replacement = auth.with_suffix('.tmp')
+replacement.write_text('{"token":"live"}')
+replacement.replace(auth)
+""", "--profile", "codex") as first:
+        sandbox(empty, """
+import json
+root = Path.home() / '.codex'
+assert (root / 'history.jsonl').read_text() == 'previous prompt'
+assert (root / 'session_index.jsonl').read_text() == 'session name'
+assert (root / 'thread-writer-locks/fixture').exists()
+assert json.loads((root / 'auth.json').read_text()) == {'token': 'live'}
+""", "--profile", "codex")
+        sandbox(other, """
+import json
+root = Path.home() / '.codex'
+assert not (root / 'history.jsonl').read_bytes()
+assert not (root / 'session_index.jsonl').read_bytes()
+assert not (root / 'thread-writer-locks/fixture').exists()
+assert json.loads((root / 'auth.json').read_text()) == {'token': 'live'}
+""", "--profile", "codex")
+        first.communicate()
+        assert first.returncode == 0
+    sandbox(empty, "assert (Path.home() / '.codex/history.jsonl').read_text() == 'previous prompt'",
+            "--profile", "codex")
+
     def refreshing(token):
         return paused(empty, f"""
 import json
@@ -576,7 +608,7 @@ replacement.replace(Path.home() / '.codex/auth.json')
             sandbox(empty, f'''
 import json
 assert (Path.home() / '.codex/sessions/memory').read_text() == 'concurrent update'
-(Path.home() / '.codex/auth.json').write_text(json.dumps({{'token': {expected!r}}}))
+(Path.home() / '.codex/auth.json').resolve().write_text(json.dumps({{'token': {expected!r}}}))
 ''', '--profile', 'codex')
             (empty / '.lazygit.yml').write_text('human edit')
             stdout, stderr = first.communicate()

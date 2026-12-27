@@ -236,7 +236,9 @@ directories persist by default.
 - Pi uses `sessions` under `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
 
 Codex keeps SQLite state under `sessions/.sqlite` to avoid indexing the
-same transcripts at each launch. Each workspace also has a model cache.
+same transcripts at each launch. Each workspace has its own prompt history,
+session index, thread locks and model cache. Ctrl-P recalls prompts from
+that workspace.
 With an API key, Codex uses the bundled model list. To request the live
 list, use `codex-yolo -- -c features.api_key_model_discovery=true`.
 Diagnostic logs stay temporary.
@@ -256,10 +258,11 @@ launcher seeds `auth.json` or Claude's `.credentials.json` from the host.
 At exit it saves changes in `.agent-sandbox-auth.json` in the agent
 directory. On read-only homes, put the login file in the agent directory's
 `.sandbox-auth/` subdirectory. The launcher saves updates there too.
-Only the launcher needs this directory. The sandbox receives a private copy
-of the login file. A change to the host login takes priority. Conflicting updates
-keep the first result and report an error. SIGKILL can lose a refresh. Token rotation can invalidate the host
-login.
+Only the launcher needs this directory. Concurrent Codex clients share
+a sandbox login and its locks. The last client saves the login at exit.
+Claude and Pi get separate copies per launch. A new host login takes
+priority. Conflicting updates keep the first result and report an error.
+SIGKILL can lose a refresh. Token rotation can invalidate the host login.
 
 Treat session data and workspace files as untrusted. These directories
 are writable. Project instructions and hooks can affect later runs.

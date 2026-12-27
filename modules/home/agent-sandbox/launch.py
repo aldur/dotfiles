@@ -192,7 +192,60 @@ def read_auth(path):
     return data
 
 
-def credentials(host, private, name, resources):
+def codex_login(target, registry, origin, resources, save):
+    # Codex resolves the login link before it locks and replaces the file.
+    # Share that directory only while clients use the same host login.
+    live = registry / f"codex-{origin}"
+    if not live.exists():
+        staging = directory(target.parent.parent / "new-login")
+        if target.exists():
+            target.rename(staging / target.name)
+        staging.rename(live)
+    else:
+        directory(live)
+        target.unlink(missing_ok=True)
+    auth = live / target.name
+    initial = read_auth(auth)
+    link = Path(".login") / target.name
+    target.symlink_to(link)
+    fd = os.open(live, os.O_DIRECTORY | os.O_NOFOLLOW)
+    resources.callback(os.close, fd)
+    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+    @resources.callback
+    def finish():
+        with lock_directory(registry, wait=True):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                last = False
+                active = auth
+            else:
+                # The last client saves the login. Scratch cleanup removes the locks.
+                last = True
+                retired = target.parent.parent / "old-login"
+                live.rename(retired)
+                active = retired / target.name
+            # Logout removes the link. Older clients can replace it.
+            conflict = False
+            if not target.is_symlink() or target.readlink() != link:
+                updated = read_auth(target)
+                current = read_auth(active)
+                if current != initial and current != updated:
+                    conflict = True
+                elif updated is None:
+                    active.unlink(missing_ok=True)
+                else:
+                    target.replace(active)
+            if last:
+                save(read_auth(active))
+            if conflict:
+                fail("concurrent credential change, kept the first update")
+
+    return live
+
+
+def credentials(host, private, name, resources, registry=None):
     # Clients replace credentials by rename. Keep their updates separate
     # from host login files. A new host login supersedes the sandbox copy.
     login = read_auth(host / name)
@@ -208,10 +261,7 @@ def credentials(host, private, name, resources):
         target.write_bytes(seed)
         target.chmod(0o600)
 
-    # ExitStack runs this after Bubblewrap stops, including on SIGTERM.
-    @resources.callback
-    def save():
-        updated = read_auth(target)
+    def save(updated):
         if updated == seed:
             return
         change = {"origin": origin, "auth": json.loads(updated) if updated else None}
@@ -227,6 +277,10 @@ def credentials(host, private, name, resources):
                 json.dump(change, out)
                 out.close()
                 Path(out.name).replace(saved)
+
+    if registry is not None:
+        return codex_login(target, registry, origin, resources, save)
+    resources.callback(lambda: save(read_auth(target)))
 
 
 class Policy:
@@ -345,15 +399,27 @@ class Policy:
         private = directory(scratch / kind)
         # A read-only profile has a separate mount for atomic login updates.
         login = directory(path / ".sandbox-auth") if os.statvfs(path).f_flag & os.ST_RDONLY else path
-        credentials(login, private, AUTH[kind], resources)
+        registry = self.reservations.root
+        with lock_directory(registry, wait=True):
+            live = credentials(login, private, AUTH[kind], resources, registry if kind == "codex" else None)
         mounts = self.bind(private, path, readonly=False)
         if kind == "codex":
-            cache = directory(login / ".sandbox-models") / key
-            os.close(os.open(cache, os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
-            mounts += self.bind(cache, path / "models_cache.json", readonly=False)
-            info = os.fstat(self.fds[-1])
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
-                fail(f"unsafe model cache: {cache}")
+            mounts += self.bind(live, path / ".login", readonly=False)
+            state = directory(login / ".sandbox-state" / key)
+            mounts += self.bind(directory(state / "thread-writer-locks"), path / "thread-writer-locks", readonly=False)
+            files = {
+                "auth.lock": live / "auth.lock",
+                "models_cache.json": directory(login / ".sandbox-models") / key,
+                "history.jsonl": state / "history.jsonl",
+                "session_index.jsonl": state / "session_index.jsonl",
+                "session_index.jsonl.lock": state / "session_index.jsonl.lock",
+            }
+            for name, source in files.items():
+                os.close(os.open(source, os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
+                mounts += self.bind(source, path / name, readonly=False)
+                info = os.fstat(self.fds[-1])
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+                    fail(f"unsafe Codex state file: {source}")
         if kind == "pi" and not self.git_write:
             mounts += self.bind(directory(scratch / "pi-git"), path / ".git")
         for name in HISTORY[kind]:
