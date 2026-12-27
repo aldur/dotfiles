@@ -91,14 +91,27 @@ assert subprocess.run([GIT, 'add', 'file'], capture_output=True).returncode != 0
     (repo / "AGENTS.md").write_text("fixture instructions")
     result = sandbox(repo, "pass", "--git-write", check=False)
     assert result.returncode and "--no-syd" in result.stderr
+    extra = repo.parent / "extra[1]$HOME"
+    extra.mkdir()
     sandbox(repo, """
 import os, socket, subprocess
 from pathlib import Path
-for root in (Path.cwd(), Path.home() / 'Shared code'):
+for root in (Path.cwd(), Path.home() / 'Shared code', Path(EXTRA)):
     new = root / 'new/tree'
     new.mkdir(parents=True)
     file = new / 'source'
     file.write_text('ok')
+    for name in ('.agents', '.claude', '.codex', '.pi', '.mcp.json'):
+        control = new / name
+        denied(control.mkdir)
+        denied(control.touch)
+        denied(lambda: file.rename(control))
+        denied(lambda: control.symlink_to(file))
+        assert not control.exists()
+    for name in ('AGENTS.md', 'CLAUDE.md'):
+        guide = new / name
+        guide.write_text('editable')
+        guide.unlink()
     git = new / '.git'
     denied(git.mkdir)
     denied(git.touch)
@@ -119,9 +132,9 @@ for root in (Path.cwd(), Path.home() / 'Shared code'):
     new.rename(new.with_name('moved'))
     new.with_name('moved').rmdir()
     (root / 'new').rmdir()
-""".replace("GIT", repr(git)), "--profile", "codex")
+""".replace("GIT", repr(git)).replace("EXTRA", repr(str(extra))), "--profile", "codex", "--rw", str(extra))
     assert not (repo / 'new').exists()
-    print("passed: Syd reserves new Git names in writable grants", flush=True)
+    print("passed: Syd protects nested Git and agent settings in writable grants", flush=True)
 
     instructions = repo / "docs"
     instructions.mkdir()

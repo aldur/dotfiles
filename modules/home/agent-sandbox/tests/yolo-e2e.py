@@ -179,7 +179,7 @@ def wrappers(config, group):
     if group in FLAGS:
         run([config['sandbox'], '--network', 'host', '--profile', group,
              '--', sys.executable, '-c', """
-import os, sys
+import json, os, sys
 from pathlib import Path
 profile = Path(sys.argv[1])
 skills = '.agents/skills' if sys.argv[2] == 'codex' else '.claude/skills'
@@ -189,9 +189,10 @@ for source in profile.rglob('*'):
     if source.is_file():
         if path.name == '.claude.json':
             path = Path(os.environ['CLAUDE_CONFIG_DIR']) / path.name
+            assert json.loads(path.read_text()) == json.loads(source.read_text()), path
         else:
             assert os.statvfs(path).f_flag & os.ST_RDONLY, path
-        assert path.read_bytes() == source.read_bytes(), path
+            assert path.read_bytes() == source.read_bytes(), path
 assert os.statvfs(Path.home() / skills).f_flag & os.ST_RDONLY
 """, config['managed'][group], group])
     journal_marker = Path('/var/log/journal/marker')

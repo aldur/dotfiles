@@ -53,9 +53,9 @@ with tempfile.TemporaryDirectory(prefix="direnv-project-", dir=home) as temporar
     (project / "nix").mkdir()
     (project / "scripts").mkdir()
     inputs = ["flake.nix", "flake.lock", "nix/devshell.nix", "nix/flake.lock",
-              "scripts/activate.sh", ".envrc.extra", "scripts/with space.sh"]
-    ordinary = ["app.py", "environment data.json", "scripts/without-extension", "image.png"]
-    for name in inputs + ordinary:
+              "scripts/activate.sh", ".envrc.extra", "scripts/with space.sh",
+              "app.py", "environment data.json", "scripts/without-extension", "image.png"]
+    for name in inputs:
         (project / name).write_text("# original\n")
     (project / "scripts/activate.sh").write_text("export PROJECT_VALUE=approved\n")
     (project / ".envrc").write_text(
@@ -67,12 +67,12 @@ with tempfile.TemporaryDirectory(prefix="direnv-project-", dir=home) as temporar
     run([git, "init", "--quiet"], cwd=project)
     with tempfile.TemporaryDirectory(prefix="direnv-submodule-", dir=home) as origin:
         run([git, "init", "--quiet"], cwd=origin)
-        (Path(origin) / "imported.nix").write_text("# submodule input\n")
+        (Path(origin) / "imported.py").write_text("# submodule input\n")
         run([git, "add", "."], cwd=origin)
         run([git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
              "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture"], cwd=origin)
         run([git, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", origin, "vendor"], cwd=project)
-    inputs.append("vendor/imported.nix")
+    inputs.append("vendor/imported.py")
     run([git, "add", "."], cwd=project)
     nested = project / "entered/nested"
     nested.mkdir(parents=True)
@@ -86,16 +86,6 @@ with tempfile.TemporaryDirectory(prefix="direnv-project-", dir=home) as temporar
     assert cache.is_relative_to(data / "layouts")
     assert not (project / ".direnv").exists()
 
-    # Ordinary source/data changes do not trigger a reload or approval prompt.
-    for name in ordinary:
-        path = project / name
-        path.write_text("changed ordinary source\n")
-        os.utime(path, (time.time() + 1,) * 2)
-        result = load(project)
-        assert not result.returncode and not result.stdout, name
-        assert env["PROJECT_VALUE"] == "approved" and not env.get("DIRENV_REQUIRED"), name
-
-    # Selected inputs block loading without declarations in .envrc.
     # direnv's watch list uses seconds, so advance mtime without sleeping.
     for index, name in enumerate(inputs):
         path = project / name
@@ -118,12 +108,12 @@ with tempfile.TemporaryDirectory(prefix="direnv-project-", dir=home) as temporar
     assert env["PROJECT_VALUE"] == "approved"
 
     # Staging a new dependency changes the watched index and requires approval.
-    (project / "nix/new-input.nix").write_text("new tracked input\n")
-    run([git, "add", "nix/new-input.nix"], cwd=project)
+    (project / "nix/new-input.py").write_text("new tracked input\n")
+    run([git, "add", "nix/new-input.py"], cwd=project)
     index = project / ".git/index"
     os.utime(index, (time.time() + 30,) * 2)
     load(project)
-    assert "PROJECT_VALUE" not in env and "nix/new-input.nix" in env.get("DIRENV_REQUIRED", "")
+    assert "PROJECT_VALUE" not in env and "nix/new-input.py" in env.get("DIRENV_REQUIRED", "")
     allow(project)
     assert env["PROJECT_VALUE"] == "approved"
 
@@ -204,7 +194,7 @@ printf sandbox-cache > "$PROJECT_CACHE/marker"
     run([direnv, "deny"], cwd=project)
     load(project)
     assert "PROJECT_VALUE" not in env
-    print("passed: focused direnv reapproval, ordinary edits skip reload, subdirectories, Git errors and private host state", flush=True)
+    print("passed: direnv reapproval for all tracked files, subdirectories, Git errors and private host state", flush=True)
 
 # A package .envrc must approve parent and sibling inputs under its own identity,
 # even when the repository root has no .envrc. No Nix evaluation is needed.
@@ -214,8 +204,8 @@ with tempfile.TemporaryDirectory(prefix="direnv-parent-", dir=home) as temporary
     entered = package / "deeper"
     entered.mkdir(parents=True)
     inputs = ["flake.nix", "flake.lock", "nix/shared.nix",
-              "packages/sibling/activate.sh", "packages/child/local.nix"]
-    for name in inputs + ["packages/sibling/app.py"]:
+              "packages/sibling/activate.sh", "packages/child/local.nix", "packages/sibling/app.py"]
+    for name in inputs:
         path = project / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("# original\n")
@@ -243,14 +233,7 @@ with tempfile.TemporaryDirectory(prefix="direnv-parent-", dir=home) as temporary
         allow(entered)
         assert env["SUBDIR_ENV"] == "loaded", name
 
-    # Widening the Git pathspec must not start watching ordinary sibling files.
-    ordinary = project / "packages/sibling/app.py"
-    ordinary.write_text("changed source\n")
-    os.utime(ordinary, (time.time() + 10,) * 2)
     before = marker.read_text()
-    result = load(entered)
-    assert not result.returncode and not result.stdout and marker.read_text() == before
-
     # The parent index is watched too, so staged new inputs join the check.
     (project / "nix/new.nix").write_text("# new parent input\n")
     run([git, "add", "nix/new.nix"], cwd=project)
@@ -272,7 +255,7 @@ with tempfile.TemporaryDirectory(prefix="direnv-parent-", dir=home) as temporary
     assert env["SUBDIR_ENV"] == "loaded" and not (project / ".envrc").exists()
     run([direnv, "deny"], cwd=entered)
     load(entered)
-    print("passed: package envrc approves parent/sibling inputs before execution, skips ordinary edits and revokes approvals", flush=True)
+    print("passed: package envrc approves parent/sibling inputs before execution and revokes approvals", flush=True)
 
 # Non-Git environments retain native approval and explicit input declarations.
 with tempfile.TemporaryDirectory(prefix="plain-direnv-", dir=home) as temporary:

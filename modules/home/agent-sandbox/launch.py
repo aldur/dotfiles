@@ -8,6 +8,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import resource
 import select
 from pathlib import Path
@@ -694,6 +695,21 @@ extra-substituters = $store&priority=1&trusted=true"
             resources.callback(daemon.terminate)
 
 
+def syd_filters(writable):
+    operations = "wpath,cpath,tpath,symlink,mkfifo,net/bind"
+    filters = [
+        f"-msandbox/{operations}:on", f"-mdefault/{operations}:allow",
+        f"-mfilter/{operations}+/**/.git/***",
+    ]
+    for _, destination in writable:
+        # Escape wildcards. Hex encoding prevents Syd variable expansion.
+        root = re.sub(rb"([\\*?\[])", rb"\\\1", os.fsencode(destination))
+        for name in PROJECT_CONTROLS:
+            pattern = root + b"/**/" + os.fsencode(name)
+            filters.append(f"-mfilter/{operations}+{pattern.hex()}")
+    return filters
+
+
 def main(resources):
     parent = os.getppid()
     parser = argparse.ArgumentParser()
@@ -863,6 +879,9 @@ def main(resources):
         hides = []
         for path in options.hide:
             hides += ["--tmpfs", str(path)] if path.is_dir() else ["--ro-bind", str(options.empty_file), str(path)]
+        if options.syd:
+            index = child.index("--sandbox-filters")
+            child[index:index + 1] = syd_filters(writable)
         if options.syd and options.store_shell:
             # Nix requests a 60 MiB stack. Syd blocks later limit changes.
             soft, hard = resource.getrlimit(resource.RLIMIT_STACK)

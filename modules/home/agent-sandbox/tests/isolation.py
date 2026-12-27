@@ -1,5 +1,6 @@
 """Run inside the sandbox; all host endpoints belong to the outer fixture."""
 import errno
+import json
 import os
 from pathlib import Path
 import signal
@@ -11,6 +12,10 @@ import sys
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
+
+if os.environ["TEST_AGENT"] == "claude":
+    profile = Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json"
+    assert json.loads(profile.read_text())["declared"] is True
 
 # Syd hides the supervisor's environment.
 try:

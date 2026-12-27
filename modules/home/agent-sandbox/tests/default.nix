@@ -111,9 +111,6 @@ let
     fi
     mkdir -p "$HOME/.$TEST_AGENT/sessions"
     echo session > "$HOME/.$TEST_AGENT/sessions/probe-session"
-    if [ "$TEST_AGENT" = claude ]; then
-      grep -q '"declared":true' "$CLAUDE_CONFIG_DIR/.claude.json"
-    fi
     test ! -e "$HOME/.$TEST_AGENT/bin/tool"
     test "$(cat "$HOME/.config/fish/config.fish")" = config
     if (echo changed > "$HOME/.config/fish/config.fish") 2>/dev/null; then

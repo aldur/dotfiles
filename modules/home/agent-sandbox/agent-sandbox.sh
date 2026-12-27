@@ -340,11 +340,9 @@ if [ "$argc_no_syd" = 0 ]; then
   if [ "$allow_journal" = 1 ] || [ "$argc_journal" = 1 ]; then
     syd_args+=(-mtrace/allow_unsafe_machine_id:1)
   fi
-  operations=wpath,cpath,tpath,symlink,mkfifo,net/bind
-  set -- "$sandbox_syd" -poff "-msandbox/$operations:on" "-mdefault/$operations:allow" \
-    "-mfilter/$operations+/**/.git/***" "${syd_args[@]}" -mlock:on -- "$@"
+  set -- "$sandbox_syd" -poff --sandbox-filters "${syd_args[@]}" -mlock:on -- "$@"
 else
-  printf '%s\n' 'agent-sandbox: WARNING: --no-syd permits new nested Git repositories.' >&2
+  printf '%s\n' 'agent-sandbox: WARNING: --no-syd permits new nested Git repositories and agent settings.' >&2
 fi
 
 # Hidden paths are mounted empty. The launcher mounts them last, after its

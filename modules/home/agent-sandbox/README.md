@@ -18,7 +18,7 @@ agent-sandbox --workspace ~/Work/project --ro ~/Documents/reference --rw ~/Work/
 | `--ro PATH` | Also mount this file or directory, read-only. Repeatable. |
 | `--rw PATH` | Also mount this file or directory, writable. Repeatable. |
 | `--env NAME` | Also pass this environment variable. Repeatable. |
-| `--no-syd` | Disable Syd for one launch. This permits new nested repositories. |
+| `--no-syd` | Disable Syd for one launch. This permits new nested repositories and agent settings. |
 | `--no-syd --git-write` | Also permit changes to existing Git metadata. |
 | `--kvm` | Give the agent and its Nix builds access to `/dev/kvm`. |
 | `--tun` | Forward `/dev/net/tun` for nested private networks. |
@@ -208,14 +208,12 @@ Agents can edit `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` and
 `CLAUDE.local.md` in the workspace. Use `--ro PATH` to protect a file.
 With `--no-syd`, these files have the same protection as project settings.
 
-The sandbox protects `.mcp.json`, `.agents`, `.claude`, `.codex` and `.pi`
-from writes.
-
-At each writable directory root and nested Git repository, the launcher
-reserves missing names with empty directories until the last launch exits.
-Elsewhere, it protects only paths present at startup. A linked control
-file can prevent startup. Review new subdirectories and scripts that
-existing hooks call before you trust a project.
+Syd blocks the creation of `.mcp.json`, `.agents`, `.claude`, `.codex` and
+`.pi` at any depth. The launcher mounts existing settings read-only.
+It reserves missing names at writable roots and nested Git repositories
+until the last session exits. With `--no-syd`, new settings can appear
+elsewhere. Review instructions and scripts that hooks call before you
+trust a project.
 
 ## Agent state
 
