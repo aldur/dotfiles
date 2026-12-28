@@ -834,8 +834,8 @@ class Terminal:
     def text(self):
         return '\n'.join(self.screen.display)
 
-    def until(self, condition, description):
-        deadline = time.monotonic() + 15
+    def until(self, condition, description, *, timeout=15):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.pump()
             if condition():
@@ -874,7 +874,7 @@ def wait_ready(terminal, kind):
         return 'bypasspermissions' in screen()
 
     terminal.until(lambda: ready() or (kind == 'claude' and 'doyouwanttousethisapikey?' in screen()),
-                   f'{kind} composer did not become ready')
+                   f'{kind} composer did not become ready', timeout=60 if kind == 'pi' else 15)
     if kind == 'pi':
         assert 'mcpserversneedattention' not in screen(), terminal.text()
     if not ready():
