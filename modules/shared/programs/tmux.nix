@@ -12,18 +12,14 @@ in
   terminal = "tmux-256color";
   baseIndex = 1;
   clock24 = true;
-  customPaneNavigationAndResize = true;
   # https://neovim.io/doc/user/faq.html#_esc-in-tmux-or-gnu-screen-is-delayed
   escapeTime = 10;
   historyLimit = 50000;
   secureSocket = lib.mkDefault true; # macOS disables it and overrides /tmp
-  keyMode = "vi";
   newSession = true;
 
   extraConfig = ''
-    # Only tmux can copy to the terminal. Ignore clipboard requests from panes.
-    set -s set-clipboard external
-    set -s get-clipboard off
+    ${builtins.readFile ./tmux-minimal.conf}
 
     # enable RGB support and make nvim autoread work
     set -as terminal-features ',*-256color:RGB'
@@ -39,17 +35,11 @@ in
     set -as terminal-features ',*:usstyle'
     set -as terminal-features ',*:strikethrough'
 
-    # mouse support
-    set -g mouse on
-
     # Keep panels where a process fails
     set -g remain-on-exit failed
 
     # required by nvim
     set-option -g focus-events on
-
-    # automatically re-number windows (do not leave gaps)
-    set -g renumber-windows on
 
     # silence detection is opt-in per window (toggled via the binding below);
     # show the flag in the status line instead of popping a message
@@ -59,41 +49,14 @@ in
     set -g set-titles on
     set -g set-titles-string "#H - #W - #{pane_title}"
 
-    # c-a twice sends c-a to the terminal
-    bind C-a send-prefix
-
-    # session/window/pane picker
-    bind S choose-tree
-
     # Center the window list
     set -g status-justify centre
 
-    # split with vi keybindings opening to the current pane's path
-    bind-key s split-window -v -c "#{pane_current_path}"
-    bind-key v split-window -h -c "#{pane_current_path}"
-
-    # Rectangle mode stays on after a yank.
-    bind -T copy-mode-vi v {
-      send-keys -X rectangle-off
-      send-keys -X begin-selection
-    }
-    bind -T copy-mode-vi C-v if-shell -F '#{selection_active}' {
-      send-keys -X rectangle-toggle
-    } {
-      send-keys -X begin-selection
-      send-keys -X rectangle-on
-    }
     bind-key -T copy-mode-vi E if-shell -F '#{selection_present}' {
       send-keys -X pipe-and-cancel 'tmux-palette edit-selection #{q:client_name}'
     } {
       send-keys -X next-space-end
     }
-    # escape to exit copy mode
-    bind -T copy-mode-vi Escape send-keys -X cancel
-
-    # Jump to previous/next prompt with [ and ]
-    bind-key -T copy-mode-vi [ send-keys -X previous-prompt
-    bind-key -T copy-mode-vi ] send-keys -X next-prompt
 
     # Fuzzy command palette for seldom-used tmux actions
     bind-key / display-popup -E -w 60% -h 50% tmux-palette
@@ -126,10 +89,8 @@ in
 
     # Press C-c to exit the task browser.
     bind-key t display-popup -E -w 95% -h 95% taskmd-ui-popup
-    bind-key T clock-mode
 
-    # Both keys stay in copy mode. Y removes whitespace at both ends.
-    bind -T copy-mode-vi y send-keys -X copy-selection
+    # Remove whitespace at both ends of the selection.
     bind -T copy-mode-vi Y send-keys -X pipe 'jq -Rsj trim | tmux load-buffer -w -t #{q:client_name} -'
 
     # --- Theming ---

@@ -16,6 +16,7 @@ in
     ./modules/fish.nix
     ./modules/nix.nix
     ./modules/nixpkgs.nix
+    ./modules/shared/cli.nix
 
     {
       home-manager = {
@@ -40,5 +41,5 @@ in
     )
   ];
 
-  environment.systemPackages = packages.cli ++ packages.terminfo;
+  environment.systemPackages = packages.terminfo;
 }

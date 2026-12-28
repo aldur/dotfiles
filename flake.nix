@@ -371,9 +371,7 @@
         apparmor = ./modules/nixos/apparmor.nix;
         default-editor = ./modules/nixos/default_editor.nix;
         qemu-guest = ./modules/nixos/qemu-guest.nix;
-        cli = { pkgs, lib, ... }: {
-          environment.systemPackages = (import ./modules/shared/environment.nix { inherit pkgs lib; }).cli;
-        };
+        cli = ./modules/shared/cli.nix;
         environment = { pkgs, lib, ... }: {
           environment.systemPackages =
             (import ./modules/shared/environment.nix { inherit pkgs lib; }).terminfo;

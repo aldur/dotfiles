@@ -450,7 +450,6 @@ in
 
     tmux = (import ../shared/programs/tmux.nix { inherit lib; }) // {
       enable = true;
-      prefix = "c-a";
     };
 
     gpg = {
