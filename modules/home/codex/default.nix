@@ -86,30 +86,6 @@ let
     describe = "Run codex in the sandbox, with no approvals and no native sandbox";
     inherit sandbox;
     text = ''
-      if [ "''${#sandbox[@]}" -gt 0 ]; then
-        login_check=${../agent-sandbox/launch.py}
-        # Let the refresh finish if the terminal closes. Bash delays the
-        # traps until the separate session exits.
-        if [ -t 0 ]; then
-          case "''${1-}" in
-            login | logout | remote-control | help | -h | --help | -V | --version) ;;
-            *)
-              trap 'exit 129' HUP
-              trap 'exit 0' INT
-              setsid --wait "''${launch[@]}" "''${sandbox[@]}" \
-                ${lib.getExe tomlPython} -I "$login_check" --check-login codex detached </dev/null
-              trap - HUP INT
-              login_check=
-              ;;
-          esac
-        fi
-        mode=(--sandboxed-yolo "$login_check")
-      elif [ "''${1-}" = update ]; then
-        cd "$HOME"
-        exec "''${launch[@]}" codex "$@"
-      else
-        mode=(--yolo)
-      fi
       if [ "''${1-}" = remote-control ]; then
         if [ "''${#sandbox[@]}" -eq 0 ]; then
           echo "codex-yolo: remote-control requires the agent sandbox" >&2
@@ -119,10 +95,30 @@ let
         shift
         exec "''${launch[@]}" "''${sandbox[@]}" codex remote-control --no-daemon "$@"
       fi
+      wrapper=(${lib.getExe tomlPython} -I ${./merge-codex-config.py})
+      command=(codex --dangerously-bypass-approvals-and-sandbox "$@")
+      if [ "''${#sandbox[@]}" -gt 0 ]; then
+        login_check=${../agent-sandbox/launch.py}
+        # Bash waits for the separate session to save the refresh before
+        # it runs the trap for a closed terminal or Ctrl-C.
+        if [ -t 0 ]; then
+          trap 'exit 129' HUP
+          trap 'exit 0' INT
+          setsid --wait "''${launch[@]}" "''${sandbox[@]}" "''${wrapper[@]}" \
+            --check-login "$login_check" "''${command[@]}" </dev/null
+          trap - HUP INT
+          login_check=
+        fi
+        mode=(--sandboxed-yolo "$login_check")
+      elif [ "''${1-}" = update ]; then
+        cd "$HOME"
+        exec "''${launch[@]}" codex "$@"
+      else
+        mode=(--yolo)
+      fi
       # Supply workspace trust after --workspace handling without rewriting
       # the shared user config.toml.
-      exec "''${launch[@]}" "''${sandbox[@]}" ${lib.getExe tomlPython} -I ${./merge-codex-config.py} \
-        "''${mode[@]}" codex --dangerously-bypass-approvals-and-sandbox "$@"
+      exec "''${launch[@]}" "''${sandbox[@]}" "''${wrapper[@]}" "''${mode[@]}" "''${command[@]}"
     '';
   };
 in

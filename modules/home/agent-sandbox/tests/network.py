@@ -265,7 +265,13 @@ def store(wrapper):
                                            text=True).strip()
         assert local("sh", "-ec", 'test ! -e /nix/var/nix/daemon-socket/socket; echo "$NIX_REMOTE"') == "unix:///run/agent-nix.sock"
         assert not Path("/home/tester/.cache/nix/agent-sandbox").exists()
+        registry = Path(f"/tmp/agent-sandbox-reservations-{os.getuid()}")
+        stale = registry / "store-scratch-stale"
+        stale.mkdir()
+        (stale / "output").touch()
+        stale.chmod(0o500)
         check_gc([*sandbox, checkout])
+        wait_for(lambda: not list(registry.glob("store-scratch-*")))
         check_build_gc(wrapper)
         assert json.loads(local("nix", "store", "info", "--json"))["trusted"] is False
         existing = str(Path(sys.executable).resolve().parents[1])

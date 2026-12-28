@@ -218,6 +218,23 @@ if [ "$allow_docker" = 1 ] || [ "$argc_docker" = 1 ]; then
   )
 fi
 
+cleanup() {
+  if [ -n "${proxy_pid:-}" ]; then
+    kill "$proxy_pid" 2>/dev/null || true
+    rm -rf -- "$proxy_dir"
+  fi
+  # Start cleanup outside the network supervisor. It reaps all descendants.
+  local stores=("/tmp/agent-sandbox-reservations-$uid"/store-scratch-*)
+  if [ -d "${stores[0]:-}" ]; then
+    (
+      close_extra_fds
+      exec "$sandbox_python" -I "$sandbox_launcher" --clean-stores
+    ) </dev/null >/dev/null 2>&1 &
+  fi
+}
+proxy_pid=
+trap cleanup EXIT
+
 # The proxy runs outside the sandbox and exports only the filtered socket.
 if [ "$enable_dbus" = 1 ]; then
   bus_addr=${DBUS_SESSION_BUS_ADDRESS:-unix:path=$host_runtime/bus}
@@ -233,7 +250,6 @@ if [ "$enable_dbus" = 1 ]; then
     exec xdg-dbus-proxy --fd=1 "$bus_addr" "$proxy_sock" "${proxy_args[@]}"
   )
   proxy_pid=$!
-  trap 'kill "$proxy_pid" 2>/dev/null || true; rm -rf -- "$proxy_dir"' EXIT
   read -r -N 1 -t 1 -u "$proxy_fd" || die "xdg-dbus-proxy did not come up"
   service_mounts+=(--bind "$proxy_sock" "$runtime/bus")
 fi

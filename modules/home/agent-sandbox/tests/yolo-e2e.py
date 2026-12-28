@@ -838,6 +838,9 @@ def codex_refresh(launcher, interrupt, *args):
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             requests.append(request['refresh_token'])
+            if interrupt == 'retry' and len(requests) == 1:
+                self.send_error(503)
+                return
             started.set()
             # Keep the first request open while the second launcher starts.
             time.sleep(0.5)
@@ -857,10 +860,18 @@ def codex_refresh(launcher, interrupt, *args):
                 env = dict(os.environ, CODEX_REFRESH_TOKEN_URL_OVERRIDE=f'http://127.0.0.1:{server.server_port}/refresh')
                 prefix = [launcher, '--env', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', '--']
                 command = [*prefix, 'app-server', '--print-startup-config']
+                if interrupt == 'Ctrl-C':
+                    for query in (['resume', '--help'], ['-C', str(WORK), 'login', 'status']):
+                        probe = Terminal([*prefix, *query], env)
+                        try:
+                            probe.until(lambda: probe.proc.poll() is not None, 'Codex query did not exit')
+                            assert probe.proc.returncode == 0 and not requests, (probe.text(), requests)
+                        finally:
+                            probe.close()
                 terminal = Terminal([*prefix, *args], env)
                 try:
                     terminal.until(started.is_set, 'Codex did not refresh on startup')
-                    if interrupt == 'hangup':
+                    if interrupt in ('hangup', 'retry'):
                         terminal.hangup()
                     elif interrupt == 'shell':
                         os.killpg(terminal.proc.pid, signal.SIGHUP)
@@ -875,12 +886,15 @@ def codex_refresh(launcher, interrupt, *args):
                 finally:
                     terminal.close()
                 run(command, env=env, timeout=30)
-                assert requests == [interrupt], requests
+                expected = 2 if interrupt == 'retry' else 1
+                assert requests == [interrupt] * expected, requests
+                saved = json.loads((auth.parent / '.agent-sandbox-auth.json').read_text())
+                assert saved['auth']['tokens']['refresh_token'] == 'next'
             finally:
                 server.shutdown()
     finally:
         auth.write_bytes(previous)
-    print(f'passed: Codex refresh survives {interrupt} without a second request', flush=True)
+    print(f'passed: Codex saves the refresh before exit ({interrupt})', flush=True)
 
 
 def cli(config, group):
@@ -906,6 +920,7 @@ result.with_suffix('.tmp').replace(result)
         print(f'testing real {kind}-yolo: {version}', flush=True)
         if kind == 'codex':
             codex_refresh(launcher, 'Ctrl-C')
+            codex_refresh(launcher, 'retry')
             codex_refresh(launcher, 'hangup', '-C', str(WORK), '-m', 'gpt-5')
             codex_refresh(launcher, 'shell', 'fixture prompt')
             sandbox = [config['sandbox'], '--network', 'host', '--profile', 'codex', '--']

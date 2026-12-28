@@ -77,7 +77,7 @@ def lock_directory(path, *, wait=False):
     fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        yield fd
     finally:
         os.close(fd)
 
@@ -140,12 +140,12 @@ class Reservations:
                 pass
             del records[name]
 
-    def scratch(self, resources):
+    def scratch(self, resources, prefix="scratch-"):
         # Take the list and lock the new directory in one registry operation.
         # Both tmpfiles and other launchers skip locked directories.
         with self.locked():
-            previous = list(self.root.glob("scratch-*"))
-            temp = tempfile.TemporaryDirectory(dir=self.root, prefix="scratch-")
+            previous = list(self.root.glob(prefix + "*"))
+            temp = tempfile.TemporaryDirectory(dir=self.root, prefix=prefix)
             resources.enter_context(lock_directory(temp.name))
             root = Path(resources.enter_context(temp))
 
@@ -153,7 +153,9 @@ class Reservations:
         with tempfile.TemporaryDirectory(dir=root) as trash:
             for path in previous:
                 try:
-                    with lock_directory(path):
+                    with lock_directory(path) as fd:
+                        # Moving a directory changes its parent entry.
+                        os.fchmod(fd, 0o700)
                         path.rename(Path(trash) / path.name)
                 except (BlockingIOError, FileNotFoundError):
                     continue
@@ -211,7 +213,7 @@ def replace_auth(path, data):
         Path(out.name).replace(path)
 
 
-def check_login(agent, interactive):
+def check_login(agent, interactive, *, checks=1):
     import termios
     import time
 
@@ -243,8 +245,9 @@ def check_login(agent, interactive):
                 pending[6][termios.VINTR] = 0
                 termios.tcsetattr(0, termios.TCSANOW, pending)
             # Let the requested command report startup errors.
-            subprocess.run(command, cwd=Path.home(), stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(checks):
+                subprocess.run(command, cwd=Path.home(), stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         finally:
             if terminal:
                 termios.tcsetattr(0, termios.TCSANOW, terminal)
@@ -1048,7 +1051,12 @@ def main(resources):
                 directory(root / "upper"), directory(root / "work"), directory(root / "store"),
                 "--", sys.executable, "-I", __file__, "--scratch", scratch, *sys.argv[1:],
             ], pass_fds=(3,))
-            return process.wait()
+            result = process.wait()
+            # The daemon creates state on the first Nix request. Its store
+            # can contain enough read-only files to delay terminal exit.
+            if (root / "state").exists():
+                root.rename(scratch.with_name(f"store-{scratch.name}"))
+            return result
 
         def private(name, target):
             return policy.bind(directory(scratch / name), target, readonly=False)
@@ -1255,6 +1263,10 @@ def main(resources):
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["--clean-stores"]:
+            with ExitStack() as resources:
+                Reservations().scratch(resources, prefix="store-scratch-")
+            sys.exit(0)
         if sys.argv[1:] == ["--serve-browser"]:
             sys.exit(serve_browser())
         if sys.argv[1:2] == ["--check-login"]:

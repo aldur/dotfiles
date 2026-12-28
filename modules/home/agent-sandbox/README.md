@@ -172,8 +172,10 @@ All workspaces for one user share a Nix build store at
 the store. Agents can reuse outputs offline. Other projects can read
 sources and outputs in the store. Session history stays separate.
 
-Each launch has a private daemon and a temporary store overlay. Only
-the private daemon trusts unsigned outputs from the shared store.
+Each launch has a private daemon and a temporary store overlay. After
+the daemon stops, the launcher removes the overlay in the background.
+If cleanup stops early, the next exit starts it again. Only the private
+daemon trusts unsigned outputs from the shared store.
 Builds in the overlay and evaluations with `--store-seed` do not add
 outputs to the shared store.
 
@@ -272,8 +274,9 @@ last saved login after all clients exit.
 
 `codex-yolo` and `claude-yolo` run OAuth startup checks one client at a
 time. On a terminal, `codex-yolo` runs the startup check in a separate
-sandbox session. If you close the terminal or press Ctrl-C during the check,
-the client can finish saving the response before the launcher exits.
+sandbox session. A second check lets Codex retry a failed refresh.
+If you close the terminal or press Ctrl-C during the checks, the client
+can finish saving the response before the launcher exits.
 
 Claude uses `CLAUDE_SECURESTORAGE_CONFIG_DIR` to share credentials and
 refresh locks during a session. Each session has a private
