@@ -3,6 +3,7 @@
   stdenv,
   runCommand,
   closureInfo,
+  nix,
   # Every derivation the flake exports for this system — packages, the
   # overlay's tools and slim.nix's repacks — discovered by ./default.nix
   # rather than enumerated here.
@@ -129,6 +130,11 @@ runCommand "slim-closures" { } ''
       if [ "$sizeMiB" -gt ${toString max} ]; then
         echo "  ^ outgrew its budget"; fail=1
       fi
+      while IFS= read -r path; do
+        if [[ -x "$path/bin/nix" && ! "$path/bin/nix" -ef ${nix}/bin/nix ]]; then
+          echo "  ^ unexpected Nix runtime: $path/bin/nix"; fail=1
+        fi
+      done < ${closure}/store-paths
       ${lib.concatMapStringsSep "\n" (p: ''
         if grep -q -e ${lib.escapeShellArg p} ${closure}/store-paths; then
           echo "  ^ forbidden ${p} crept back in"; fail=1

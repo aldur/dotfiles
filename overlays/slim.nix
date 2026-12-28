@@ -159,34 +159,6 @@ let
   ) (prev.lib.listToAttrs (map (pkg: prev.lib.nameValuePair (moduleKey pkg) pkg) prev.llmWithPlugins.paths));
 
   slimmed = {
-  # Both tools otherwise retain nixpkgs' older default Nix alongside the
-  # latest version installed by modules/nix.nix. Keep comma's patched build
-  # and rewrite its embedded executable paths; nix-direnv is just a script.
-  # On Darwin, the two tools stay stock and keep the older Nix.
-  # nix-index-database calls comma.override to supply its index package.
-  comma = prev.lib.makeOverridable (
-    { nix ? prev.nixVersions.latest, ... }@args:
-    let
-      cached = prev.comma.override (builtins.removeAttrs args [ "nix" ]);
-    in
-    if prev.nix.outPath == nix.outPath then
-      cached
-    else
-      (prev.replaceDirectDependencies {
-        drv = cached;
-        replacements = [
-          {
-            oldDependency = prev.nix;
-            newDependency = nix;
-          }
-        ];
-      }).overrideAttrs (_: {
-        inherit (cached) meta version;
-        disallowedReferences = [ cached prev.nix ];
-      })
-  ) { };
-  nix-direnv = prev.nix-direnv.override { nix = prev.nixVersions.latest; };
-
   inherit (runtimeLibraries) watermark-pdf;
   split-pdf = prev.split-pdf.override { qpdf = runtimeLibraries.qpdf; };
 
@@ -650,7 +622,6 @@ let
       '';
       browserLauncher = prev.callPackage ./playwright-lazy.nix {
         inherit browserExpression;
-        nix = prev.nixVersions.latest;
       };
       browserConfig = prev.writeText "playwright-lazy.json" (builtins.toJSON {
         browser.launchOptions.timeout = 600000;

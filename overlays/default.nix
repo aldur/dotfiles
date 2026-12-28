@@ -1,5 +1,17 @@
 { self }:
 [
+  # Use the same Nix runtime for stable and unstable packages.
+  (
+    _final: prev:
+    let
+      inherit (prev.stdenv.hostPlatform) system isDarwin;
+      base = if isDarwin then self.inputs.nixpkgs-darwin else self.inputs.nixpkgs;
+    in
+    {
+      nix = base.legacyPackages.${system}.nixVersions.latest;
+    }
+  )
+
   (
     final: prev:
     let
