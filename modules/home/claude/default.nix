@@ -48,6 +48,16 @@ let
       profile=.claude/.claude.json
       export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
       export CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1
+      case "''${1-}" in
+        auth | --version | -v | --help | -h) ;;
+        *)
+          mode=interactive
+          for arg in "$@"; do
+            case "$arg" in -p | --print) mode=print ;; esac
+          done
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ${pkgs.python3}/bin/python3 -I ${../agent-sandbox/launch.py} --check-login claude "$mode"
+          ;;
+      esac
     fi
     refresh_stamp=""
     max_age=$((7 * 24 * 3600))

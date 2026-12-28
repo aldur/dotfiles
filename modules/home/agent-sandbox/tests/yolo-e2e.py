@@ -96,8 +96,8 @@ assert not (state / 'extensions/local.ts').exists()
 for name in ['settings.json', 'keybindings.json', 'mcp.json', 'skills']:
     assert os.statvfs(state / name).f_flag & os.ST_RDONLY, name
 assert (state / 'auth.json').read_text() == '{"token":"initial"}'
-(state / 'new').write_text('{"token":"next"}')
-(state / 'new').replace(state / 'auth.json')
+assert (state / 'auth.json').samefile(os.environ['PI_SANDBOX_AUTH_FILE'])
+(state / 'auth.json').write_text('{"token":"next"}')
 assert os.statvfs(state / 'AGENTS.md').f_flag & os.ST_RDONLY
 assert os.statvfs(state / '.git').f_flag & os.ST_RDONLY
 assert not (state / 'sessions/example').exists()
@@ -116,6 +116,15 @@ from pathlib import Path
 assert (Path.home() / '.pi/agent/sessions/example').read_text() == 'resumed'
 assert json.loads((Path.home() / '.pi/agent/auth.json').read_text()) == {'token': 'next'}
 """])
+    # Pi must write through the shared path even with Syd enabled.
+    (state / 'auth.json').write_text('{"fixture":{"type":"api_key","key":"test"}}')
+    run([*sandbox, '--profile', 'pi', '--', config['native']['pi'], 'auth', 'logout', 'fixture'])
+    run([*sandbox, '--profile', 'pi', '--', sys.executable, '-c', """
+import json
+from pathlib import Path
+assert json.loads((Path.home() / '.pi/agent/auth.json').read_text()) == {}
+"""])
+    assert 'fixture' in json.loads((state / 'auth.json').read_text())
     custom = HOME / 'custom state'
     for value, expected in [(str(custom), custom),
                           ('relative', WORK / 'relative'), ('~/custom', HOME / 'custom')]:
@@ -255,6 +264,9 @@ try:
     record['instructions_writable'] = True
 except OSError:
     record['instructions_writable'] = False
+if 'check-login' in sys.argv:
+    login = state.parent / '.credentials.json'
+    assert json.loads(login.read_text())['claudeAiOauth']['accessToken'] == 'next'
 if 'review' in sys.argv:
     import subprocess
     assert record['codex_state'] and not record['host_visible']
@@ -290,6 +302,14 @@ if 'probe-grants' in sys.argv:
 with Path('/home/tester/Work/calls.jsonl').open('a') as stream:
     stream.write(json.dumps(record) + '\\n')
 if '-p' in sys.argv:
+    login = Path(os.environ.get('CLAUDE_SECURESTORAGE_CONFIG_DIR', state.parent)) / '.credentials.json'
+    if login.is_file() and 'claudeAiOauth' in json.loads(login.read_text()):
+        import time
+        time.sleep(0.5)
+        replacement = login.with_suffix('.tmp')
+        replacement.write_text(json.dumps({'claudeAiOauth': {'accessToken': 'next', 'refreshToken': 'rotated',
+                                                             'expiresAt': int(time.time() + 3600) * 1000}}))
+        replacement.replace(login)
     if Path('fail-refresh').exists():
         raise SystemExit(1)
     state.write_text(json.dumps({**json.loads(state.read_text()), 'modelCache': 'fresh'}))
@@ -317,6 +337,17 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
 
     if group == 'refresh':
         check_refresh(config, invoke, env, stamp)
+        login = HOME / '.claude/.credentials.json'
+        login.write_text('{"claudeAiOauth":{"refreshToken":"fixture","expiresAt":1}}')
+        launcher = config['cases']['all']['launchers']['claude']
+        calls.unlink(missing_ok=True)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda _: run([launcher, 'check-login']), range(2)))
+        run([launcher, 'check-login'])
+        records = [json.loads(line) for line in calls.read_text().splitlines()]
+        assert sum('-p' in record['argv'] for record in records) == 1
+        assert 'fixture' in login.read_text()
+        print('passed: Claude shares one startup refresh', flush=True)
         return
     check_update(config, group)
 
@@ -746,6 +777,62 @@ class Terminal:
         os.close(self.slave)
 
 
+def codex_refresh(launcher):
+    import base64
+    from http.server import ThreadingHTTPServer
+
+    def tokens(expiry, refresh):
+        account = dict(chatgpt_account_id='fixture', chatgpt_user_id='test', chatgpt_plan_type='plus')
+        claims = {'exp': expiry, 'email': 'fixture@example.invalid', 'https://api.openai.com/auth': account}
+        payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip('=')
+        token = f'e30.{payload}.eA'
+        return dict(id_token=token, access_token=token, refresh_token=refresh)
+
+    requests = []
+    started = Event()
+
+    class Refresh(BaseHTTPRequestHandler):
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            requests.append(request['refresh_token'])
+            started.set()
+            # Keep the first request open while the second launcher starts.
+            time.sleep(0.5)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps(tokens(int(time.time()) + 3600, 'next')).encode())
+
+    auth = HOME / '.codex/auth.json'
+    previous = auth.read_bytes()
+    auth.write_text(json.dumps(dict(auth_mode='chatgpt', last_refresh='2020-01-01T00:00:00Z',
+                                    tokens=dict(tokens(1, 'initial'), account_id='fixture'))))
+    try:
+        with ThreadingHTTPServer(('127.0.0.1', 0), Refresh) as server:
+            Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                env = dict(os.environ, CODEX_REFRESH_TOKEN_URL_OVERRIDE=f'http://127.0.0.1:{server.server_port}/refresh')
+                prefix = [launcher, '--env', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', '--']
+                command = [*prefix, 'app-server', '--print-startup-config']
+                terminal = Terminal([*prefix, '--no-alt-screen'], env)
+                try:
+                    terminal.until(started.is_set, 'Codex did not refresh on startup')
+                    terminal.send(b'\x03')
+                    run(command, env=env, timeout=30)
+                    terminal.until(lambda: terminal.proc.poll() is not None, 'Codex ignored Ctrl-C')
+                    assert terminal.proc.returncode == 0, terminal.text()
+                    assert termios.tcgetattr(terminal.slave) == terminal.saved
+                finally:
+                    terminal.close()
+                run(command, env=env, timeout=30)
+                assert requests == ['initial'], requests
+            finally:
+                server.shutdown()
+    finally:
+        auth.write_bytes(previous)
+    print('passed: concurrent Codex launches refresh once', flush=True)
+
+
 def cli(config, group):
     editor = BIN / 'fixture-editor'
     executable(editor, '''import json, os, sys
@@ -768,6 +855,7 @@ result.with_suffix('.tmp').replace(result)
         version = run([launcher, '--version']).stdout.strip()
         print(f'testing real {kind}-yolo: {version}', flush=True)
         if kind == 'codex':
+            codex_refresh(launcher)
             sandbox = [config['sandbox'], '--network', 'host', '--profile', 'codex', '--']
             client = [*sandbox, config['native']['codex'], '--no-daemon']
             run([*client, 'login', '--with-api-key'], input='sk-fixture-no-network')

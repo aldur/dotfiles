@@ -545,6 +545,27 @@ config = Path.home() / '.claude/.claude.json'
 assert json.loads(config.read_text())['oauthAccount'] == {account!r}
 assert 'fixture-token' not in config.read_text()
 ''', '--profile', 'claude')
+    with paused(repo, '''
+import os
+storage = Path(os.environ['CLAUDE_SECURESTORAGE_CONFIG_DIR'])
+(storage / '.oauth_refresh.lock').mkdir()
+(Path(os.environ['CLAUDE_CONFIG_DIR']) / 'private').touch()
+''', '--profile', 'claude') as first:
+        sandbox(other, '''
+import os
+storage = Path(os.environ['CLAUDE_SECURESTORAGE_CONFIG_DIR'])
+assert (storage / '.oauth_refresh.lock').is_dir()
+assert not (Path(os.environ['CLAUDE_CONFIG_DIR']) / 'private').exists()
+temporary = storage / 'replacement'
+temporary.write_text('{"token":"rotated"}')
+temporary.replace(storage / '.credentials.json')
+''', '--profile', 'claude')
+        sandbox(repo, '''
+import json
+assert json.loads((Path.home() / '.claude/.credentials.json').read_text()) == {'token': 'rotated'}
+''', '--profile', 'claude')
+        first.communicate()
+        assert first.returncode == 0
     if previous is None:
         login.unlink()
     else:
@@ -593,6 +614,29 @@ assert json.loads((root / 'auth.json').read_text()) == {'token': 'live'}
     sandbox(empty, "assert (Path.home() / '.codex/history.jsonl').read_text() == 'previous prompt'",
             "--profile", "codex")
 
+    def stop_supervisor(signum):
+        records = json.loads((registry / 'paths.json').read_text())
+        record = next(entry for entry in records.values() if entry['path'] == str(empty / '.git'))
+        owner, = record['owners']
+        os.kill(int(owner.split(':')[0]), signum)
+
+    # Keep a refresh if the last supervisor stops without cleanup.
+    with paused(empty, """
+auth = (Path.home() / '.codex/auth.json').resolve()
+replacement = auth.with_suffix('.tmp')
+replacement.write_text('{"token":"restart"}')
+replacement.replace(auth)
+""", "--profile", "codex") as first:
+        sandbox(other, "pass", "--profile", "codex")
+        stop_supervisor(signal.SIGKILL)
+        first.communicate()
+        assert first.returncode != 0
+    assert any((Path.home() / ".codex/.sandbox-logins").glob("*/auth.json"))
+    sandbox(empty, """
+import json
+assert json.loads((Path.home() / '.codex/auth.json').read_text()) == {'token': 'restart'}
+""", "--profile", "codex")
+
     def refreshing(token):
         return paused(empty, f"""
 import json
@@ -632,10 +676,7 @@ assert json.loads((Path.home() / '.codex/auth.json').read_text())['token'] == {e
 
     # Stop the supervisor after the client replaces the credential file.
     with refreshing('rotated') as first:
-        records = json.loads((registry / 'paths.json').read_text())
-        record = next(entry for entry in records.values() if entry['path'] == str(empty / '.git'))
-        owner, = record['owners']
-        os.kill(int(owner.split(':')[0]), signal.SIGTERM)
+        stop_supervisor(signal.SIGTERM)
         first.communicate()
         assert first.returncode == 128 + signal.SIGTERM, first.returncode
     sandbox(empty, """

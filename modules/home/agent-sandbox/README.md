@@ -258,11 +258,26 @@ launcher seeds `auth.json` or Claude's `.credentials.json` from the host.
 At exit it saves changes in `.agent-sandbox-auth.json` in the agent
 directory. On read-only homes, put the login file in the agent directory's
 `.sandbox-auth/` subdirectory. The launcher saves updates there too.
-Only the launcher needs this directory. Concurrent Codex clients share
-a sandbox login and its locks. The last client saves the login at exit.
-Claude and Pi get separate copies per launch. A new host login takes
-priority. Conflicting updates keep the first result and report an error.
-SIGKILL can lose a refresh. Token rotation can invalidate the host login.
+
+Concurrent clients of the same agent share a sandbox login in
+`.sandbox-logins/` next to the host login file. The last client saves
+the login at exit. A new host login takes priority. If updates conflict,
+the launcher keeps the first result and reports an error.
+
+`codex-yolo` and `claude-yolo` run OAuth startup checks one client at a
+time. During these checks, the interactive launcher queues Ctrl-C until
+the client can save the response.
+
+Claude uses `CLAUDE_SECURESTORAGE_CONFIG_DIR` to share credentials and
+refresh locks during a session. Each session has a private
+`CLAUDE_CONFIG_DIR` for settings and workspace trust.
+
+The system and updated Pi clients use `PI_SANDBOX_AUTH_FILE` to put the
+refresh lock next to the shared file. If you installed Pi with an older
+launcher, run `pi-yolo update` again after you switch to the new launcher.
+
+A forced stop during a refresh can require a new login. Token rotation
+can invalidate the host login.
 
 Treat session data and workspace files as untrusted. These directories
 are writable. Project instructions and hooks can affect later runs.

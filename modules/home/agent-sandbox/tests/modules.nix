@@ -134,6 +134,7 @@ let
         native = {
           codex = lib.getExe all.launchers.codex.client;
           claude = lib.getExe all.launchers.claude.client;
+          pi = lib.getExe all.launchers.pi.client;
         };
         bash = "${pkgs.bash}/bin/bash";
         python = "${testPython}/bin/python3";

@@ -66,11 +66,11 @@ let
       '';
 
   openai = [ "api.openai.com" "chatgpt.com" "auth.openai.com" ];
-  anthropic = "api.anthropic.com";
+  anthropic = [ "api.anthropic.com" "platform.claude.com" ];
   providers = {
     codex = openai;
-    claude = [ anthropic "platform.claude.com" "console.anthropic.com" ];
-    pi = openai ++ [ anthropic ];
+    claude = anthropic ++ [ "console.anthropic.com" ];
+    pi = openai ++ anthropic;
   };
   development = [ "cache.nixos.org" "github.com" "codeload.github.com" ];
 

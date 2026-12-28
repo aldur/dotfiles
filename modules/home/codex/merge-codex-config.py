@@ -35,7 +35,7 @@ def atomic_write(target: Path, content: str, *, replace: bool = True) -> None:
             os.unlink(temporary_name)
 
 
-def yolo(command: list[str]) -> None:
+def yolo(command: list[str], login_check: str | None) -> None:
     import argparse
     import hashlib
     import json
@@ -60,12 +60,16 @@ def yolo(command: list[str]) -> None:
     workspace = Path(args.cd or os.getcwd()).resolve(strict=True)
     if not workspace.is_dir():
         raise ValueError(f"not a workspace directory: {workspace}")
+    codex_home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).absolute()
+    if login_check and args.subcommand not in ("login", "logout"):
+        import runpy
+        check_login = runpy.run_path(login_check)["check_login"]
+        check_login("codex", args.subcommand in (None, "resume", "fork"))
     if args.subcommand == "app-server":
         # App-server rejects --profile. A CLI override supplies the same trust
         # without creating a profile or changing the shared user settings.
         trust = f'projects.{json.dumps(str(workspace), ensure_ascii=False)}.trust_level="trusted"'
         os.execvp(command[0], [command[0], "--config", trust, *command[1:]])
-    codex_home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).absolute()
     user_config = codex_home / "config.toml"
     user = tomlkit.loads(user_config.read_text()) if user_config.exists() else {}
     selected = profile.profile or user.get("profile")
@@ -86,14 +90,17 @@ def yolo(command: list[str]) -> None:
 def main() -> None:
     if sys.argv[1] in ("--yolo", "--sandboxed-yolo"):
         command = sys.argv[2:]
+        login_check = None
         if sys.argv[1] == "--sandboxed-yolo":
             import subprocess
 
+            helper = command.pop(0)
             # Keep the capability check inside the sandbox.
             help_text = subprocess.check_output([command[0], "--help"], cwd=Path.home())
             if b"--no-daemon" in help_text:
                 command.insert(2, "--no-daemon")
-        yolo(command)
+                login_check = helper
+        yolo(command, login_check)
         return
     managed_path, target_path = map(Path, sys.argv[1:])
     content = managed_path.read_text()

@@ -38,8 +38,11 @@ existing commands.
 ## Client updates
 
 On Linux, use `codex-yolo update`, `claude-yolo update`, or `pi-yolo update`.
-Nix downloads the latest upstream binary and checks its SHA-256 against
-the release metadata. This requires trust in the release service.
+Nix checks the Codex and Claude downloads against the release metadata.
+For Pi, Nix checks the release lockfile, installs the npm
+packages, and applies the same login change as the system package.
+For missing integrity hashes, Nix uses the npm registry. These updates
+require trust in the release services and, for Pi, the npm registry.
 The next session uses the newer of the downloaded and system versions.
 Shared profiles also select newer downloads for review commands.
 No system switch is necessary.

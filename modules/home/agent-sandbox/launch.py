@@ -192,22 +192,70 @@ def read_auth(path):
     return data
 
 
-def codex_login(target, registry, origin, resources, save):
-    # Codex resolves the login link before it locks and replaces the file.
-    # Share that directory only while clients use the same host login.
-    live = registry / f"codex-{origin}"
+def replace_auth(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete_on_close=False) as out:
+        out.write(data)
+        out.close()
+        Path(out.name).replace(path)
+
+
+def check_login(agent, interactive):
+    import termios
+    import time
+
+    home = Path.home() / f".{agent}"
+    live = home / ".login"
+    name = AUTH[agent]
+    shared = live / name
+    if not shared.is_file():
+        return
+    with (live / "startup.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        auth = json.loads(read_auth(shared) or b"{}")
+
+        if agent == "codex":
+            if not auth.get("tokens"):
+                return
+            command = ["codex", "--no-daemon", "app-server", "--print-startup-config"]
+        else:
+            oauth = auth.get("claudeAiOauth", {})
+            if not oauth.get("refreshToken") or (oauth.get("expiresAt") or 0) > (time.time() + 300) * 1000:
+                return
+            command = ["claude", "-p", "/model", "--strict-mcp-config", "--settings", '{"disableAllHooks":true}']
+
+        # Queue Ctrl-C for the TUI until the client saves the response.
+        terminal = termios.tcgetattr(0) if interactive and os.isatty(0) else None
+        try:
+            if terminal:
+                pending = termios.tcgetattr(0)
+                pending[6][termios.VINTR] = 0
+                termios.tcsetattr(0, termios.TCSANOW, pending)
+            # Let the requested command report startup errors.
+            subprocess.run(command, cwd=Path.home(), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        finally:
+            if terminal:
+                termios.tcsetattr(0, termios.TCSANOW, terminal)
+
+
+def shared_login(target, live, seed, resources, save, kind):
+    # Keep the replacement across a restart, even if no launcher exits cleanly.
+    registry = live.parent
+    auth = live / target.name
     if not live.exists():
-        staging = directory(target.parent.parent / "new-login")
-        if target.exists():
-            target.rename(staging / target.name)
-        staging.rename(live)
+        with tempfile.TemporaryDirectory(dir=registry) as temporary:
+            staging = Path(temporary) / "login"
+            staging.mkdir(mode=0o700)
+            if seed is not None:
+                (staging / target.name).write_bytes(seed)
+                (staging / target.name).chmod(0o600)
+            staging.rename(live)
     else:
         directory(live)
-        target.unlink(missing_ok=True)
-    auth = live / target.name
     initial = read_auth(auth)
     link = Path(".login") / target.name
-    target.symlink_to(link)
+    if kind != "pi":
+        target.symlink_to(link)
     fd = os.open(live, os.O_DIRECTORY | os.O_NOFOLLOW)
     resources.callback(os.close, fd)
     fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -219,33 +267,37 @@ def codex_login(target, registry, origin, resources, save):
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 last = False
-                active = auth
             else:
-                # The last client saves the login. Scratch cleanup removes the locks.
                 last = True
-                retired = target.parent.parent / "old-login"
-                live.rename(retired)
-                active = retired / target.name
-            # Logout removes the link. Older clients can replace it.
+            # Logout can remove the link. Older clients can replace it.
             conflict = False
-            if not target.is_symlink() or target.readlink() != link:
+            if kind != "pi" and (not target.is_symlink() or target.readlink() != link):
                 updated = read_auth(target)
-                current = read_auth(active)
+                current = read_auth(auth)
                 if current != initial and current != updated:
                     conflict = True
                 elif updated is None:
-                    active.unlink(missing_ok=True)
+                    auth.unlink(missing_ok=True)
                 else:
-                    target.replace(active)
+                    replace_auth(auth, updated)
             if last:
-                save(read_auth(active))
+                try:
+                    updated = read_auth(auth)
+                except (ValueError, RuntimeError, OSError):
+                    shutil.rmtree(live)
+                    raise
+                save(updated)
+                # Retire the directory before cleanup can remove individual files.
+                with tempfile.TemporaryDirectory(dir=registry) as temporary:
+                    live.rename(Path(temporary) / "login")
             if conflict:
                 fail("concurrent credential change, kept the first update")
 
     return live
 
 
-def credentials(host, private, name, resources, registry=None):
+def credentials(host, private, kind, resources, registry):
+    name = AUTH[kind]
     # Clients replace credentials by rename. Keep their updates separate
     # from host login files. A new host login supersedes the sandbox copy.
     login = read_auth(host / name)
@@ -257,9 +309,6 @@ def credentials(host, private, name, resources, registry=None):
     seed = login
     if record.get("origin") == origin:
         seed = json.dumps(record["auth"]).encode() if record["auth"] is not None else None
-    if seed is not None:
-        target.write_bytes(seed)
-        target.chmod(0o600)
 
     def save(updated):
         if updated == seed:
@@ -273,14 +322,11 @@ def credentials(host, private, name, resources, registry=None):
                 if current and json.loads(current) == change:
                     return
                 fail("concurrent credential change, kept the first update")
-            with tempfile.NamedTemporaryFile(dir=host, mode="w", delete_on_close=False) as out:
-                json.dump(change, out)
-                out.close()
-                Path(out.name).replace(saved)
+            replace_auth(saved, json.dumps(change).encode())
 
-    if registry is not None:
-        return codex_login(target, registry, origin, resources, save)
-    resources.callback(lambda: save(read_auth(target)))
+    if kind == "pi" and seed is None:
+        seed = b"{}"
+    return shared_login(target, registry / origin, seed, resources, save, kind)
 
 
 class Policy:
@@ -399,12 +445,15 @@ class Policy:
         private = directory(scratch / kind)
         # A read-only profile has a separate mount for atomic login updates.
         login = directory(path / ".sandbox-auth") if os.statvfs(path).f_flag & os.ST_RDONLY else path
-        registry = self.reservations.root
+        registry = directory(login / ".sandbox-logins")
         with lock_directory(registry, wait=True):
-            live = credentials(login, private, AUTH[kind], resources, registry if kind == "codex" else None)
+            live = credentials(login, private, kind, resources, registry)
         mounts = self.bind(private, path, readonly=False)
+        mounts += self.bind(live, path / ".login", readonly=False)
+        if kind == "pi":
+            # Pi writes in place. Syd rejects O_CREAT through a final symlink.
+            mounts += self.bind(live / AUTH[kind], path / AUTH[kind], readonly=False)
         if kind == "codex":
-            mounts += self.bind(live, path / ".login", readonly=False)
             state = directory(login / ".sandbox-state" / key)
             mounts += self.bind(directory(state / "thread-writer-locks"), path / "thread-writer-locks", readonly=False)
             files = {
@@ -439,7 +488,7 @@ class Policy:
                 with open(os.open(managed / ".claude.json", os.O_RDONLY | os.O_NOFOLLOW)) as stream:
                     state = json.load(stream)
                 # Without these IDs, Claude lists only its built-in models.
-                oauth = json.loads(read_auth(private / AUTH[kind]) or b"{}").get("claudeAiOauth", {})
+                oauth = json.loads(read_auth(live / AUTH[kind]) or b"{}").get("claudeAiOauth", {})
                 account = {key: oauth.get(key) for key in ("accountUuid", "organizationUuid")}
                 if all(account.values()):
                     state["oauthAccount"] = account
@@ -984,11 +1033,14 @@ def main(resources):
             if override:
                 mounts += ["--setenv", env, str(override)]
             if kind == "claude":
+                # Claude creates its OAuth lock in the secure storage directory.
                 mounts += ["--setenv", "CLAUDE_CONFIG_DIR", str(options.home / ".claude"),
+                           "--setenv", "CLAUDE_SECURESTORAGE_CONFIG_DIR", str(options.home / ".claude/.login"),
                            "--setenv", "CLAUDE_CODE_PROJECT_DIR_NAME", key]
             agent = policy.agent_state(kind, override, Path(managed) if managed else None, scratch, resources, key)
             if kind == "pi":
                 path = override or options.home / ".pi/agent"
+                mounts += ["--setenv", "PI_SANDBOX_AUTH_FILE", str(path / ".login" / AUTH[kind])]
                 pi_state = ((path, path),)
                 pi_mounts = agent
             else:
@@ -1073,6 +1125,9 @@ def main(resources):
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:2] == ["--check-login"]:
+            check_login(sys.argv[2], sys.argv[3] == "interactive")
+            sys.exit(0)
         with ExitStack() as resources:
             result = main(resources)
         sys.exit(result)

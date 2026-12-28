@@ -86,12 +86,12 @@ let
     inherit sandbox;
     text = ''
       if [ "''${#sandbox[@]}" -gt 0 ]; then
-        mode=--sandboxed-yolo
+        mode=(--sandboxed-yolo ${../agent-sandbox/launch.py})
       elif [ "''${1-}" = update ]; then
         cd "$HOME"
         exec "''${launch[@]}" codex "$@"
       else
-        mode=--yolo
+        mode=(--yolo)
       fi
       if [ "''${1-}" = remote-control ]; then
         if [ "''${#sandbox[@]}" -eq 0 ]; then
@@ -105,7 +105,7 @@ let
       # Supply workspace trust after --workspace handling without rewriting
       # the shared user config.toml.
       exec "''${launch[@]}" "''${sandbox[@]}" ${lib.getExe tomlPython} -I ${./merge-codex-config.py} \
-        "$mode" codex --dangerously-bypass-approvals-and-sandbox "$@"
+        "''${mode[@]}" codex --dangerously-bypass-approvals-and-sandbox "$@"
     '';
   };
 in
