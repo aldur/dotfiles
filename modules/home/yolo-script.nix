@@ -253,7 +253,7 @@ pkgs.writeArgcApplication {
       mode=host
       if [ "''${#sandbox[@]}" -gt 0 ]; then
         mode=sandbox
-        if [ -t 0 ]; then
+        if [ -t 0 ] && ! ${pkgs.python3}/bin/python3 -I ${./agent-sandbox/launch.py} --login-current ${agent}; then
           # Let the login check finish before handling terminal closure or Ctrl-C.
           trap 'exit 129' HUP
           trap 'exit 0' INT

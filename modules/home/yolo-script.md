@@ -2,7 +2,8 @@
 
 From the project directory on Linux, run `codex-yolo`, `claude-yolo` or
 `pi-yolo`. Each launcher includes the client and selects its sandbox profile.
-For a checkout in `~/dotfiles`, use `nix run "path:$HOME/dotfiles#codex-yolo"`.
+From another project, use `nix run "$HOME/dotfiles#codex-yolo"`.
+The Git checkout excludes ignored build files. A `path:` URL includes them.
 
 Put [sandbox options](agent-sandbox/README.md) first. Use `--` before
 client options that the launcher also accepts. For example, `codex-yolo --help`

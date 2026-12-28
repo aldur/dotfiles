@@ -213,6 +213,32 @@ def replace_auth(path, data):
         Path(out.name).replace(path)
 
 
+def login_current(agent, data):
+    import base64
+    from datetime import datetime
+    import time
+
+    auth = json.loads(data or b"{}")
+    now = time.time()
+    if agent == "claude":
+        oauth = auth.get("claudeAiOauth") or {}
+        return not oauth.get("refreshToken") or (oauth.get("expiresAt") or 0) > (now + 300) * 1000
+
+    tokens = auth.get("tokens")
+    if not tokens:
+        return True
+    # Expiry is a scheduling hint only. Codex still authenticates the request.
+    try:
+        refreshed = datetime.fromisoformat(auth["last_refresh"])
+        if refreshed.tzinfo is None or not 0 <= now - refreshed.timestamp() < 86400:
+            return False
+        _, payload, _ = tokens["access_token"].split(".")
+        expiry = json.loads(base64.urlsafe_b64decode(payload + "==="))["exp"]
+        return isinstance(expiry, int) and expiry > now + 300
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def check_login(agent, *, checks=1):
     import time
 
@@ -224,16 +250,11 @@ def check_login(agent, *, checks=1):
         return
     with (live / "startup.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        auth = json.loads(read_auth(shared) or b"{}")
-
+        if login_current(agent, read_auth(shared)):
+            return
         if agent == "codex":
-            if not auth.get("tokens"):
-                return
             command = ["codex", "--no-daemon", "app-server", "--print-startup-config"]
         else:
-            oauth = auth.get("claudeAiOauth", {})
-            if not oauth.get("refreshToken") or (oauth.get("expiresAt") or 0) > (time.time() + 300) * 1000:
-                return
             command = ["claude", "-p", "/model", "--strict-mcp-config", "--settings", '{"disableAllHooks":true}']
 
         # Limit the wait while other sessions need the same login.
@@ -340,23 +361,41 @@ def shared_login(target, live, seed, resources, save, kind):
     return live
 
 
-def credentials(host, private, kind, resources, registry):
-    name = AUTH[kind]
-    # Clients replace credentials by rename. Keep their updates separate
-    # from host login files. A new host login supersedes the sandbox copy.
-    login = read_auth(host / name)
+def login_source(host, kind, *, discard_stale=False):
+    login = read_auth(host / AUTH[kind])
     origin = hashlib.sha256(login or b"").hexdigest()
-    saved = host / ".agent-sandbox-auth.json"
-    previous = read_auth(saved)
+    previous = read_auth(host / ".agent-sandbox-auth.json")
     record = json.loads(previous) if previous else {}
-    target = private / name
     seed = login
     if record.get("origin") == origin:
         seed = json.dumps(record["auth"]).encode() if record["auth"] is not None else None
-    elif previous is not None:
+    elif previous is not None and discard_stale:
         # A later host logout can have the same origin as an earlier sandbox sign-in.
-        saved.unlink()
+        (host / ".agent-sandbox-auth.json").unlink()
         previous = None
+    return login, origin, previous, seed
+
+
+def current_session(kind):
+    host = Path.home() / AGENT_STATE[kind][0]
+    if not host.exists():
+        return True
+    if os.statvfs(host).f_flag & os.ST_RDONLY:
+        host = host / ".sandbox-auth"
+    _, origin, _, seed = login_source(host, kind)
+    live = host / ".sandbox-logins" / origin
+    if live.exists():
+        seed = read_auth(live / AUTH[kind])
+        if seed is None:
+            return False
+    return login_current(kind, seed)
+
+
+def credentials(host, private, kind, resources, registry):
+    name = AUTH[kind]
+    target = private / name
+    saved = host / ".agent-sandbox-auth.json"
+    login, origin, previous, seed = login_source(host, kind, discard_stale=True)
     retire_other_logins(registry, origin)
 
     def save(updated):
@@ -1270,6 +1309,8 @@ if __name__ == "__main__":
             sys.exit(0)
         if sys.argv[1:] == ["--serve-browser"]:
             sys.exit(serve_browser())
+        if sys.argv[1:2] == ["--login-current"]:
+            sys.exit(0 if current_session(sys.argv[2]) else 1)
         if sys.argv[1:2] == ["--check-login"]:
             check_login(sys.argv[2])
             sys.exit(0)

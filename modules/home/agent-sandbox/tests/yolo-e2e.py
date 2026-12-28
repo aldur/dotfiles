@@ -548,6 +548,29 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
         return
 
     launcher = config['cases']['all']['launchers']['codex']
+    # Count client invocations instead of timing a shared CI runner.
+    import base64
+    from datetime import UTC, datetime, timedelta
+    login = HOME / '.codex/auth.json'
+    previous = login.read_bytes()
+    try:
+        for expiry, days_old, expected in ((3600, 0, 0), (60, 0, 2), (3600, 2, 2), (None, 0, 2)):
+            refreshed = datetime.now(UTC) - timedelta(days=days_old)
+            token = 'opaque'
+            if expiry:
+                payload = json.dumps({'exp': int(time.time()) + expiry}).encode()
+                token = 'e30.' + base64.urlsafe_b64encode(payload).decode().rstrip('=') + '.eA'
+            login.write_text(json.dumps({'last_refresh': refreshed.isoformat(),
+                                         'tokens': {'access_token': token}}))
+            calls.unlink(missing_ok=True)
+            with closing(Terminal([launcher, 'resume'], env)) as terminal:
+                terminal.until(lambda: terminal.proc.poll() is not None, 'Codex startup stalled')
+                assert terminal.proc.returncode == 0, terminal.text()
+            records = [json.loads(line)['argv'] for line in calls.read_text().splitlines()]
+            assert sum('--print-startup-config' in args for args in records) == expected, records
+            assert records[-1][-1] == 'resume', records
+    finally:
+        login.write_bytes(previous)
     (HOME / '.claude/.credentials.json').write_text('{"token":"claude"}')
     _, records = invoke(launcher, ['--profile', 'codex', '--profile=claude', 'review'])
     assert records[-1]['argv'][-1] == 'review', records
