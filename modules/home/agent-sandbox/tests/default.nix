@@ -47,7 +47,7 @@ let
     bwrap --unshare-pid --unshare-net --tmpfs / \
       --bind "$PWD/store" /nix/store --bind "$PWD/state" /nix/var/nix \
       --ro-bind "$PWD/passwd" /etc/passwd --bind "$PWD/home" /home/tester \
-      --size 17179869184 --tmpfs /home/tester/.cache/nix \
+      --size ${toString (128 * 1024 * 1024 * 1024)} --tmpfs /home/tester/.cache/nix \
       --dir /home/pressure/check --size 536870912 --tmpfs /home/pressure/.cache/nix/agent-sandbox \
       --dev /dev --dev-bind /dev/null /dev/kvm --proc /proc --tmpfs /tmp --dir "/run/user/$uid" \
       --setenv XDG_RUNTIME_DIR "/run/user/$uid" --setenv HOME /home/tester --chdir /home/tester/check \

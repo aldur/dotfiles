@@ -427,6 +427,7 @@ class Policy:
         self.controls = PROJECT_CONTROLS if syd else (*PROJECT_CONTROLS, *INSTRUCTION_FILES)
         self.state_aliases = set()
         self.ancestors = set()
+        self.nested = {}
         self.state_roots = [
             (kind, home / name) for kind, names in AGENT_STATE.items() for name in names
         ]
@@ -612,7 +613,6 @@ class Policy:
         protected = set()
         git_dirs = set()
         hardlinks = {}
-        hidden = {}
 
         def walk_error(error, root):
             # Other processes can remove entries while the walk runs. A
@@ -720,7 +720,7 @@ class Policy:
                         self.ancestors.add((pinned, destination / pinned.relative_to(source)))
                         pinned = pinned.parent
                     if parent not in admitted_roots:
-                        hidden[destination / parent.relative_to(source)] = parent
+                        self.nested[destination / parent.relative_to(source)] = parent
                         dirs.clear()
                         continue
                 for name in names:
@@ -772,7 +772,7 @@ class Policy:
         # OverlayFS can report different devices for a file and its parent.
         # Compare file identities only when protected files have multiple links.
         linked = set()
-        for root in restrictions.union(hidden.values()):
+        for root in restrictions.union(self.nested.values()):
             if root.is_dir():
                 entries = (
                     os.path.join(parent, name)
@@ -830,8 +830,9 @@ class Policy:
             if source == destination and destination in destinations:
                 continue
             mounts += self.bind(source, destination)
-        for path in sorted(hidden):
-            mounts += ["--tmpfs", str(path), "--remount-ro", str(path)]
+        if not self.syd:
+            for path in sorted(self.nested):
+                mounts += ["--tmpfs", str(path), "--remount-ro", str(path)]
         return mounts
 
     def close(self):
@@ -976,16 +977,18 @@ def start_daemon(resources, options, mounts, root, system, build_store, listener
                         read -r blocks size <<< "$(@coreutils@/bin/stat -f -c '%a %S' /build-store)"
                         free=$((blocks * size))
                     }
+                    min_free=$((64 * 1024**3))
+                    target_free=$((128 * 1024**3))
+                    threshold=$min_free
                     collect() {
                         free_space
-                        if (( free < 8 * 1024**3 && free < threshold )); then
-                            "$1" --quiet --offline store gc --store /build-store --max "$((16 * 1024**3 - free))"
+                        if (( free < min_free && free < threshold )); then
+                            "$1" --quiet --offline store gc --store /build-store --max "$((target_free - free))"
                             # As in Nix autoGC, skip repeated scans if little space changed.
                             free_space
                             threshold=$((free * 97 / 100))
                         fi
                     }
-                    threshold=$((8 * 1024**3))
                     collect "$1"
                     (
                         listener=$2
@@ -1015,15 +1018,31 @@ extra-substituters = $store&priority=1&trusted=true"
             resources.callback(daemon.terminate)
 
 
-def syd_filters(writable):
-    operations = "wpath,cpath,tpath,symlink,mkfifo,net/bind"
-    filters = [
-        f"-msandbox/{operations}:on", f"-mdefault/{operations}:allow",
-        f"-mfilter/{operations}+/**/.git/***",
-    ]
-    for _, destination in writable:
+def syd_filters(writable, nested, state_aliases):
+    def escape(destination):
         # Escape wildcards. Hex encoding prevents Syd variable expansion.
-        root = re.sub(rb"([\\*?\[])", rb"\\\1", os.fsencode(destination))
+        return re.sub(rb"([\\*?\[])", rb"\\\1", os.fsencode(destination))
+
+    operations = "wpath,cpath,tpath,symlink,mkfifo,net/bind"
+    filters = [f"-msandbox/{operations}:on", f"-mdefault/{operations}:allow"]
+    if nested:
+        # A read-only bind still permits socket connections and FIFO writes.
+        filters += ["-msandbox/net/connect:on", "-mdefault/net/connect:allow"]
+        rules = dict.fromkeys(nested, "filter")
+        for root, alias in state_aliases:
+            for source in nested.values():
+                if within(source, root):
+                    rules[alias / source.relative_to(root)] = "filter"
+        for _, path in writable:
+            if any(parent in nested for parent in path.parents):
+                rules[path] = "allow"
+        # Syd uses the last matching rule. Keep metadata restrictions last.
+        for path in sorted(rules, key=lambda path: len(path.parts)):
+            pattern = escape(path) + b"/***"
+            filters.append(f"-m{rules[path]}/net/connect,wpath+{pattern.hex()}")
+    filters.append(f"-mfilter/{operations}+/**/.git/***")
+    for _, destination in writable:
+        root = escape(destination)
         for name in PROJECT_CONTROLS:
             pattern = root + b"/**/" + os.fsencode(name)
             filters.append(f"-mfilter/{operations}+{pattern.hex()}")
@@ -1224,6 +1243,9 @@ def main(resources):
         protections = policy.metadata(writable, readonly, pi_state)
         for source, destination in policy.ancestors.difference(writable):
             grants.append(policy.bind(source, destination, readonly=False))
+        if options.syd:
+            for destination, source in policy.nested.items():
+                grants.append(policy.bind(source, destination))
         # A parent bind would hide an earlier child mount.
         grants.sort(key=lambda mount: len(Path(mount[-1]).parts))
         writable_mounts = [arg for mount in grants for arg in mount]
@@ -1243,7 +1265,7 @@ def main(resources):
             hides += ["--tmpfs", str(path)] if path.is_dir() else ["--ro-bind", str(options.empty_file), str(path)]
         if options.syd:
             index = child.index("--sandbox-filters")
-            child[index:index + 1] = syd_filters(writable)
+            child[index:index + 1] = syd_filters(writable, policy.nested, policy.state_aliases)
         if options.syd and options.store_shell:
             # Nix requests a 60 MiB stack. Syd blocks later limit changes.
             soft, hard = resource.getrlimit(resource.RLIMIT_STACK)

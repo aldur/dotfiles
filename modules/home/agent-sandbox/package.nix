@@ -18,16 +18,10 @@ let
   sydbox = overrideUntilUpgrade {
     package = pkgs.sydbox;
     version = "3.60.0";
-    note = "Review SegvGuard thread counting, the lookup fixtures and the builder checks. Run agent-sandbox.";
+    note = "Review the lookup fixtures and the builder checks. Run agent-sandbox.";
     replacement = pkgs.sydbox.overrideAttrs (old: {
       # Use tmpfs for deep paths on OverlayFS and non-UTF-8 names on normalized ZFS.
       patches = (old.patches or [ ]) ++ [ ./sydbox-lookup.patch ];
-      postPatch = (old.postPatch or "") + ''
-        # Count only the thread group leader. Keep the check if the lookup fails.
-        substituteInPlace src/kernel/ptrace/event/exit.rs \
-          --replace-fail 'if let Some(sig) = sig {' \
-            'if let Some(sig) = sig.filter(|_| proc_tgid(pid).unwrap_or(pid) == pid) {'
-      '';
       preCheck = (old.preCheck or "") + ''
         # These route tests require an IPv6 stack in the build namespace.
         if [[ ! -e /proc/net/if_inet6 ]]; then

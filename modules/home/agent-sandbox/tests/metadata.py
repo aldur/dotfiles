@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import signal
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -246,12 +247,43 @@ denied(lambda: Path({str(repo / '.git/config')!r}).write_text('changed'))
     nested = repo / "deps/nested"
     repository(nested)
     os.link(nested / ".git/config", repo / "alias")
-    sandbox(repo, """
-assert not list(Path('deps/nested').iterdir())
-denied(lambda: Path('deps/nested/file').touch())
+    with ExitStack() as stack:
+        listener = stack.enter_context(socket.socket(socket.AF_UNIX))
+        listener.bind(str(nested / "socket"))
+        stack.callback((nested / "socket").unlink)
+        listener.listen()
+        fifo = nested / "fifo"
+        os.mkfifo(fifo)
+        stack.callback(fifo.unlink)
+        stack.callback(os.close, os.open(fifo, os.O_RDONLY | os.O_NONBLOCK))
+        sandbox(repo, """
+import os, socket
+nested = Path('deps/nested')
+assert (nested / 'file').read_text().strip() == 'original'
+denied(lambda: (nested / 'file').write_text('changed'))
+denied(lambda: (nested / 'new').touch())
 denied(lambda: Path('deps').rename('changed'))
 denied(lambda: Path('alias').write_text('changed'))
+with socket.socket(socket.AF_UNIX) as client:
+    assert client.connect_ex(str(nested / 'socket')) == errno.ECONNREFUSED
+denied(lambda: os.open(nested / 'fifo', os.O_WRONLY | os.O_NONBLOCK))
 """)
+        sandbox(repo, """
+import os, socket
+with socket.socket(socket.AF_UNIX) as client:
+    client.connect('deps/nested/socket')
+os.close(os.open('deps/nested/fifo', os.O_WRONLY | os.O_NONBLOCK))
+""", "--rw", str(nested))
+    for options in (("--no-syd",), ("--hide", str(nested))):
+        sandbox(repo, "assert not list(Path('deps/nested').iterdir())", *options)
+    child = nested / "child"
+    child.mkdir()
+    sandbox(repo, """
+Path('deps/nested/child/new').touch()
+denied(lambda: Path('deps/nested/file').touch())
+""", "--rw", str(child))
+    (child / "new").unlink()
+    child.rmdir()
     (repo / "alias").unlink()
     sandbox(repo, '''
 import subprocess

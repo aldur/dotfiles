@@ -94,19 +94,8 @@ assert Path("pipe-result").read_text() == "hello"
 assert not Path("/nix/var/nix/daemon-socket/socket").exists()
 assert os.environ.get("NIX_REMOTE") != "daemon"
 
-# One process with five threads must count as one crash.
-crash = """
-import os, signal, threading
-for _ in range(4):
-    threading.Thread(target=threading.Event().wait).start()
-os.kill(os.getpid(), signal.SIGKILL)
-"""
+# Tests must be able to restart an executable after repeated SIGKILLs.
 for _ in range(5):
-    result = subprocess.run([sys.executable, "-c", crash])
+    result = subprocess.run([sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"])
     assert result.returncode == -signal.SIGKILL, result
-try:
-    run(sys.executable, "-V")
-except PermissionError:
-    pass
-else:
-    raise AssertionError("SegvGuard permitted a sixth execution")
+run(sys.executable, "-V")

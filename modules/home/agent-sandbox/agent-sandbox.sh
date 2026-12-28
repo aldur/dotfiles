@@ -346,6 +346,8 @@ if [ "$argc_no_syd" = 0 ]; then
   # Keep the filtered environment and TMPDIR. Node and Bun use JIT.
   # Claude uses a non-PIE binary and project names that start with '-'.
   syd_args=(
+    # Tests can repeatedly stop the same executable with SIGKILL.
+    -msegvguard/expiry:0
     -mtrace/allow_unsafe_env:1 -mtrace/allow_unsafe_exec_libc:1
     -mtrace/allow_unsafe_exec_memory:1 -mtrace/allow_unsafe_exec_nopie:1
     -mtrace/allow_unsafe_filename:1 -mtrace/allow_unsafe_proc_pid_status:1

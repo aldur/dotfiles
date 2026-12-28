@@ -447,6 +447,8 @@ def main():
         fetch("local", "192.0.2.1", False, 18080)
         fetch("public-restart", "fixture.test", True)
 
+        # Exercise network connections with the nested repository filters active.
+        Path("/home/tester/check/nested/.git").mkdir(parents=True)
         for sandbox, mode, profile, hosts, grant in [
             (wrapper, "private", "offline", [], []),
             (wrapper, "private", "codex", ["api.openai.com"], []),

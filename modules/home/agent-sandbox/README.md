@@ -40,8 +40,13 @@ Git metadata and project settings (`.mcp.json`, `.agents`, `.claude`,
 at writable roots until the last session exits. Agents can edit project
 instructions by default. Use `--ro AGENTS.md` or `--ro CLAUDE.md` to protect them.
 
-- If a submodule or nested repository looks empty, grant it with
-  `--ro DIR` or `--rw DIR`. For linked worktrees, add `--ro /path/to/repo/.git`.
+- With Syd, nested repositories and submodules are read-only by default.
+  The agent can read secrets, instructions and FIFOs. Syd blocks connections
+  to Unix sockets and writes to FIFOs in these directories. Use `--hide DIR`
+  to hide a repository or `--rw DIR` to edit its files.
+- With `--no-syd`, nested repositories and submodules appear empty unless
+  you grant access with `--ro DIR` or `--rw DIR`. For linked worktrees,
+  add `--ro /path/to/repo/.git` to read the common Git directory.
 - Use `--no-syd` only for trusted tools that must change the filesystem
   root. This permits new nested repositories and settings. Existing
   project instructions become read-only. Nix builds need no exception.
@@ -124,9 +129,9 @@ the sandbox starts a private daemon on demand. Without one, the store
 is read-only. The host daemon socket stays hidden.
 
 All workspaces for one user can read sources and outputs in
-`~/.cache/nix/agent-sandbox`. The private daemon collects unused paths
-when free space falls below 8 GiB. Temporary overlays are removed in the
-background after exit.
+`~/.cache/nix/agent-sandbox`. When free space falls below 64 GiB, the
+private daemon collects unused paths to restore 128 GiB of free space
+if possible. Temporary overlays are removed in the background after exit.
 
 ## Configuration
 
