@@ -74,6 +74,39 @@ def check_update(config, kind):
     link_path.unlink()
 
 
+def check_browser(sandbox, kind):
+    # Discovery alone does not start Chromium. Run a tool in the real profile.
+    run([*sandbox, '--profile', kind, '--', sys.executable, '-c', """
+import json, subprocess, sys
+from pathlib import Path
+
+state, config = (('.pi/agent', 'mcp.json') if sys.argv[1] == 'pi' else ('.claude', '.claude.json'))
+root = Path.home() / state
+assert not Path('.mcp.json').exists()
+assert next((root / 'browser').glob('*/browser')).is_dir()
+server = json.loads((root / config).read_text())['mcpServers']['playwright-lazy']
+with subprocess.Popen([server['command'], *server.get('args', [])],
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
+    def rpc(number, method, **params):
+        request = dict(jsonrpc='2.0', method=method, params=params)
+        if number:
+            request['id'] = number
+        print(json.dumps(request), file=process.stdin, flush=True)
+        if number:
+            reply = next(r for r in map(json.loads, process.stdout) if r.get('id') == number)
+            return reply['result']
+
+    rpc(1, 'initialize', protocolVersion='2025-03-26', capabilities={}, clientInfo=dict(name='test', version='1'))
+    rpc(None, 'notifications/initialized')
+    page = rpc(2, 'tools/call', name='browser_navigate', arguments=dict(url='about:blank'))
+    assert 'Page URL: about:blank' in page['content'][0]['text'], page
+    image = rpc(3, 'tools/call', name='browser_take_screenshot', arguments=dict(type='png'))
+    assert any(item['type'] == 'image' for item in image['content']), image['content'][0]['text']
+    process.stdin.close()
+    assert process.wait(timeout=10) == 0
+""", kind], timeout=60)
+
+
 def check_pi(config):
     sandbox = [config['sandbox'], '--network', 'host']
     state = HOME / '.pi/agent'
@@ -118,7 +151,7 @@ assert json.loads((Path.home() / '.pi/agent/auth.json').read_text()) == {'token'
 """])
     # Pi must write through the shared path even with Syd enabled.
     (state / 'auth.json').write_text('{"fixture":{"type":"api_key","key":"test"}}')
-    run([*sandbox, '--profile', 'pi', '--', config['native']['pi'], 'auth', 'logout', 'fixture'])
+    run([config['cases']['all']['launchers']['pi'], 'auth', 'logout', 'fixture'])
     run([*sandbox, '--profile', 'pi', '--', sys.executable, '-c', """
 import json
 from pathlib import Path
@@ -168,6 +201,10 @@ assert not (Path.home() / '.pi/agent').exists()
                               capture_output=True, text=True)
     assert disabled.returncode and 'unknown sandbox profile: pi' in disabled.stderr, disabled
     run([config['cases']['all']['launchers']['pi'], '--vsock', '--gpu', '--', '--version'])
+    result = run([config["cases"]["all"]["launchers"]["pi"], "--", "mcp", "list"])
+    assert "playwright-lazy: connected" in result.stdout, result
+    for kind in ('pi', 'claude'):
+        check_browser(sandbox, kind)
     check_update(config, "pi")
     state.rename(state.with_name('original'))
     state.symlink_to('/tmp')
@@ -590,7 +627,7 @@ for kind in ['codex', 'claude']:
     # the subcommand and a quoted workspace path.
     profiles = set((HOME / '.codex').glob('*.config.toml'))
     for case in combined_cases(config):
-        for globals_ in ([], ['-c', 'model="app-server"', '--enable', 'fixture']):
+        for globals_ in ([], ['-m', 'gpt-5'], ['-c', 'model="app-server"', '--enable', 'fixture']):
             args = [*globals_, '-C', str(target), 'app-server', '--listen', 'stdio://']
             _, records = invoke(case['launchers']['codex'], ['--', *args])
             record = records[-1]
@@ -765,6 +802,11 @@ class Terminal:
                 break
         raise AssertionError(f'{description}\nexit={self.proc.poll()}\n{self.text()[-16000:]}\nraw={self.output[-500:]!r}')
 
+    def hangup(self):
+        os.close(self.master)
+        self.master = None
+        self.proc.wait(timeout=10)
+
     def close(self):
         if self.proc.poll() is None:
             os.killpg(self.proc.pid, signal.SIGTERM)
@@ -773,11 +815,12 @@ class Terminal:
             except subprocess.TimeoutExpired:
                 os.killpg(self.proc.pid, signal.SIGKILL)
                 self.proc.wait(timeout=3)
-        os.close(self.master)
+        if self.master is not None:
+            os.close(self.master)
         os.close(self.slave)
 
 
-def codex_refresh(launcher):
+def codex_refresh(launcher, interrupt, *args):
     import base64
     from http.server import ThreadingHTTPServer
 
@@ -806,7 +849,7 @@ def codex_refresh(launcher):
     auth = HOME / '.codex/auth.json'
     previous = auth.read_bytes()
     auth.write_text(json.dumps(dict(auth_mode='chatgpt', last_refresh='2020-01-01T00:00:00Z',
-                                    tokens=dict(tokens(1, 'initial'), account_id='fixture'))))
+                                    tokens=dict(tokens(1, interrupt), account_id='fixture'))))
     try:
         with ThreadingHTTPServer(('127.0.0.1', 0), Refresh) as server:
             Thread(target=server.serve_forever, daemon=True).start()
@@ -814,23 +857,30 @@ def codex_refresh(launcher):
                 env = dict(os.environ, CODEX_REFRESH_TOKEN_URL_OVERRIDE=f'http://127.0.0.1:{server.server_port}/refresh')
                 prefix = [launcher, '--env', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', '--']
                 command = [*prefix, 'app-server', '--print-startup-config']
-                terminal = Terminal([*prefix, '--no-alt-screen'], env)
+                terminal = Terminal([*prefix, *args], env)
                 try:
                     terminal.until(started.is_set, 'Codex did not refresh on startup')
-                    terminal.send(b'\x03')
-                    run(command, env=env, timeout=30)
-                    terminal.until(lambda: terminal.proc.poll() is not None, 'Codex ignored Ctrl-C')
-                    assert terminal.proc.returncode == 0, terminal.text()
-                    assert termios.tcgetattr(terminal.slave) == terminal.saved
+                    if interrupt == 'hangup':
+                        terminal.hangup()
+                    elif interrupt == 'shell':
+                        os.killpg(terminal.proc.pid, signal.SIGHUP)
+                        run(command, env=env, timeout=30)
+                        assert terminal.proc.wait(timeout=10) == 129
+                    else:
+                        terminal.send(b'\x03')
+                        run(command, env=env, timeout=30)
+                        terminal.until(lambda: terminal.proc.poll() is not None, 'Codex ignored Ctrl-C')
+                        assert terminal.proc.returncode == 0, terminal.text()
+                        assert termios.tcgetattr(terminal.slave) == terminal.saved
                 finally:
                     terminal.close()
                 run(command, env=env, timeout=30)
-                assert requests == ['initial'], requests
+                assert requests == [interrupt], requests
             finally:
                 server.shutdown()
     finally:
         auth.write_bytes(previous)
-    print('passed: concurrent Codex launches refresh once', flush=True)
+    print(f'passed: Codex refresh survives {interrupt} without a second request', flush=True)
 
 
 def cli(config, group):
@@ -855,16 +905,33 @@ result.with_suffix('.tmp').replace(result)
         version = run([launcher, '--version']).stdout.strip()
         print(f'testing real {kind}-yolo: {version}', flush=True)
         if kind == 'codex':
-            codex_refresh(launcher)
+            codex_refresh(launcher, 'Ctrl-C')
+            codex_refresh(launcher, 'hangup', '-C', str(WORK), '-m', 'gpt-5')
+            codex_refresh(launcher, 'shell', 'fixture prompt')
             sandbox = [config['sandbox'], '--network', 'host', '--profile', 'codex', '--']
-            client = [*sandbox, config['native']['codex'], '--no-daemon']
-            run([*client, 'login', '--with-api-key'], input='sk-fixture-no-network')
-            run([*client, 'login', 'status'])
-            print('passed: Codex login across launches', flush=True)
+            # Start without a host login so it cannot hide a lost sandbox login.
+            (HOME / '.codex/auth.json').unlink()
+            run([launcher, 'login', '--with-api-key'], input='sk-fixture-first')
+            run([launcher, 'login', 'status'])
+            older = Terminal([launcher, '--no-alt-screen'], os.environ)
+            try:
+                older.until(lambda: '›' in older.text(), 'Codex did not open before logout')
+                run([launcher, 'logout'])
+                status = subprocess.run([launcher, 'login', 'status'], capture_output=True, text=True)
+                assert status.returncode == 1 and 'Not logged in' in status.stderr, status
+                run([launcher, 'login', '--with-api-key'], input='sk-fixture-no-network')
+                run([launcher, 'login', 'status'])
+                older.hangup()
+            finally:
+                older.close()
+            run([launcher, 'login', 'status'])
+            saved = json.loads((HOME / '.codex/.agent-sandbox-auth.json').read_text())
+            assert saved['auth']['OPENAI_API_KEY'] == 'sk-fixture-no-network'
+            print('passed: Codex login, logout and sign-in with an older session open', flush=True)
             run([*sandbox, sys.executable, '-c', """
 from pathlib import Path
-import json
-entry = dict(session_id='12345678-1234-1234-1234-123456789012', ts=1, text='previous-fixture-prompt')
+import json, time
+entry = dict(session_id='12345678-1234-1234-1234-123456789012', ts=int(time.time()), text='previous-fixture-prompt')
 (Path.home() / '.codex/history.jsonl').write_text(json.dumps(entry) + chr(10))
 """])
         previous_index = None
@@ -895,6 +962,15 @@ entry = dict(session_id='12345678-1234-1234-1234-123456789012', ts=1, text='prev
                     # Approve only the synthetic API key in the disposable home.
                     terminal.send(b'\x1b[A\r')
                     terminal.until(composer_ready, f'{kind} composer did not become ready after fixture-key approval')
+                if kind == 'codex' and variable == 'EDITOR':
+                    # The composer can appear before Codex loads the prompt history.
+                    time.sleep(0.75)
+                    terminal.send(b'\x10')
+                    terminal.until(lambda: 'previous-fixture-prompt' in terminal.text(),
+                                   'Ctrl-P did not recall the previous prompt')
+                    terminal.send(b'\x15')
+                    terminal.until(lambda: 'previous-fixture-prompt' not in terminal.text(),
+                                   'Ctrl-U did not clear the previous prompt')
                 terminal.send(b'original-editor-draft')
                 terminal.until(lambda: 'original-editor-draft' in terminal.text(), f'{kind} did not accept input')
                 terminal.send(b'\x07')
@@ -910,13 +986,6 @@ entry = dict(session_id='12345678-1234-1234-1234-123456789012', ts=1, text='prev
                 # sequence and text write as pasted input.
                 terminal.until(lambda: 'edited-in-external-editor' not in terminal.text(),
                                f'{kind} did not clear the edited draft')
-                if kind == 'codex' and variable == 'EDITOR':
-                    terminal.send(b'\x10')
-                    terminal.until(lambda: 'previous-fixture-prompt' in terminal.text(),
-                                   'Ctrl-P did not recall the previous prompt')
-                    terminal.send(b'\x15')
-                    terminal.until(lambda: 'previous-fixture-prompt' not in terminal.text(),
-                                   'Ctrl-U did not clear the previous prompt')
                 terminal.send(b'/exit')
                 terminal.until(lambda: '/exit' in terminal.text(), f'{kind} did not accept the exit command')
                 terminal.send(b'\r')
@@ -933,6 +1002,20 @@ entry = dict(session_id='12345678-1234-1234-1234-123456789012', ts=1, text='prev
                 print(f'passed: real {kind}-yolo {variable} editor round trip and terminal cleanup', flush=True)
             finally:
                 terminal.close()
+
+        if kind == 'claude':
+            # Remove the offline API key before checking the OAuth login.
+            (HOME / '.claude/settings.json').write_text('{"theme":"dark"}')
+            login = HOME / '.claude/.credentials.json'
+            oauth = dict(accessToken='fixture', refreshToken='fixture', expiresAt=int(time.time()+7200)*1000,
+                         scopes=['user:inference', 'user:profile'])
+            login.write_text(json.dumps({'claudeAiOauth': oauth}))
+            assert json.loads(run([launcher, 'auth', 'status']).stdout)['loggedIn']
+            run([launcher, 'auth', 'logout'])
+            status = subprocess.run([launcher, 'auth', 'status'], capture_output=True, text=True)
+            assert not json.loads(status.stdout)['loggedIn'], status
+            assert json.loads(login.read_text()) == {'claudeAiOauth': oauth}
+            print('passed: Claude logout preserves the host login', flush=True)
 
 
 def main():

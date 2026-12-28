@@ -17,9 +17,14 @@ needed unless the required inputs are available. A failed installation can be
 retried.
 
 Concurrent workers share one installation. Both clients request isolated
-browser contexts without personal cookies or profiles. The launcher does not
-change sandbox permissions. Private-store containers must include the browser
-closure in their store seed.
+browser contexts without personal cookies or profiles.
+
+In the Linux agent sandbox, Syd protects the agent. Chromium runs in a
+separate Bubblewrap sandbox with its own process namespace and browser
+sandbox. It uses the same network policy. A private socket carries the
+browser protocol. Playwright and Chromium share a temporary download
+directory. Chromium has no mount for the workspace or agent credentials.
+Playwright saves the results in the workspace.
 
 ## Cache warmup
 
@@ -37,7 +42,11 @@ Set `PLAYWRIGHT_BROWSER_STATE_DIR` when running the generic prefetch command
 to select a client directory. Pi provides [dedicated commands](../packages/pi/README.md#browser)
 that select its directory automatically.
 
-Each pin has a Nix garbage-collection root in its state directory. This directory
-must be visible to the Nix daemon. Remove obsolete entries to permit Nix garbage
-collection. Browser processes end with their sessions; the installed package
-remains available.
+On the host, each pin has a Nix garbage-collection root in its state
+directory. Remove obsolete entries to permit garbage collection.
+
+The agent sandbox uses the pinned browser from the Nix store when
+available. It creates a new link in each session. It can also restore
+a private build from the agent's Nix cache until garbage collection
+removes it. Private-store containers must include the browser closure
+in their store seed.

@@ -161,6 +161,7 @@ let
   ];
 
   cli = sandboxOptions.cli "generic tools, no agent state";
+  browser = if nixPackage == null then null else pkgs.playwright-lazy or null;
   shellConfig = ''
     sandbox_name=agent-sandbox
     hostname_pattern='^${sandboxOptions.hostnamePattern}$'
@@ -178,6 +179,8 @@ let
     sandbox_launcher=${pkgs.replaceVars ./launch.py {
       inherit (pkgs) coreutils;
       network = ./network.py;
+      browser = lib.optionalString (browser != null) (builtins.unsafeDiscardStringContext (toString browser.browser));
+      browserKey = lib.optionalString (browser != null) (builtins.baseNameOf browser.browserExpression);
       openai = lib.concatStringsSep " " openai;
       trustArgs = lib.optionalString (nixPackage != null && lib.versionOlder nixPackage.version "2.36")
         "--extra-experimental-features daemon-trust-override";

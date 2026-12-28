@@ -127,8 +127,8 @@ writeShellApplication {
   text = ''
     umask 077
     export PLAYWRIGHT_BROWSER_STATE_DIR="''${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/browser"
-    mkdir -p "$PWD/.pi/browser"
-    output=$(mktemp -d "$PWD/.pi/browser/worker-XXXXXXXX")
+    mkdir -p "$PWD/.pi-browser"
+    output=$(mktemp -d "$PWD/.pi-browser/worker-XXXXXXXX")
     exec ${lib.getExe playwright-lazy} \
       --config ${config} --headless --isolated --output-dir "$output"
   '';

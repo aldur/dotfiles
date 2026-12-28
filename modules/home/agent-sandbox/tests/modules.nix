@@ -181,5 +181,6 @@ runCommand "agent-sandbox-modules" {
     test "$("$git" config --get core.hooksPath)" = /dev/null
     "$git" status --porcelain
   )
+  test -d ${pkgs.playwright-lazy.browser}
   ${runTests "wrappers"}
 ''

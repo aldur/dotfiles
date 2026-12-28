@@ -131,7 +131,7 @@ in
         command = lib.getExe (pkgs.callPackage ./browser.nix { });
         exposure = "codemode";
         timeout = 660;
-        description = "Browse web and publication pages with isolated Chromium: navigate, follow links, read page snapshots, capture screenshots, and download PDFs. Files are saved in a separate .pi/browser directory for each worker; tool results give readable paths.";
+        description = "Browse web and publication pages with isolated Chromium: navigate, follow links, read page snapshots, capture screenshots, and download PDFs. Each worker saves files under .pi-browser. Tool results include the paths.";
       };
       # Keep terminal/tmux scrollback with Pi 1.0's regular UI mode.
       settings.tuiMode = lib.mkDefault "regular";

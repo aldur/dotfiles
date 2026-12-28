@@ -110,9 +110,9 @@ Run `pi mcp list` to check the connection.
 [browser.nix](browser.nix) configures the
 [shared Playwright MCP runtime](../../overlays/playwright.md). It enables
 Chromium's sandbox. Downloads, snapshots, and screenshots go to
-`.pi/browser/worker-XXXXXXXX/` under the worker's working directory. Tool
+`.pi-browser/worker-XXXXXXXX/` under the worker's working directory. Tool
 results give the file paths. These files remain readable after the session
-ends; remove them when no longer needed.
+ends. Remove them when no longer needed.
 
 To prepare the browser before an offline session, run:
 
@@ -122,7 +122,7 @@ pi browser-prefetch
 pi-yolo browser-prefetch
 ```
 
-Both commands select Pi's persistent browser cache. See the
+The sandbox can reuse the host installation or a cached private build. See the
 [shared browser guide](../../overlays/playwright.md#cache-warmup) for cache
 locations and cleanup.
 

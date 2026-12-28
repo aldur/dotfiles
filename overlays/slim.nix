@@ -650,6 +650,7 @@ let
         ln -s ${playwright-core} "$pkg/node_modules/playwright-core"
         makeWrapper ${final.nodejs-slim-runtime}/bin/node "$out/bin/playwright-lazy" \
           --add-flags "$pkg/cli.js --config ${browserConfig}" \
+          --run 'if [ -S /run/playwright.sock ]; then export TMPDIR=/run/playwright-tmp; fi' \
           --set-default PLAYWRIGHT_MCP_EXECUTABLE_PATH ${browserLauncher}/bin/playwright-browser \
           --set-default PLAYWRIGHT_MCP_BROWSER chromium
         ln -s ${browserLauncher}/bin/playwright-browser-prefetch "$out/bin/playwright-browser-prefetch"

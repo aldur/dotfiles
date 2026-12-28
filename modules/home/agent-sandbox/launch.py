@@ -39,6 +39,7 @@ HISTORY = {
 }
 AUTH = {"codex": "auth.json", "claude": ".credentials.json", "pi": "auth.json"}
 PI_DIR_ENV = "PI_CODING_AGENT_DIR"
+BROWSER = Path("@browser@") if "@browser@" else None
 AGENT_STATE = {
     "codex": (".codex",),
     "claude": (".claude", ".claude.json"),
@@ -129,7 +130,11 @@ class Reservations:
             path = Path(record["path"])
             try:
                 if identity(path) == record["identity"]:
-                    path.rmdir()
+                    if "created" in record:
+                        if path.lstat().st_ctime_ns == record["created"]:
+                            path.unlink()
+                    else:
+                        path.rmdir()
             except OSError:
                 # Nonempty entries, renamed parents and host edits are retained.
                 pass
@@ -162,12 +167,19 @@ class Reservations:
                 # Bind-mounted /persist aliases must share ownership too.
                 key = f"{parent.st_dev}:{parent.st_ino}:{path.name}"
                 if not path.exists() and not path.is_symlink():
+                    record = {"path": str(path), "owners": []}
                     try:
-                        path.mkdir(mode=0o700)
+                        if path.name == ".mcp.json":
+                            # Without Syd, a read-only file must reserve this name.
+                            with path.open("xb", buffering=0) as config:
+                                config.write(b'{"mcpServers":{}}')
+                                record["created"] = os.fstat(config.fileno()).st_ctime_ns
+                        else:
+                            path.mkdir(mode=0o700)
                     except FileExistsError:
                         pass
                     else:
-                        records[key] = {"path": str(path), "identity": identity(path), "owners": []}
+                        records[key] = dict(record, identity=identity(path))
                 if key in records and identity(path) == records[key]["identity"]:
                     if self.owner not in records[key]["owners"]:
                         records[key]["owners"].append(self.owner)
@@ -238,6 +250,25 @@ def check_login(agent, interactive):
                 termios.tcsetattr(0, termios.TCSANOW, terminal)
 
 
+def retire_login(live):
+    # Rename first. An interrupted cleanup must not look like a logout.
+    with tempfile.TemporaryDirectory(dir=live.parent) as temporary:
+        live.rename(Path(temporary) / "login")
+
+
+def retire_other_logins(registry, origin):
+    for path in registry.iterdir():
+        if path.name == origin or not re.fullmatch(r"[a-f0-9]{64}|retired-[0-9]+", path.name):
+            continue
+        try:
+            with lock_directory(path):
+                retire_login(path)
+        except BlockingIOError:
+            # Keep existing mounts valid, but never reuse them for a new session.
+            if not path.name.startswith("retired-"):
+                path.rename(registry / f"retired-{path.lstat().st_ino}")
+
+
 def shared_login(target, live, seed, resources, save, kind):
     # Keep the replacement across a restart, even if no launcher exits cleanly.
     registry = live.parent
@@ -252,12 +283,25 @@ def shared_login(target, live, seed, resources, save, kind):
             staging.rename(live)
     else:
         directory(live)
-    initial = read_auth(auth)
+    fd = os.open(live, os.O_DIRECTORY | os.O_NOFOLLOW)
+    resources.callback(os.close, fd)
+    try:
+        initial = read_auth(auth)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        # A stopped client can leave an incomplete in-place write.
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fail("login file is incomplete and in use, retry after the current update")
+        if seed is None:
+            auth.unlink()
+        else:
+            replace_auth(auth, seed)
+        initial = seed
+        print("agent-sandbox: incomplete login file, restored the last saved state", file=sys.stderr)
     link = Path(".login") / target.name
     if kind != "pi":
         target.symlink_to(link)
-    fd = os.open(live, os.O_DIRECTORY | os.O_NOFOLLOW)
-    resources.callback(os.close, fd)
     fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
 
     @resources.callback
@@ -269,6 +313,11 @@ def shared_login(target, live, seed, resources, save, kind):
                 last = False
             else:
                 last = True
+            info = os.fstat(fd)
+            if not live.exists() or not os.path.samestat(info, live.lstat()):
+                if last:
+                    retire_login(registry / f"retired-{info.st_ino}")
+                return
             # Logout can remove the link. Older clients can replace it.
             conflict = False
             if kind != "pi" and (not target.is_symlink() or target.readlink() != link):
@@ -284,12 +333,10 @@ def shared_login(target, live, seed, resources, save, kind):
                 try:
                     updated = read_auth(auth)
                 except (ValueError, RuntimeError, OSError):
-                    shutil.rmtree(live)
+                    retire_login(live)
                     raise
                 save(updated)
-                # Retire the directory before cleanup can remove individual files.
-                with tempfile.TemporaryDirectory(dir=registry) as temporary:
-                    live.rename(Path(temporary) / "login")
+                retire_login(live)
             if conflict:
                 fail("concurrent credential change, kept the first update")
 
@@ -309,6 +356,11 @@ def credentials(host, private, kind, resources, registry):
     seed = login
     if record.get("origin") == origin:
         seed = json.dumps(record["auth"]).encode() if record["auth"] is not None else None
+    elif previous is not None:
+        # A later host logout can have the same origin as an earlier sandbox sign-in.
+        saved.unlink()
+        previous = None
+    retire_other_logins(registry, origin)
 
     def save(updated):
         if updated == seed:
@@ -335,6 +387,7 @@ class Policy:
         resolved = home.resolve(strict=True)
         self.broad_paths = BROAD_PATHS.union((home, *home.parents, resolved, *resolved.parents))
         self.git_write = git_write
+        self.syd = syd
         self.controls = PROJECT_CONTROLS if syd else (*PROJECT_CONTROLS, *INSTRUCTION_FILES)
         self.state_aliases = set()
         self.ancestors = set()
@@ -446,29 +499,32 @@ class Policy:
         # A read-only profile has a separate mount for atomic login updates.
         login = directory(path / ".sandbox-auth") if os.statvfs(path).f_flag & os.ST_RDONLY else path
         registry = directory(login / ".sandbox-logins")
+        # Pin the mounts before a host login change can move the directory.
         with lock_directory(registry, wait=True):
             live = credentials(login, private, kind, resources, registry)
-        mounts = self.bind(private, path, readonly=False)
-        mounts += self.bind(live, path / ".login", readonly=False)
-        if kind == "pi":
-            # Pi writes in place. Syd rejects O_CREAT through a final symlink.
-            mounts += self.bind(live / AUTH[kind], path / AUTH[kind], readonly=False)
-        if kind == "codex":
-            state = directory(login / ".sandbox-state" / key)
-            mounts += self.bind(directory(state / "thread-writer-locks"), path / "thread-writer-locks", readonly=False)
-            files = {
-                "auth.lock": live / "auth.lock",
-                "models_cache.json": directory(login / ".sandbox-models") / key,
-                "history.jsonl": state / "history.jsonl",
-                "session_index.jsonl": state / "session_index.jsonl",
-                "session_index.jsonl.lock": state / "session_index.jsonl.lock",
-            }
-            for name, source in files.items():
-                os.close(os.open(source, os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
-                mounts += self.bind(source, path / name, readonly=False)
-                info = os.fstat(self.fds[-1])
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
-                    fail(f"unsafe Codex state file: {source}")
+            mounts = self.bind(private, path, readonly=False)
+            mounts += self.bind(live, path / ".login", readonly=False)
+            if kind == "pi":
+                # Pi writes in place. Syd rejects O_CREAT through a final symlink.
+                mounts += self.bind(live / AUTH[kind], path / AUTH[kind], readonly=False)
+            if kind == "codex":
+                state = directory(login / ".sandbox-state" / key)
+                mounts += self.bind(directory(state / "thread-writer-locks"), path / "thread-writer-locks", readonly=False)
+                files = {
+                    "auth.lock": live / "auth.lock",
+                    "models_cache.json": directory(login / ".sandbox-models") / key,
+                    "history.jsonl": state / "history.jsonl",
+                    "session_index.jsonl": state / "session_index.jsonl",
+                    "session_index.jsonl.lock": state / "session_index.jsonl.lock",
+                }
+                for name, source in files.items():
+                    os.close(os.open(source, os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
+                    mounts += self.bind(source, path / name, readonly=False)
+                    info = os.fstat(self.fds[-1])
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+                        fail(f"unsafe Codex state file: {source}")
+            if kind == "claude" and managed:
+                oauth = json.loads(read_auth(live / AUTH[kind]) or b"{}").get("claudeAiOauth", {})
         if kind == "pi" and not self.git_write:
             mounts += self.bind(directory(scratch / "pi-git"), path / ".git")
         for name in HISTORY[kind]:
@@ -488,7 +544,6 @@ class Policy:
                 with open(os.open(managed / ".claude.json", os.O_RDONLY | os.O_NOFOLLOW)) as stream:
                     state = json.load(stream)
                 # Without these IDs, Claude lists only its built-in models.
-                oauth = json.loads(read_auth(live / AUTH[kind]) or b"{}").get("claudeAiOauth", {})
                 account = {key: oauth.get(key) for key in ("accountUuid", "organizationUuid")}
                 if all(account.values()):
                     state["oauthAccount"] = account
@@ -569,7 +624,8 @@ class Policy:
         def protect(path, reserve=False):
             if path.is_symlink() or path.resolve().parent != path.parent:
                 fail(f"protected metadata crosses a symlink: {path}")
-            if path.exists() or reserve:
+            # Syd protects missing MCP files. A directory here breaks Claude.
+            if path.exists() or (reserve and not (self.syd and path.name == ".mcp.json")):
                 protected.add(path)
             if path.is_file() and path.stat().st_nlink != 1:
                 fail(f"protected metadata has hard links: {path}")
@@ -779,6 +835,54 @@ def pin_store_paths(paths):
     finally:
         for fd in roots.values():
             os.close(fd)
+
+
+def serve_browser():
+    # The listener is stdin inside the browser sandbox. Chromium uses fd 3
+    # and fd 4 for the two directions of its debugging pipe.
+    listener = socket.socket(fileno=0)
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    while True:
+        with listener.accept()[0] as client:
+            if os.fork():
+                continue
+            signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+            listener.close()
+            os.dup2(client.fileno(), 3)
+            os.dup2(3, 4)
+            browser = next(BROWSER.glob("chromium*/**/chrome-headless-shell"))
+            # A worker can disconnect long before the agent session ends.
+            with tempfile.TemporaryDirectory(dir="/profiles") as profile:
+                subprocess.run([
+                    browser, "--headless", "--remote-debugging-pipe", "--no-first-run",
+                    "--disable-background-networking", "--log-level=3",
+                    "--disable-blink-features=AutomationControlled",
+                    f"--user-data-dir={profile}/data",
+                ], pass_fds=(3, 4), stdin=subprocess.DEVNULL, env={"HOME": profile, "TMPDIR": profile})
+            return
+
+
+def browser_sandbox(resources, listener, mounts, scratch, system, store, log):
+    # Syd and Chromium cannot supervise the same process tree. Give Chromium
+    # only the store, system files and temporary downloads.
+    with listener, open("/proc/self/fd/3", "rb") as seccomp:
+        command = [
+            mounts[0], "--die-with-parent", "--unshare-user", "--unshare-pid",
+            "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL",
+            "--seccomp", str(seccomp.fileno()), "--tmpfs", "/", "--dev", "/dev",
+            "--proc", "/proc", "--ro-bind", store, "/nix/store",
+            "--bind", scratch / "downloads", "/run/playwright-tmp",
+            "--tmpfs", "/tmp", "--dir", "/profiles",
+            "--setenv", "HOME", "/profiles", "--chdir", "/profiles", *system,
+            "--", sys.executable, "-I", __file__, "--serve-browser",
+        ]
+        if "--unshare-net" in mounts:
+            command.insert(1, "--unshare-net")
+        server = resources.enter_context(subprocess.Popen(
+            command, env={}, stdin=listener, stdout=subprocess.DEVNULL,
+            stderr=log, pass_fds=(seccomp.fileno(),),
+        ))
+        resources.callback(server.kill)
 
 
 def start_daemon(resources, options, mounts, root, system, build_store, listener):
@@ -1045,6 +1149,23 @@ def main(resources):
                 pi_mounts = agent
             else:
                 state += agent
+        browser_profiles = selected & {"pi", "claude"}
+        services = {}
+        if browser_profiles and BROWSER:
+            store = scratch / "nix/store" if options.store_shell else Path("/nix/store")
+            # Reuse the pinned browser without trusting a writable host cache.
+            cached = policy.build_store / BROWSER.relative_to("/")
+            if (store / BROWSER.name).is_dir() or (options.store_shell and not options.store_seed and cached.is_dir()):
+                for kind in browser_profiles:
+                    cache = directory(scratch / kind / "browser" / "@browserKey@")
+                    (cache / "browser").symlink_to(BROWSER)
+            browser_socket = resources.enter_context(socket.socket(socket.AF_UNIX))
+            browser_socket.bind(str(scratch / "browser.sock"))
+            browser_socket.listen()
+            services[browser_socket.fileno()] = lambda: browser_sandbox(
+                resources, browser_socket, mounts, scratch, system, store, log)
+            mounts += ["--ro-bind", str(scratch / "browser.sock"), "/run/playwright.sock",
+                       "--bind", str(directory(scratch / "downloads")), "/run/playwright-tmp"]
         for source, destination in writable:
             grants.append(policy.bind(source, destination, readonly=False))
             info = os.fstat(policy.fds[-1])
@@ -1092,21 +1213,30 @@ def main(resources):
             # The host can switch profiles before the first Nix request.
             paths = set(re.findall(r"/nix/store/[0-9a-z]{32}-[a-zA-Z0-9+._?=-]+",
                                    "\0".join(map(str, [*sys.argv, *system]))))
+            if browser_profiles and BROWSER:
+                paths.add(str(BROWSER))
             resources.enter_context(pin_store_paths(path for path in paths if os.path.lexists(path)))
         process = subprocess.Popen(mounts + protections + hides + child, env={}, pass_fds=fds)
+        # Start each service on the first connection. The socket queues the request.
         if options.store_shell:
-            # Snapshot the database only when a client connects. Keep the
-            # connection in the socket queue until Nix takes the listener.
+            services[listener.fileno()] = lambda: start_daemon(
+                resources, options, mounts, root, system, policy.build_store, listener)
+        if services:
             poll = select.poll()
-            poll.register(listener, select.POLLIN)
+            for fd in services:
+                poll.register(fd, select.POLLIN)
             pidfd = os.pidfd_open(process.pid)
             try:
                 poll.register(pidfd, select.POLLIN)
-                ready = dict(poll.poll())
+                while services:
+                    ready = dict(poll.poll())
+                    if pidfd in ready:
+                        break
+                    for fd in ready:
+                        poll.unregister(fd)
+                        services.pop(fd)()
             finally:
                 os.close(pidfd)
-            if pidfd not in ready:
-                start_daemon(resources, options, mounts, root, system, policy.build_store, listener)
         result = process.wait()
         if result and log is not None:
             log.seek(0)
@@ -1125,6 +1255,8 @@ def main(resources):
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["--serve-browser"]:
+            sys.exit(serve_browser())
         if sys.argv[1:2] == ["--check-login"]:
             check_login(sys.argv[2], sys.argv[3] == "interactive")
             sys.exit(0)

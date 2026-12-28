@@ -48,20 +48,21 @@ def yolo(command: list[str], login_check: str | None) -> None:
     profile, remaining = parser.parse_known_args(command[1:])
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("-C", "--cd")
+    parser.add_argument("-m", "--model")
     parser.add_argument("-c", "--config", action="append")
     parser.add_argument("--enable", action="append")
     parser.add_argument("--disable", action="append")
     parser.add_argument("-h", "--help", "-V", "--version", action="store_true")
     parser.add_argument("subcommand", nargs="?")
     args, _ = parser.parse_known_args(remaining)
-    if args.help:
+    if args.help or args.subcommand in ("login", "logout"):
         os.execvp(command[0], command)
 
     workspace = Path(args.cd or os.getcwd()).resolve(strict=True)
     if not workspace.is_dir():
         raise ValueError(f"not a workspace directory: {workspace}")
     codex_home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).absolute()
-    if login_check and args.subcommand not in ("login", "logout"):
+    if login_check:
         import runpy
         check_login = runpy.run_path(login_check)["check_login"]
         check_login("codex", args.subcommand in (None, "resume", "fork"))

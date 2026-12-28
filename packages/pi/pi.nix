@@ -89,11 +89,11 @@ let
       # The packaged subagent forwards these paths when it bypasses this wrapper.
       export DOTFILES_PI_EXTENSIONS=${lib.escapeShellArg (builtins.toJSON pluginPaths)}
 
-      # pi only recognises its package subcommands as the first argument, and
-      # rejects `-e` after them, so those run without the plugin flags.
+      # Pi requires the subcommand first and rejects plugin flags after it.
       flags=(${pluginFlags})
       skip_version_check=1
       case "''${1-}" in
+      auth) flags=() ;;
       install | remove | uninstall | update | list | config | mcp)
         flags=()
         skip_version_check=

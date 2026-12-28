@@ -214,8 +214,9 @@ With `--no-syd`, these files have the same protection as project settings.
 
 Syd blocks the creation of `.mcp.json`, `.agents`, `.claude`, `.codex` and
 `.pi` at any depth. The launcher mounts existing settings read-only.
-It reserves missing names at writable roots and nested Git repositories
-until the last session exits. With `--no-syd`, new settings can appear
+The launcher reserves missing directories at writable roots and nested Git
+repositories until the last session exits. With `--no-syd`, it reserves a
+missing `.mcp.json` with an empty server list. New settings can then appear
 elsewhere. Review instructions and scripts that hooks call before you
 trust a project.
 
@@ -261,12 +262,18 @@ directory. On read-only homes, put the login file in the agent directory's
 
 Concurrent clients of the same agent share a sandbox login in
 `.sandbox-logins/` next to the host login file. The last client saves
-the login at exit. A new host login takes priority. If updates conflict,
+the login at exit. When the launcher detects a different host login,
+it discards the previous sandbox login. Open sessions can continue,
+but the launcher discards their changes at exit. If updates conflict,
 the launcher keeps the first result and reports an error.
 
+If a stopped client left incomplete JSON, the launcher restores the
+last saved login after all clients exit.
+
 `codex-yolo` and `claude-yolo` run OAuth startup checks one client at a
-time. During these checks, the interactive launcher queues Ctrl-C until
-the client can save the response.
+time. On a terminal, `codex-yolo` runs the startup check in a separate
+sandbox session. If you close the terminal or press Ctrl-C during the check,
+the client can finish saving the response before the launcher exits.
 
 Claude uses `CLAUDE_SECURESTORAGE_CONFIG_DIR` to share credentials and
 refresh locks during a session. Each session has a private

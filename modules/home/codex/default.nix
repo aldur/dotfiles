@@ -81,12 +81,29 @@ let
     inherit (config.programs.agent-sandbox) launchPrefix;
     sandboxPackage = config.programs.agent-sandbox.package;
     agent = "codex";
+    runtimeInputs = lib.optional sandbox pkgs.util-linux;
     client = pkgsUnstable.codex;
     describe = "Run codex in the sandbox, with no approvals and no native sandbox";
     inherit sandbox;
     text = ''
       if [ "''${#sandbox[@]}" -gt 0 ]; then
-        mode=(--sandboxed-yolo ${../agent-sandbox/launch.py})
+        login_check=${../agent-sandbox/launch.py}
+        # Let the refresh finish if the terminal closes. Bash delays the
+        # traps until the separate session exits.
+        if [ -t 0 ]; then
+          case "''${1-}" in
+            login | logout | remote-control | help | -h | --help | -V | --version) ;;
+            *)
+              trap 'exit 129' HUP
+              trap 'exit 0' INT
+              setsid --wait "''${launch[@]}" "''${sandbox[@]}" \
+                ${lib.getExe tomlPython} -I "$login_check" --check-login codex detached </dev/null
+              trap - HUP INT
+              login_check=
+              ;;
+          esac
+        fi
+        mode=(--sandboxed-yolo "$login_check")
       elif [ "''${1-}" = update ]; then
         cd "$HOME"
         exec "''${launch[@]}" codex "$@"

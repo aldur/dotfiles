@@ -7,6 +7,7 @@
   nix,
   runtimeShell,
   browserExpression,
+  socat,
 }:
 let
   launcher = writeShellApplication {
@@ -25,6 +26,10 @@ let
       # Descriptors 3 and 4 carry Playwright's browser protocol.
       exec 9>"$root.lock"
       flock 9
+      # A new sandbox must restore private builds into its store overlay.
+      if [ -S /run/playwright.sock ] && [ -L "$root" ] && [ ! -e "$root" ]; then
+        nix-store --realise "$(readlink "$root")" >/dev/null || echo "Rebuilding Chromium." >&2
+      fi
       if [ ! -e "$root" ]; then
         echo "Installing pinned Chromium with Nix. The first launch can take several minutes." >&2
         if ! nix-build --extra-experimental-features flakes ${browserExpression} --out-link "$root" >&2; then
@@ -42,6 +47,9 @@ let
       if [ "''${1:-}" = --prefetch ]; then
         printf '%s\n' "$browser"
         exit 0
+      fi
+      if [ -S /run/playwright.sock ]; then
+        exec ${socat}/bin/socat STDIO UNIX-CONNECT:/run/playwright.sock <&3 >&4
       fi
       exec "$browser" "$@"
     '';

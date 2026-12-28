@@ -111,7 +111,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                   if (error) throw new Error(error);
                   return download.suggestedFilename();
                 }}"""),
-                call("bash", {"command": 'for file in .pi/browser/worker-*/*.pdf; do test -r "$file" || exit 1; head -c 5 "$file"; done'}),
+                call("bash", {"command": 'for file in .pi-browser/worker-*/*.pdf; do test -r "$file" || exit 1; head -c 5 "$file"; done'}),
             ]
             if step < len(actions):
                 action = actions[step]
@@ -213,7 +213,7 @@ assert not failures, failures
 assert seen, "No browser process observed"
 assert not browser_processes(), f"Browser processes survived Pi: {browser_processes()}"
 assert len(list((agent / "browser").glob("*/browser"))) == 1, "workers did not share one browser install"
-outputs = list((root / ".pi/browser").glob("worker-*"))
+outputs = list((root / ".pi-browser").glob("worker-*"))
 completed = [p for p in outputs if list(p.glob("*.png")) and list(p.glob("*.pdf"))]
 assert len(completed) == 2, [(str(p), [f.name for f in p.iterdir()]) for p in outputs]
 for directory in completed:

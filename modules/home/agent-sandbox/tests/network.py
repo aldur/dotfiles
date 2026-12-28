@@ -310,6 +310,7 @@ def store(wrapper):
         (checkout / "result").unlink()
         assert output.startswith("/nix/store/") and not Path(output).exists()
         local("test", "!", "-e", output)
+        assert local("sh", "-ec", 'nix-store --realise "$1" >/dev/null; cat "$1"', "test", output) == value
         assert local(*build, ".") == value
         other = Path("/home/tester/other")
         other.mkdir()

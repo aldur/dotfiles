@@ -75,7 +75,9 @@ for name in ('AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md'):
     assert Path(name).read_text() == 'changed'
     if name != 'AGENTS.md':
         Path(name).unlink()
-denied(lambda: Path('.mcp.json').rename('moved'))
+assert not Path('.mcp.json').exists()
+denied(lambda: Path('.mcp.json').touch())
+denied(lambda: Path('file').rename('.mcp.json'))
 Path('file').write_text('edited\\n')
 for args in (['status', '--short'], ['diff'], ['log', '-1', '--oneline']):
     subprocess.run([GIT, *args], check=True, capture_output=True)
@@ -85,6 +87,12 @@ assert subprocess.run([GIT, 'add', 'file'], capture_output=True).returncode != 0
     assert (repo / "AGENTS.md").read_text() == "changed"
     assert not (repo / "CLAUDE.md").exists()
     assert not (repo / "CLAUDE.local.md").exists()
+    assert not (repo / ".mcp.json").exists()
+    sandbox(repo, """
+import json
+assert json.loads(Path('.mcp.json').read_text()) == {'mcpServers': {}}
+denied(lambda: Path('.mcp.json').write_text('changed'))
+""", "--no-syd")
     assert not (repo / ".mcp.json").exists()
     sandbox(repo, "denied(lambda: Path('AGENTS.md').write_text('changed'))", "--ro", str(repo / "AGENTS.md"))
 
@@ -637,6 +645,22 @@ import json
 assert json.loads((Path.home() / '.codex/auth.json').read_text()) == {'token': 'restart'}
 """, "--profile", "codex")
 
+    # Do not repair an in-progress write. Recover only after the writer dies.
+    with paused(empty, """
+(Path.home() / '.codex/auth.json').resolve().write_text('{')
+""", "--profile", "codex") as first:
+        result = sandbox(other, "pass", "--profile", "codex", check=False)
+        assert result.returncode != 0
+        live, = (Path.home() / ".codex/.sandbox-logins").glob("*/auth.json")
+        assert live.read_text() == "{"
+        stop_supervisor(signal.SIGKILL)
+        first.communicate()
+        assert first.returncode != 0
+    sandbox(empty, """
+import json
+assert json.loads((Path.home() / '.codex/auth.json').read_text()) == {'token': 'restart'}
+""", "--profile", "codex")
+
     def refreshing(token):
         return paused(empty, f"""
 import json
@@ -686,4 +710,24 @@ assert json.loads(token.read_text()) == {'token': 'rotated'}
 token.unlink()
 """, "--profile", "codex")
     sandbox(empty, "assert not (Path.home() / '.codex/auth.json').exists()", "--profile", "codex")
+    # A host sign-in followed by a logout must not revive the old account.
+    login.unlink()
+    sandbox(empty, """
+(Path.home() / '.codex/auth.json').resolve().write_text('{"token":"sandbox-only"}')
+""", "--profile", "codex")
+    with paused(empty, """
+import json
+assert json.loads((Path.home() / '.codex/auth.json').read_text())['token'] == 'sandbox-only'
+""", "--profile", "codex") as first:
+        login.write_text('{"token":"host-account"}')
+        sandbox(other, """
+import json
+assert json.loads((Path.home() / '.codex/auth.json').read_text())['token'] == 'host-account'
+""", "--profile", "codex")
+        login.unlink()
+        sandbox(other, "assert not (Path.home() / '.codex/auth.json').exists()", "--profile", "codex")
+        first.communicate()
+        assert first.returncode == 0
+    sandbox(empty, "assert not (Path.home() / '.codex/auth.json').exists()", "--profile", "codex")
+    assert not list((login.parent / '.sandbox-logins').iterdir())
     print('passed: private settings, workspace history and concurrency', flush=True)
