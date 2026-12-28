@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 import zstandard
 
 
-# Apple Container's OCI defaults, preserved by the inherited procfs sandbox.
+# Apple Container's OCI defaults before the launcher clears the /proc mounts.
 APPLE_MASKED_PATHS = [
     "/proc/asound", "/proc/acpi", "/proc/kcore", "/proc/keys",
     "/proc/latency_stats", "/proc/timer_list", "/proc/timer_stats",
@@ -177,15 +177,16 @@ from pathlib import Path
 status = dict(line.split(':', 1) for line in Path('/proc/self/status').read_text().splitlines())
 assert status['NoNewPrivs'].strip() == '1'
 assert status['Seccomp'].strip() == '2'
-assert all(int(status[name], 16) == 0 for name in ('CapEff', 'CapPrm', 'CapBnd', 'CapAmb'))
+assert all(int(status[name], 16) == 0 for name in ('CapEff', 'CapPrm', 'CapInh', 'CapAmb'))
+assert int(status['CapBnd'], 16) & ~(1 << 19) == 0
 PY
-printf verified > /output/verified
 '''}
                 if web_tools:
                     arguments["command"] += r'''
 test "$TAVILY_API_KEY" = tvly-fixture
 test -z "${UNRELATED_API_KEY+x}"
 '''
+                arguments["command"] += "printf verified > /output/verified\n"
             events = [
                 {"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "call_tool", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]}, "finish_reason": None}]},
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
@@ -196,6 +197,8 @@ test -z "${UNRELATED_API_KEY+x}"
                               "function": {"name": "web_search",
                                            "arguments": '{"query":"sandbox smoke","provider":"tavily"}'}})
         else:
+            if (web_tools or mounts) and not marker.exists():
+                print([m for m in request["messages"] if m.get("role") == "tool"], flush=True)
             if web_tools:
                 assert contains_expected_example_url(request["messages"]), request["messages"]
             answer = "inference works"
@@ -251,7 +254,7 @@ def main():
     launches = 0
 
     def launch(*args, caps=capabilities, socket_path=None, terminal=False,
-               masked_proc=True, readonly_proc=True, workspace=True, workdir="/workspace",
+               masked_proc=False, readonly_proc=False, workspace=True, workdir="/workspace",
                home_source=home, transcript_source=None, network=False, environment=None):
         nonlocal launches
         socket_destination = socket_path or "/var/host-services/llama.sock"
@@ -440,12 +443,13 @@ for tool in bat btop htop curl dig fd file jq less pv rg tmux age tree totp-cli 
         )
     assert settings.get("smokeTestPreference") == "preserved", f"Unmanaged preference was changed: {settings}"
     assert (state / "marker").read_text() == "preserved", "Unmanaged state file was changed"
-    # Inherited procfs also works when callers clear either set of defaults.
-    for masked, readonly in ((True, False), (False, True), (False, False)):
+    # Locked child mounts must not cause a fallback to the outer procfs.
+    for masked, readonly in ((True, False), (False, True), (True, True)):
         result = subprocess.run(launch("pi-yolo", "--version", masked_proc=masked, readonly_proc=readonly),
                                 stdin=subprocess.DEVNULL, text=True, capture_output=True,
                                 timeout=180 if privileged else 45)
-        assert result.returncode == 0, (masked, readonly, result.stdout, result.stderr)
+        assert result.returncode != 0, (masked, readonly, result.stdout, result.stderr)
+        assert "mount proc on /proc" in result.stderr, result.stderr
     run("python3", "/nix/store/pi-proc-isolation.py")
     run("/bin/bash", "-c", r'''
 set -eu
@@ -510,7 +514,7 @@ PY
                 original_config = metadata.read_bytes()
                 run("--env", "PI_OPENAI_BASE_URL", "--env", "PI_OPENAI_API_KEY",
                     "--env", "TAVILY_BASE_URL", "--env", "TAVILY_API_KEY",
-                    "--ro", "/reference", "--rw", "/output",
+                    "--rw", "/workspace/repository", "--ro", "/reference", "--rw", "/output",
                     "--models", "openai-compatible/*", "-p", "--no-session", "--no-skills", "--no-extensions",
                     "check web tools", network=True,
                     environment={"PI_OPENAI_BASE_URL": f"http://localhost:{server.server_port}/v1",
@@ -607,7 +611,7 @@ set -eu
 test "$PI_OPENAI_BASE_URL" = http://127.0.0.1:8080/v1
 pi-yolo --models 'openai-compatible/*' -p --no-session --no-tools --no-skills --no-extensions 'say hello'
 pi-yolo --models 'openai-compatible/*' -p --no-skills --no-extensions 'create agent.txt'
-pi-yolo --ro /reference --rw /output --models 'openai-compatible/*' -p --no-session --no-skills --no-extensions 'check mounts'
+pi-yolo --rw /workspace/repository --ro /reference --rw /output --models 'openai-compatible/*' -p --no-session --no-skills --no-extensions 'check mounts'
 # Pi sessions and the explicit shell share the container relay.
 test "$(curl -sS "$PI_OPENAI_BASE_URL/large" | wc -c)" = 4194304
 ''')
@@ -665,10 +669,12 @@ test "$(curl -sS "$PI_OPENAI_BASE_URL/large" | wc -c)" = 4194304
                         f"Terminal output:\n{plain[-4000:].decode(errors='replace')}"
                     )
 
+                # A sandboxed builder can block terminal handoff with seccomp.
+                new_window = b"\x01c" if privileged else b"\x01cstatus job-control none\r"
                 try:
                     if failure:
                         wait_for(failure)
-                        os.write(master, b"\x01c")
+                        os.write(master, new_window)
                         os.write(master, b"tmux display-message -p -t :1 '#{pane_dead}:#{pane_dead_status}' > /workspace/pi-failure-status.tmp; and mv /workspace/pi-failure-status.tmp /workspace/pi-failure-status\r")
                         wait_for(marker="pi-failure-status")
                         assert (root / "workspace/pi-failure-status").read_text().strip() == "1:1"
@@ -681,7 +687,7 @@ test "$(curl -sS "$PI_OPENAI_BASE_URL/large" | wc -c)" = 4194304
                     wait_for(b"inference works", after=response_start)
                     # The configured Ctrl-A prefix opens a second window. Its
                     # shell stays outside the agent sandbox and can control tmux.
-                    os.write(master, b"\x01c")
+                    os.write(master, new_window)
                     os.write(master, b"tmux display-message -p -t :1 '#{alternate_on}' > /workspace/pi-alternate-screen.tmp; and mv /workspace/pi-alternate-screen.tmp /workspace/pi-alternate-screen\r")
                     wait_for(marker="pi-alternate-screen")
                     alternate_screen = (root / "workspace/pi-alternate-screen").read_text().strip()

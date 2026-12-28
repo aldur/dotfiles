@@ -12,18 +12,6 @@ let sandboxOptions = import ./options.nix { inherit lib pkgs; }; in
   nixPackage ? pkgs.nix,
   python ? import ./python.nix { inherit pkgs; },
   allowOutboundNetwork ? true,
-
-  # Apple containers default to locked /proc. They cannot mount fresh procfs in a
-  # user namespace (essentially, what bubblewrap does), so this flag is required
-  # to keep locked `proc` and still use _some_ of the sandbox (e.g., read-only
-  # `git`).
-  #
-  # WARN: this breaks confidentiality, only enable it in containers.
-  #
-  # NOTE: Kernel 7.0 and further enable a different way of mounting procfs, which
-  # might be compatible. Revisit this once the Kata kernel used by default in
-  # Apple containers is bumped.
-  dangerouslyInheritProc ? false,
 }:
 let
   overrideUntilUpgrade = import ../../../utils/override-until-upgrade.nix;
@@ -52,6 +40,10 @@ let
       '';
     });
   };
+  # Exclude the Syd test programs and utilities from the runtime closure.
+  syd = pkgs.runCommandLocal "agent-sandbox-syd" { } ''
+    install -Dm755 ${sydbox}/bin/syd "$out/bin/syd"
+  '';
   passt = overrideUntilUpgrade {
     package = pkgs.passt;
     note = "Remove the UDP port fallback override and run agent-sandbox-network.";
@@ -176,7 +168,7 @@ let
     sandbox_env=${lib.escapeShellArg "${pkgs.coreutils}/bin/env"}
     sandbox_python=${lib.escapeShellArg "${python}/bin/python3"}
     sandbox_nix=${lib.optionalString (nixPackage != null) "${nixPackage}/bin/nix"}
-    sandbox_syd=${sydbox}/bin/syd
+    sandbox_syd=${syd}/bin/syd
     sandbox_bwrap=${lib.escapeShellArg "${pkgs.bubblewrap}/bin/bwrap"}
     sandbox_pasta=${lib.escapeShellArg "${passt}/bin/pasta"}
     sandbox_nft=${pkgs.nftables}/bin/nft
@@ -193,7 +185,6 @@ let
     seccomp_filter=${lib.escapeShellArg "${seccompFilter}"}
     private_store=${if privateStore then "1" else "0"}
     enable_dbus=${if enableDbus then "1" else "0"}
-    dangerously_inherit_proc=${if dangerouslyInheritProc then "1" else "0"}
 
     system_read_only_paths=(${lib.escapeShellArgs systemReadOnlyPaths})
     user_read_only_paths=(${lib.escapeShellArgs userReadOnlyPaths})

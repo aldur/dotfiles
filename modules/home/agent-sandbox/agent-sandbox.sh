@@ -242,6 +242,7 @@ fi
 filesystem_args=(
   --tmpfs /
   --dev /dev
+  --proc /proc
   --sandbox-scratch
   --perms 0700 --dir "$home_dir/.gnupg"
   --dir "$runtime"
@@ -264,12 +265,6 @@ if [ "$private_store" = 1 ] || [ -f /nix/var/nix/db/db.sqlite ]; then
   fi
 else
   filesystem_args+=(--ro-bind /nix/store /nix/store)
-fi
-
-if [ "$dangerously_inherit_proc" -eq 1 ]; then
-  filesystem_args+=(--ro-bind /proc /proc)
-else
-  filesystem_args+=(--proc /proc)
 fi
 
 # Inherit only the tools, editor, terminal and locale settings needed for ordinary

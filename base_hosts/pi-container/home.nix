@@ -19,8 +19,6 @@ let
         nixPackage = null;
         python = runtimePython;
         enableDbus = false;
-        # NOTE: Fine here, a container has no other running process usually.
-        dangerouslyInheritProc = true;
         profiles.pi = {
           # The container launch controls network access.
           network = "host";

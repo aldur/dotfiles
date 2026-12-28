@@ -15,6 +15,9 @@ env -u SSH_AUTH_SOCK container run -it --rm \
   --tmpfs /tmp:mode=1777 \
   --tmpfs /var/tmp:mode=1777 \
   --tmpfs /home/aldur:uid=501,gid=100,mode=0700 \
+  --masked-path NONE \
+  --masked-path /sys/firmware --masked-path /sys/devices/virtual/powercap \
+  --read-only-path NONE \
   --cap-drop ALL \
   --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT \
   --env ANTHROPIC_API_KEY \
@@ -141,6 +144,9 @@ env -u SSH_AUTH_SOCK container run -it --rm \
   --tmpfs /tmp:mode=1777 \
   --tmpfs /var/tmp:mode=1777 \
   --tmpfs /home/aldur:uid=501,gid=100,mode=0700 \
+  --masked-path NONE \
+  --masked-path /sys/firmware --masked-path /sys/devices/virtual/powercap \
+  --read-only-path NONE \
   --cap-drop ALL \
   --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT \
   --volume "$HOME/.local/state/sandboxed-ai/sockets/llama-server.sock:/var/host-services/llama.sock" \
