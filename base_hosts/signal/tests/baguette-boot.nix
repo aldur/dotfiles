@@ -3,9 +3,15 @@ let
   applicationProbe = ''
     # This disposable test password is never present in the production image.
     printf 'test-only-keyring-password' | as_user gnome-keyring-daemon --replace --unlock --components=secrets
+    # The profile and the previous startup log survive a reboot.
+    main_log="/home/$user/.config/Signal/logs/main.log"
+    rm -f "$main_log"
     in_session signal-desktop
     for attempt in $(seq 120); do
-      if user="$user" bash -e "$probe/signal-probe.sh"; then break; fi
+      if grep -Fqs 'showing main window' "$main_log" &&
+        user="$user" bash -e "$probe/signal-probe.sh"; then
+        break
+      fi
       if [ "$attempt" -eq 120 ]; then
         echo "Signal did not become ready" >&2
         exit 1
