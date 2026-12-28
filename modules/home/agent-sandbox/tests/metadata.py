@@ -1,5 +1,6 @@
 """Synthetic repository/configuration fixtures; never use real credentials."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from itertools import permutations
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,47 @@ def repository(path):
     (path / "file").write_text("original\n")
     call([git, "-C", str(path), "add", "file"])
     call([git, "-C", str(path), "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture"])
+
+
+def check_login_order(launcher, kind, name, host, order):
+    registry = host / ".sandbox-logins"
+    registry.mkdir()
+    login = host / name
+
+    @contextmanager
+    def session():
+        with ExitStack() as stack:
+            private = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=host)))
+            with launcher["lock_directory"](registry, wait=True):
+                live = launcher["credentials"](host, private, kind, stack, registry)
+            # A bind mount still points to this directory after a rename.
+            fd = os.open(live, os.O_DIRECTORY)
+            stack.callback(os.close, fd)
+            yield Path(f"/proc/self/fd/{fd}") / name
+
+    with ExitStack() as resources:
+        sessions = [resources.enter_context(ExitStack()) for _ in order]
+        first = sessions[0].enter_context(session())
+        first.write_text('{"account":"first"}')
+        peer = sessions[1].enter_context(session())
+        assert peer.samefile(first)
+
+        login.write_text('{"account":"host"}')
+        other = sessions[2].enter_context(session())
+        assert json.loads(other.read_text()) == {"account": "host"}
+        login.unlink()
+        current = sessions[3].enter_context(session())
+        assert not current.exists() or json.loads(current.read_text()) == {}
+        current.write_text('{"account":"current"}')
+
+        for index in order:
+            if index != 3:
+                (first, peer, other)[index].write_text('{"account":"obsolete"}')
+            sessions[index].close()
+            with session() as reopened:
+                assert json.loads(reopened.read_text()) == {"account": "current"}, (kind, order, index)
+            assert not login.exists()
+    assert not list(registry.iterdir()), (kind, order)
 
 
 with tempfile.TemporaryDirectory(prefix="metadata-", dir="/home/tester") as temporary:
@@ -290,7 +332,14 @@ assert not subprocess.check_output([GIT, '-C', 'deps/nested', 'status', '--porce
     assert result.returncode != 0 and "hard links" in result.stderr
     (empty / ".git").unlink()
 
-    Policy = runpy.run_path("@launcher@")["Policy"]
+    launcher = runpy.run_path("@launcher@")
+    for kind, name in launcher["AUTH"].items():
+        for order in permutations(range(4)):
+            with tempfile.TemporaryDirectory(dir=base) as temporary_home:
+                check_login_order(launcher, kind, name, Path(temporary_home), order)
+        print(f"passed: {kind} login across all 24 exit orders", flush=True)
+
+    Policy = launcher["Policy"]
     stale = base / "stale-worktrees"
     external = base / "external"
     external.mkdir()

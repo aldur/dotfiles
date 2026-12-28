@@ -1,33 +1,27 @@
 # Pi
 
-Run Pi with the settings, skills, and extensions from this repository. It can
-discover models on llama.cpp and OpenAI-compatible servers. Uses a pinned Pi
-version unless a self-managed installation exists. Run `pi update` to update
-that installation.
-
 ## Run
 
-```sh
-nix run .#pi
-nix run .#pi-yolo
-```
+On Linux, `nix run .#pi-yolo` starts Pi in the
+[sandbox](../../modules/home/agent-sandbox/README.md#agent-state) with
+read-only settings. Use `pi-yolo update` to
+[update the sandbox client](../../modules/home/yolo-script.md#update-a-client).
 
-On Linux, `pi-yolo` uses the [agent sandbox](../../modules/home/agent-sandbox/README.md).
-See the [launcher guide](../../modules/home/yolo-script.md) for its options.
-To reach a local model server, use:
+To reach a local model server, share the host network for one session.
+This removes network isolation.
 
 ```sh
 nix run .#pi-yolo -- --network host
 ```
 
-On macOS, `pi-yolo` runs on the host. See the
+## Standalone Pi
+
+`nix run .#pi` uses the pinned version unless a self-managed
+installation exists. Use `pi update` to update that installation.
+On macOS, `pi-yolo` also runs on the host. See the
 [container guide](../../base_hosts/pi-container/README.md) for Apple container.
 
-On Linux, sandboxed `pi-yolo` uses the client and read-only configuration
-from Nix. See [agent state](../../modules/home/agent-sandbox/README.md#agent-state).
-
-Outside the sandbox, the standalone wrapper updates
-the Pi agent directory, `~/.pi/agent` by default:
+The standalone wrapper updates `~/.pi/agent` by default.
 
 - It merges the settings, keybindings, and MCP servers from [home.nix](home.nix)
   into `settings.json`, `keybindings.json`, and `mcp.json`. Declared keys replace
@@ -98,33 +92,22 @@ the search fallback. `pi update` updates Pi itself.
 
 ## Browser
 
-Set `playwright-lazy = null` in the Pi package override to omit browser support
-and its Nix installer. The Pi container images use this override.
+Run `pi-yolo mcp list` to check that `playwright-lazy` connects.
+Before an offline session, run `pi-yolo browser-prefetch`.
+For standalone Pi, use `pi` in place of `pi-yolo`.
 
-Pi and its subagents use the native `playwright-lazy` MCP server from
-[home.nix](home.nix). It starts over stdio inside `pi-yolo`. Use `codemode`
-to find tools with `searchTools()` or `describeNamespace("mcp__playwright_lazy")`.
-An agent with an explicit `tools` list must include `codemode`.
-Run `pi mcp list` to check the connection.
+Each worker saves downloads, snapshots and screenshots in
+`.pi-browser/worker-*/` under its working directory. Tool results include
+the paths. Files remain after exit.
 
-[browser.nix](browser.nix) configures the
-[shared Playwright MCP runtime](../../overlays/playwright.md). It enables
-Chromium's sandbox. Downloads, snapshots, and screenshots go to
-`.pi-browser/worker-XXXXXXXX/` under the worker's working directory. Tool
-results give the file paths. These files remain readable after the session
-ends. Remove them when no longer needed.
+Include `codemode` in explicit tool lists. Find browser tools with
+`searchTools()` or `describeNamespace("mcp__playwright_lazy")`.
 
-To prepare the browser before an offline session, run:
-
-```sh
-pi browser-prefetch
-# Or use the same sandbox as the workers:
-pi-yolo browser-prefetch
-```
-
-The sandbox can reuse the host installation or a cached private build. See the
+[Browser settings](browser.nix) enable Chromium's sandbox. See the
 [shared browser guide](../../overlays/playwright.md#cache-warmup) for cache
-locations and cleanup.
+locations and cleanup. To omit the browser and its installer, set
+`playwright-lazy = null` in the Pi package override. Container images
+use this override.
 
 ## Models
 

@@ -3,7 +3,8 @@
 # after them goes to the agent. `--no-sandbox` runs the agent on the host
 # for one launch, with a warning.
 #
-# Put the launch and sandbox arrays before the command in `text`.
+# Set session for clients with a login check. It receives the startup mode
+# and the client arguments. Other clients use the launch and sandbox arrays in text.
 # Each wrapper flag is available as `argc_<flag>`.
 {
   pkgs,
@@ -15,6 +16,7 @@
   launchPrefix ? null,
   flags ? { },
   runtimeInputs ? [ ],
+  session ? null,
   text,
 }:
 let
@@ -106,19 +108,25 @@ let
   cli = (import ./agent-sandbox/options.nix { inherit lib pkgs; }).cli agent;
   optionNames = map (name: lib.removeSuffix "*" name) (lib.attrNames cli.options);
   names = lib.attrNames allFlags;
+  baseFlags = names ++ lib.attrNames cli.flags;
+  reserved =
+    baseFlags
+    ++ optionNames
+    ++ [
+      "help"
+      "version"
+    ];
   variables = map (name: "argc_" + lib.replaceStrings [ "-" ] [ "_" ] name) names;
 in
 assert lib.all (
-  name:
-  builtins.match "[a-z][a-z0-9-]*" name != null
-  && !(builtins.elem name (names ++ lib.attrNames cli.flags ++ optionNames ++ [ "help" "version" ]))
+  name: builtins.match "[a-z][a-z0-9-]*" name != null && !(builtins.elem name reserved)
 ) (lib.attrNames prefixFlags);
 pkgs.writeArgcApplication {
   name = "${agent}-yolo";
-  inherit runtimeInputs;
+  runtimeInputs = runtimeInputs ++ lib.optional (sandboxed && session != null) pkgs.util-linux;
   passthru = {
     inherit client;
-    wrapperFlags = names ++ lib.attrNames cli.flags ++ lib.attrNames prefixFlags;
+    wrapperFlags = baseFlags ++ lib.attrNames prefixFlags;
     wrapperOptions = optionNames;
   };
   text = ''
@@ -129,9 +137,7 @@ pkgs.writeArgcApplication {
     ${cli.annotations}
     # @arg args~ Arguments for ${agent}
     declare ${lib.concatStringsSep " " variables}
-    argc_args=()
-    # Only the wrapper options at the front are for argc. The scan inserts
-    # the `--` itself, so agent arguments need no separator.
+    # Keep client arguments out of argc. It interprets "help" even after "--".
     launch=(${lib.optionalString (launchPrefix != null) (lib.escapeShellArgs launchPrefix.command)})
     wrapper_args=()
     sandbox_args=()
@@ -168,8 +174,7 @@ pkgs.writeArgcApplication {
       esac
       shift
     done
-    eval "$(argc --argc-eval "$0" "''${wrapper_args[@]}" -- "$@")"
-    set -- "''${argc_args[@]}"
+    eval "$(argc --argc-eval "$0" "''${wrapper_args[@]}" --)"
 
     sandbox=()
     if [ "''${#sandbox_args[@]}" -gt 0 ] && ${
@@ -243,5 +248,21 @@ pkgs.writeArgcApplication {
     ''}fi
     ${lib.optionalString (client != null) ''export PATH="$PATH:${lib.getBin client}/bin"''}
     ${text}
+    ${lib.optionalString (session != null) ''
+      session=(${session})
+      mode=host
+      if [ "''${#sandbox[@]}" -gt 0 ]; then
+        mode=sandbox
+        if [ -t 0 ]; then
+          # Let the login check finish before handling terminal closure or Ctrl-C.
+          trap 'exit 129' HUP
+          trap 'exit 0' INT
+          setsid --wait "''${launch[@]}" "''${sandbox[@]}" "''${session[@]}" check "$@" </dev/null
+          trap - HUP INT
+          mode=checked
+        fi
+      fi
+      exec "''${launch[@]}" "''${sandbox[@]}" "''${session[@]}" "$mode" "$@"
+    ''}
   '';
 }

@@ -220,8 +220,8 @@ fi
 
 cleanup() {
   if [ -n "${proxy_pid:-}" ]; then
-    kill "$proxy_pid" 2>/dev/null || true
-    rm -rf -- "$proxy_dir"
+    exec {proxy_fd}<&-
+    wait "$proxy_pid" || true
   fi
   # Start cleanup outside the network supervisor. It reaps all descendants.
   local stores=("/tmp/agent-sandbox-reservations-$uid"/store-scratch-*)
@@ -246,8 +246,12 @@ if [ "$enable_dbus" = 1 ]; then
   done
   # The proxy signals readiness on this pipe and exits when the reader closes.
   exec {proxy_fd}< <(
+    # A terminal hangup must not interrupt removal of the socket directory.
+    trap '' HUP
     close_extra_fds
-    exec xdg-dbus-proxy --fd=1 "$bus_addr" "$proxy_sock" "${proxy_args[@]}"
+    # Keep cleanup with the proxy if the launcher receives SIGKILL.
+    trap 'rm -rf -- "$proxy_dir"' EXIT
+    xdg-dbus-proxy --fd=1 "$bus_addr" "$proxy_sock" "${proxy_args[@]}"
   )
   proxy_pid=$!
   read -r -N 1 -t 1 -u "$proxy_fd" || die "xdg-dbus-proxy did not come up"

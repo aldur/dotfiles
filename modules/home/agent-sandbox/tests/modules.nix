@@ -3,6 +3,7 @@
   pkgs,
   runCommand,
   base,
+  flakeLaunchers,
 }:
 let
   testPython = pkgs.python3.withPackages (ps: [ ps.pyte ]);
@@ -97,6 +98,7 @@ let
     mode:
     pkgs.writeText "agent-yolo-${mode}-cases.json" (
       builtins.toJSON {
+        flakeLaunchers = lib.optionalAttrs (mode == "lifecycle") (lib.mapAttrs (_: lib.getExe) flakeLaunchers);
         cases = lib.mapAttrs (name: case: {
           sandbox = case.sandbox or true;
           docker = case.docker or false;
@@ -167,6 +169,7 @@ assert lib.assertMsg (lib.all lib.id (
 runCommand "agent-sandbox-modules" {
   passthru.codexSandbox = homes.codex.programs.agent-sandbox.package;
   passthru.transportManifest = manifest "wrappers";
+  passthru.tests.lifecycle = runCommand "agent-yolo-lifecycle" { } (runTests "lifecycle");
   passthru.tests.cli = runCommand "agent-yolo-cli" { } (runTests "cli");
 } ''
   (

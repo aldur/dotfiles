@@ -213,8 +213,7 @@ def replace_auth(path, data):
         Path(out.name).replace(path)
 
 
-def check_login(agent, interactive, *, checks=1):
-    import termios
+def check_login(agent, *, checks=1):
     import time
 
     home = Path.home() / f".{agent}"
@@ -237,20 +236,15 @@ def check_login(agent, interactive, *, checks=1):
                 return
             command = ["claude", "-p", "/model", "--strict-mcp-config", "--settings", '{"disableAllHooks":true}']
 
-        # Queue Ctrl-C for the TUI until the client saves the response.
-        terminal = termios.tcgetattr(0) if interactive and os.isatty(0) else None
-        try:
-            if terminal:
-                pending = termios.tcgetattr(0)
-                pending[6][termios.VINTR] = 0
-                termios.tcsetattr(0, termios.TCSANOW, pending)
-            # Let the requested command report startup errors.
-            for _ in range(checks):
+        # Limit the wait while other sessions need the same login.
+        deadline = time.monotonic() + 30
+        for _ in range(checks):
+            try:
                 subprocess.run(command, cwd=Path.home(), stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        finally:
-            if terminal:
-                termios.tcsetattr(0, termios.TCSANOW, terminal)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=deadline - time.monotonic())
+            except subprocess.TimeoutExpired:
+                raise TimeoutError(f"{agent} login check timed out after 30 seconds") from None
 
 
 def retire_login(live):
@@ -1024,9 +1018,16 @@ def main(resources):
     if options.git_write == "1":
         print("agent-sandbox: WARNING: --git-write permits repository metadata, hooks and configuration writes.", file=sys.stderr)
     policy = Policy(options.home, options.git_write == "1", options.syd)
+    resources.callback(policy.close)
     process = None
+    stopping = False
 
     def interrupted(signum, _frame):
+        nonlocal stopping
+        # A terminal hangup and the parent death signal can arrive separately.
+        if stopping:
+            return
+        stopping = True
         if process is not None and process.poll() is None:
             process.send_signal(signum)
         raise SystemExit(128 + signum)
@@ -1251,6 +1252,7 @@ def main(resources):
             shutil.copyfileobj(log, sys.stderr.buffer)
         return result if result >= 0 else 128 - result
     finally:
+        stopping = True
         if process is not None and process.poll() is None:
             process.terminate()
             try:
@@ -1258,7 +1260,6 @@ def main(resources):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-        policy.close()
 
 
 if __name__ == "__main__":
@@ -1270,7 +1271,7 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["--serve-browser"]:
             sys.exit(serve_browser())
         if sys.argv[1:2] == ["--check-login"]:
-            check_login(sys.argv[2], sys.argv[3] == "interactive")
+            check_login(sys.argv[2])
             sys.exit(0)
         with ExitStack() as resources:
             result = main(resources)

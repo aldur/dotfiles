@@ -41,29 +41,26 @@ let
   # Trust and model refresh must use the same private .claude.json as the client.
   claudeSession = pkgs.writeShellScript "claude-session" ''
     set -euo pipefail
-    sandboxed=$1 online=$2 refresh=$3
+    online=$1 refresh=$2 mode=$3
     shift 3
     profile=.claude.json
-    if [ "$sandboxed" -gt 0 ]; then
+    if [ "$mode" != host ]; then
       profile=.claude/.claude.json
       export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
       export CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1
-      case "''${1-}" in
-        auth | --version | -v | --help | -h) ;;
-        *)
-          mode=interactive
-          for arg in "$@"; do
-            case "$arg" in -p | --print) mode=print ;; esac
-          done
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ${pkgs.python3}/bin/python3 -I ${../agent-sandbox/launch.py} --check-login claude "$mode"
-          ;;
-      esac
+      if [ "$mode" != checked ]; then
+        case "''${1-}" in
+          auth | --version | -v | --help | -h) ;;
+          *) CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ${pkgs.python3}/bin/python3 -I ${../agent-sandbox/launch.py} --check-login claude ;;
+        esac
+        if [ "$mode" = check ]; then exit 0; fi
+      fi
     fi
     refresh_stamp=""
     max_age=$((7 * 24 * 3600))
 
     refresh_due() {
-      if [ "$sandboxed" -gt 0 ]; then
+      if [ "$mode" != host ]; then
         [ "$refresh" -eq 1 ]
         return
       fi
@@ -122,14 +119,13 @@ let
       online = "Keep the sandbox, but let nonessential traffic through (Remote Control works)";
     };
     runtimeInputs = [ pkgs.coreutils ];
+    session = ''${claudeSession} "''${argc_online:-0}" "''${argc_refresh:-0}"'';
     text = ''
       ${lib.optionalString needsPathPrefix ''export PATH="$HOME/.local/bin:$PATH"''}
       if [ "''${#sandbox[@]}" -eq 0 ] && [ "''${1-}" = update ]; then
         cd "$HOME"
         exec "''${launch[@]}" env -u DISABLE_AUTOUPDATER -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC claude "$@"
       fi
-      exec "''${launch[@]}" "''${sandbox[@]}" ${claudeSession} "''${#sandbox[@]}" \
-        "''${argc_online:-0}" "''${argc_refresh:-0}" "$@"
     '';
   };
 

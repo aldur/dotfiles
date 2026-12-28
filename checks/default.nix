@@ -43,6 +43,11 @@ let
   };
   agentSandboxModules = pkgs.callPackage ../modules/home/agent-sandbox/tests/modules.nix {
     base = defaults.headless;
+    flakeLaunchers = {
+      codex = self.legacyPackages.${system}.codex-yolo;
+      claude = self.legacyPackages.${system}.claude-yolo;
+      pi = packages.pi-yolo;
+    };
   };
 in
 
@@ -184,6 +189,7 @@ in
   };
   agent-sandbox-modules = agentSandboxModules;
   agent-yolo-cli = agentSandboxModules.tests.cli;
+  agent-yolo-lifecycle = agentSandboxModules.tests.lifecycle;
 
   # Budgets and forbidden-path guards for every derivation the flake
   # exports, discovered rather than enumerated so nothing is forgotten

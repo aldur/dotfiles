@@ -127,8 +127,8 @@ writeShellApplication {
   text = ''
     umask 077
     export PLAYWRIGHT_BROWSER_STATE_DIR="''${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/browser"
-    mkdir -p "$PWD/.pi-browser"
-    output=$(mktemp -d "$PWD/.pi-browser/worker-XXXXXXXX")
+    # Playwright creates the directory on the first write. Discovery needs no workspace writes.
+    output="$PWD/.pi-browser/worker-$(head -c 10 /dev/urandom | base32)"
     exec ${lib.getExe playwright-lazy} \
       --config ${config} --headless --isolated --output-dir "$output"
   '';

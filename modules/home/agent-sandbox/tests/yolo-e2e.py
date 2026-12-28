@@ -2,10 +2,12 @@
 
 The wrappers mode substitutes a recording client to check launch semantics.
 The cli mode drives the flake-pinned clients over a PTY, including Ctrl-G.
-Neither mode reads the caller's home, credentials, configuration or PATH.
+The lifecycle mode runs overlapping sessions with the flake launchers.
+All modes use a disposable home and a private network namespace.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import errno
 import fcntl
 from http.server import BaseHTTPRequestHandler
@@ -378,12 +380,24 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
         login.write_text('{"claudeAiOauth":{"refreshToken":"fixture","expiresAt":1}}')
         launcher = config['cases']['all']['launchers']['claude']
         calls.unlink(missing_ok=True)
+        with closing(Terminal([launcher, 'check-login'], env)) as terminal:
+            terminal.until(lambda: calls.exists() and '-p' in calls.read_text(),
+                           'Claude did not start the refresh')
+            terminal.hangup()
+        saved = login.parent / '.agent-sandbox-auth.json'
+        assert json.loads(saved.read_text())['auth']['claudeAiOauth']['refreshToken'] == 'rotated'
+        run([launcher, 'check-login'])
+        assert sum('-p' in json.loads(line)['argv'] for line in calls.read_text().splitlines()) == 1
+        print('passed: Claude saves the refresh on terminal hangup', flush=True)
+
+        login.write_text('{"claudeAiOauth":{"refreshToken":"second","expiresAt":1}}')
+        calls.unlink()
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(lambda _: run([launcher, 'check-login']), range(2)))
         run([launcher, 'check-login'])
         records = [json.loads(line) for line in calls.read_text().splitlines()]
         assert sum('-p' in record['argv'] for record in records) == 1
-        assert 'fixture' in login.read_text()
+        assert 'second' in login.read_text()
         print('passed: Claude shares one startup refresh', flush=True)
         return
     check_update(config, group)
@@ -440,6 +454,9 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
             prefix = [FLAGS[kind]] + (['--no-daemon'] if kind == 'codex' and case['sandbox'] else [])
             _, records = invoke(launcher, ['--', '--help'])
             assert records[-1]['argv'] == [*prefix, '--help'], records
+            help_args = ['help', 'login', '--', '--no-daemon', '--yolo']
+            _, records = invoke(launcher, ['--', *help_args])
+            assert records[-1]['argv'] == [*prefix, *help_args], records
             result, records = invoke(launcher, ['--help'])
             assert not records, records
             for flag in ('--kvm', '--tun', '--vsock', '--gpu', '--docker', '--journal'):
@@ -578,6 +595,8 @@ for kind in ['codex', 'claude']:
     assert remote['argv'] == ['remote-control', '--no-daemon'], remote
     assert remote['profile_name'] is None, remote
     assert remote['codex_state'] and not remote['host_visible'], remote
+    _, records = invoke(launcher, ['remote-control', '--no-daemon'])
+    assert records[-1]['argv'] == remote['argv'], records
     for case in config['cases'].values():
         if 'codex' in case['launchers']:
             flags = ['--no-sandbox'] if case['sandbox'] else []
@@ -820,6 +839,147 @@ class Terminal:
         os.close(self.slave)
 
 
+def wait_ready(terminal, kind):
+    def screen():
+        return re.sub(r'\s+', '', terminal.text()).lower()
+
+    def ready():
+        if kind == 'codex':
+            return 'gpt-5' in screen() and '›' in terminal.text()
+        if kind == 'pi':
+            return 'tester/' in screen() and '|' in terminal.text()
+        return 'bypasspermissions' in screen()
+
+    terminal.until(lambda: ready() or (kind == 'claude' and 'doyouwanttousethisapikey?' in screen()),
+                   f'{kind} composer did not become ready')
+    if kind == 'pi':
+        assert 'mcpserversneedattention' not in screen(), terminal.text()
+    if not ready():
+        # Approve only the synthetic API key in the disposable home.
+        terminal.send(b'\x1b[A\r')
+        terminal.until(ready, f'{kind} did not become ready after fixture-key approval')
+
+
+def check_codex_commands(native, command):
+    for query in ('help login', 'completion fish', 'features list', 'plugin list',
+                  '--no-daemon login status', '--yolo login status',
+                  '--add-dir . login status', '--local-provider ollama login status'):
+        args = query.split()
+        expected = run([native, *args], timeout=30)
+        actual = run([*command, '--', *args], timeout=30)
+        assert actual.stdout == expected.stdout, query
+        assert actual.stderr == expected.stderr, query
+    # Doctor can report failed checks in the offline test environment.
+    result = subprocess.run([*command, '--', 'doctor', '--json'], capture_output=True, timeout=30)
+    assert result.stdout and 'schemaVersion' in json.loads(result.stdout), result.stderr
+    result = run([*command, '--', '--no-daemon', 'app-server', '--print-startup-config'], timeout=30)
+    assert json.loads(result.stdout)
+    # A host MCP change must not alter the managed sandbox settings.
+    run([native, 'mcp', 'add', 'host-only', '--', 'echo', '--profile', 'child'], timeout=30)
+    assert 'host-only' in run([native, 'mcp', 'list'], timeout=30).stdout
+    assert 'host-only' not in run([*command, '--', 'mcp', 'list'], timeout=30).stdout
+
+
+def lifecycle(config, kind):
+    # The outer network namespace has only loopback.
+    command = [config['flakeLaunchers'][kind], '--network', 'host']
+    state = HOME / ('.pi/agent' if kind == 'pi' else f'.{kind}')
+    if kind == 'codex':
+        check_codex_commands(config['native'][kind], command)
+    if kind == 'pi':
+        state.mkdir(parents=True)
+        (state / 'auth.json').write_text('{"anthropic":{"type":"api_key","key":"fixture"}}')
+        result = run([*command, '--', 'mcp', 'list'], timeout=60)
+        assert 'playwright-lazy: connected' in result.stdout, result
+        assert not (WORK / '.pi-browser').exists()
+        output = HOME / 'Other workspace/.pi-browser'
+        output.mkdir(mode=0o555)
+        result = run([*command, '--workspace', str(output.parent), '--', 'mcp', 'list'], timeout=60)
+        assert 'playwright-lazy: connected' in result.stdout, result
+        output.rmdir()
+    registry = Path(f'/tmp/agent-sandbox-reservations-{os.getuid()}')
+    slow_exits = set()
+
+    def quit_client(terminal, key):
+        if key != 'Ctrl-D':
+            terminal.send(key.encode())
+            terminal.until(lambda: key in terminal.text(), f'{kind} did not accept {key}')
+        start = time.monotonic()
+        terminal.send(b'\x04' if key == 'Ctrl-D' else b'\r')
+        if kind == 'claude' and key == 'Ctrl-D':
+            terminal.until(lambda: 'ctrl+d again' in terminal.text().lower(), 'Claude did not ask for confirmation')
+            terminal.send(b'\x04')
+        terminal.until(lambda: terminal.proc.poll() is not None, f'{kind} did not exit on {key}')
+        assert terminal.proc.returncode == 0, (kind, key, terminal.text())
+        assert termios.tcgetattr(terminal.slave) == terminal.saved, (kind, key, 'terminal settings changed')
+        elapsed = time.monotonic() - start
+        print(f'{kind} exited with {key} in {elapsed:.2f}s', flush=True)
+        # Allow one scheduling delay on a busy runner. Check both exit orders.
+        if elapsed >= 3:
+            assert key not in slow_exits, f'{kind} took at least three seconds on both {key} exits'
+            slow_exits.add(key)
+
+    def cleaned_up():
+        return (not any((state / '.sandbox-logins').iterdir())
+                and not any(registry.glob('scratch-*'))
+                and not any(Path('/tmp').glob('*-dbus-proxy.*'))
+                and json.loads((registry / 'paths.json').read_text()) == {})
+
+    def shell(terminal, marker, suffix=''):
+        terminal.send(b'!')
+        time.sleep(0.25)
+        terminal.send(f'echo ready > {marker}{suffix}'.encode())
+        terminal.until(lambda: marker in terminal.text(), f'{kind} did not accept the shell command')
+        # Codex treats Enter during a paste as a newline.
+        time.sleep(0.5)
+        terminal.send(b'\r')
+        terminal.until(lambda: (WORK / marker).exists(), f'{kind} did not run the shell command')
+
+    def wait_cleanup(stop):
+        # The supervisor can outlive the wrapper.
+        deadline = time.monotonic() + 5
+        while not cleaned_up() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert cleaned_up(), (kind, stop.name, 'incomplete cleanup')
+
+    # Start both clients before either reaches the prompt.
+    with closing(Terminal(command, os.environ)) as first, closing(Terminal(command, os.environ)) as peer:
+        wait_ready(first, kind)
+        wait_ready(peer, kind)
+        shell(first, 'started', '; sleep 60')
+        first.proc.kill()
+        first.proc.wait(timeout=10)
+        shell(peer, 'survived')
+        quit_client(peer, '/quit' if kind == 'pi' else '/exit')
+    wait_cleanup(signal.SIGKILL)
+
+    for stop in (signal.SIGHUP, signal.SIGTERM):
+        with closing(Terminal(command, os.environ)) as terminal:
+            wait_ready(terminal, kind)
+            if stop == signal.SIGHUP:
+                terminal.hangup()
+            else:
+                terminal.proc.terminate()
+                terminal.proc.wait(timeout=10)
+        wait_cleanup(stop)
+
+    for older_first in (True, False):
+        with closing(Terminal(command, os.environ)) as first:
+            wait_ready(first, kind)
+            other = [*command, '--workspace', str(HOME / 'Other workspace')]
+            with closing(Terminal(other, os.environ)) as second:
+                wait_ready(second, kind)
+                leaving, survivor = (first, second) if older_first else (second, first)
+                quit_client(leaving, 'Ctrl-D')
+                survivor.send(b'still-running')
+                survivor.until(lambda: 'still-running' in survivor.text(), f'{kind} lost the other session')
+                survivor.send(b'\x15')
+                survivor.until(lambda: 'still-running' not in survivor.text(), f'{kind} did not clear the draft')
+                quit_client(survivor, '/quit' if kind == 'pi' else '/exit')
+        assert cleaned_up(), kind
+    print(f'passed: {kind} overlapping sessions, restart and cleanup', flush=True)
+
+
 def codex_refresh(launcher, interrupt, *args):
     import base64
     from http.server import ThreadingHTTPServer
@@ -833,6 +993,8 @@ def codex_refresh(launcher, interrupt, *args):
 
     requests = []
     started = Event()
+    stalled = interrupt == 'stall'
+    release = Event()
 
     class Refresh(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -842,6 +1004,9 @@ def codex_refresh(launcher, interrupt, *args):
                 self.send_error(503)
                 return
             started.set()
+            if stalled and not release.is_set():
+                release.wait(timeout=45)
+                return
             # Keep the first request open while the second launcher starts.
             time.sleep(0.5)
             self.send_response(200)
@@ -861,7 +1026,8 @@ def codex_refresh(launcher, interrupt, *args):
                 prefix = [launcher, '--env', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', '--']
                 command = [*prefix, 'app-server', '--print-startup-config']
                 if interrupt == 'Ctrl-C':
-                    for query in (['resume', '--help'], ['-C', str(WORK), 'login', 'status']):
+                    for query in (['resume', '--help'], ['-C', str(WORK), 'login', 'status'],
+                                  ['--add-dir', '.', 'login', 'status']):
                         probe = Terminal([*prefix, *query], env)
                         try:
                             probe.until(lambda: probe.proc.poll() is not None, 'Codex query did not exit')
@@ -873,6 +1039,11 @@ def codex_refresh(launcher, interrupt, *args):
                     terminal.until(started.is_set, 'Codex did not refresh on startup')
                     if interrupt in ('hangup', 'retry'):
                         terminal.hangup()
+                    elif stalled:
+                        terminal.send(b'\x03')
+                        assert terminal.proc.wait(timeout=38) == 0
+                        release.set()
+                        requests.clear()
                     elif interrupt == 'shell':
                         os.killpg(terminal.proc.pid, signal.SIGHUP)
                         run(command, env=env, timeout=30)
@@ -894,7 +1065,7 @@ def codex_refresh(launcher, interrupt, *args):
                 server.shutdown()
     finally:
         auth.write_bytes(previous)
-    print(f'passed: Codex saves the refresh before exit ({interrupt})', flush=True)
+    print(f'passed: Codex login survives {interrupt}', flush=True)
 
 
 def cli(config, group):
@@ -920,6 +1091,8 @@ result.with_suffix('.tmp').replace(result)
         print(f'testing real {kind}-yolo: {version}', flush=True)
         if kind == 'codex':
             codex_refresh(launcher, 'Ctrl-C')
+            codex_refresh(launcher, 'stall')
+            codex_refresh(launcher, 'hangup', 'features', 'list')
             codex_refresh(launcher, 'retry')
             codex_refresh(launcher, 'hangup', '-C', str(WORK), '-m', 'gpt-5')
             codex_refresh(launcher, 'shell', 'fixture prompt')
@@ -961,22 +1134,7 @@ entry = dict(session_id='12345678-1234-1234-1234-123456789012', ts=int(time.time
             args = ['--no-alt-screen'] if kind == 'codex' else []
             terminal = Terminal([launcher, *args], env)
             try:
-                def screen():
-                    return re.sub(r'\s+', '', terminal.text()).lower()
-
-                def composer_ready():
-                    if kind == 'codex':
-                        # The status line's model label changes between releases.
-                        # Require the fixture model and the input prompt instead.
-                        return 'gpt-5' in screen() and '›' in terminal.text()
-                    return 'bypasspermissions' in screen()
-
-                terminal.until(lambda: composer_ready() or 'doyouwanttousethisapikey?' in screen(),
-                               f'{kind} composer did not become ready')
-                if not composer_ready():
-                    # Approve only the synthetic API key in the disposable home.
-                    terminal.send(b'\x1b[A\r')
-                    terminal.until(composer_ready, f'{kind} composer did not become ready after fixture-key approval')
+                wait_ready(terminal, kind)
                 if kind == 'codex' and variable == 'EDITOR':
                     # The composer can appear before Codex loads the prompt history.
                     time.sleep(0.75)
@@ -1037,11 +1195,11 @@ def main():
     manifest, mode, *inside = sys.argv[1:]
     config = json.loads(Path(manifest).read_text())
     if inside:
-        (cli if mode == 'cli' else wrappers)(config, inside[0])
+        {'cli': cli, 'lifecycle': lifecycle, 'wrappers': wrappers}[mode](config, inside[0])
         return
 
     # Each group needs its own home, sockets and recording files.
-    groups = list(FLAGS)
+    groups = list(config['flakeLaunchers'] if mode == 'lifecycle' else FLAGS)
     if mode == 'wrappers':
         groups.extend(['refresh', 'pi'])
     with ThreadPoolExecutor(max_workers=len(groups)) as pool:
@@ -1119,12 +1277,17 @@ link.symlink_to(package)
             kind = 'claude' if group == 'refresh' else group
             index = command.index('--')
             command[index:index] = ['--ro-bind', str(probe), config['native'][kind]]
-        if mode == 'cli':
+        if mode in ('cli', 'lifecycle'):
             # Substitute offline API settings in the disposable Nix generation.
             index = command.index('--')
             for kind, path in [('codex', '.codex/config.toml'), ('claude', '.claude/settings.json')]:
-                command[index:index] = ['--ro-bind', str(home / path), str(Path(config['managed'][kind]) / path)]
-        timeout = 240 if mode == 'cli' else 600
+                source = home / path
+                if mode == 'lifecycle':
+                    # Native clients can replace their settings with an atomic rename.
+                    source = fixture / kind
+                    source.write_bytes((home / path).read_bytes())
+                command[index:index] = ['--ro-bind', str(source), str(Path(config['managed'][kind]) / path)]
+        timeout = 600 if mode == 'wrappers' else 240
         subprocess.run(command, check=True, timeout=timeout)
 
 
