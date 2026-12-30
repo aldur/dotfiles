@@ -233,11 +233,11 @@ export default function(pi) {
         models.parent.mkdir()
         models.write_text(json.dumps({"providers": {"project-fixture": provider}}))
         command = [launcher, "--", "--offline"]
-        for flag in ("--no-approve", "--approve"):
-            result = run([*command, flag, "--list-models", "test-model"])
+        for flags in ([], ["--no-approve"]):
+            result = run([*command, *flags, "--list-models", "test-model"])
             assert result.returncode == 0 and "global-fixture" in result.stdout, result
-            assert ("project-fixture" in result.stdout) == (flag == "--approve"), result
-        command += ["--approve", "--model", "project-fixture/test-model", "-p"]
+            assert ("project-fixture" in result.stdout) == (not flags), result
+        command += ["--model", "project-fixture/test-model", "-p"]
         result = run([*command, PROMPT])
         assert result.returncode == 0 and ANSWER in result.stdout, (result.stdout, result.stderr)
         assert "Project instruction marker." in json.dumps(httpd.requests), "missing Pi instructions"
@@ -260,7 +260,7 @@ def inside(args):
     print(f"testing {args.layout}: {version.stdout.strip()}", flush=True)
     # Exercise the regular cached startup path of the production Claude wrapper.
     (Path.home() / ".claude/yolo-refresh").write_text(f"{version.stdout.split()[0]} {int(time.time())}\n")
-    command = (["exec", "--skip-git-repo-check", "--json", "--color", "never", PROMPT]
+    command = (["exec", "--json", "--color", "never", PROMPT]
                if kind == "codex" else
                ["-p", "--model", "sonnet", "--output-format", "json", "--max-turns", "1",
                 "--tools", "", "--strict-mcp-config", PROMPT])
@@ -272,7 +272,17 @@ def inside(args):
             before = len(httpd.requests)
             # A fresh launcher must find the sandbox turn, even with a host session present.
             prompt = PROMPT if label == "sandbox" else "Host control prompt"
-            result = run([*prefix, *command[:-1], prompt])
+            invocation = command[:-1]
+            if kind == "codex" and label == "host control":
+                invocation.insert(1, "--skip-git-repo-check")
+            if kind == "codex" and label == "sandbox":
+                Path(".codex").mkdir(exist_ok=True)
+                Path(".codex/config.toml").write_text("""[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "touch hook-ran"
+""")
+            result = run([*prefix, *invocation, prompt])
             assert result.returncode == 0, f"{kind} {args.layout}: {label}\n{result.stdout}\n{result.stderr}"
             if kind == "codex":
                 events = [json.loads(line) for line in result.stdout.splitlines()]
@@ -290,8 +300,9 @@ def inside(args):
             print(f"passed {kind} {args.layout}: {label} completed a TLS model turn", flush=True)
 
         if kind == "codex":
+            assert Path("hook-ran").exists(), "Codex did not run the project hook"
             session = next(e["thread_id"] for e in events if e["type"] == "thread.started")
-            command_prefix = [launcher, "exec", "resume", "--skip-git-repo-check", "--json"]
+            command_prefix = [launcher, "exec", "resume", "--json"]
             resume(httpd, [*command_prefix, session], expected_path)
             resume(httpd, [*command_prefix, "--last"], expected_path)
         else:
@@ -352,7 +363,7 @@ def inside(args):
 WRITES = {
     "codex": [
         ".sandbox_migration", ".tmp/plugins.sync.lock", "installation_id",
-        "codex-yolo-*.config.toml", "thread-writer-locks/.coordination.lock",
+        "thread-writer-locks/.coordination.lock",
         "sessions/*/*/*/rollout-*.jsonl", "skills/.system/.codex-system-skills.marker",
         *(f"skills/.system/{skill}/**" for skill in (
             "create-statusline", "imagegen", "match-settings-to-the-task", "openai-docs",
@@ -476,8 +487,7 @@ os.execv("/fixture/sandbox", ["agent-sandbox", *args])
                     command += ["--symlink", f"/etc/static/ssl/certs/{name}", target]
                     target = f"/etc/static/ssl/certs/{name}"
                 command += ["--ro-bind", str(fixture / source), target]
-            command += ["--", manifest["dbus"], f"--config-file={manifest['dbusConfig']}", "--",
-                        sys.executable, str(Path(__file__).resolve()), "--inside",
+            command += ["--", sys.executable, str(Path(__file__).resolve()), "--inside",
                         "--layout", layout, "--agent", kind, "--manifest", args.manifest]
             result = run(command, timeout=150)
             assert result.returncode == 0, f"{kind} {layout}\n{result.stdout}\n{result.stderr}"

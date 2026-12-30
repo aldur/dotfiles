@@ -30,7 +30,6 @@ let
   };
 
   storeWrapper = mkWrapper {
-    enableDbus = false;
     allowOutboundNetwork = false;
   };
   storeInputs = [ storeWrapper pkgs.gitMinimal pkgs.python3 pkgs.nix.out pkgs.bash pkgs.coreutils ];
@@ -114,11 +113,12 @@ let
     mkdir -p "$HOME/.$TEST_AGENT/sessions"
     echo session > "$HOME/.$TEST_AGENT/sessions/probe-session"
     test ! -e "$HOME/.$TEST_AGENT/bin/tool"
-    test "$(cat "$HOME/.config/fish/config.fish")" = config
-    if (echo changed > "$HOME/.config/fish/config.fish") 2>/dev/null; then
-      echo 'preserved fish configuration must stay read-only' >&2
-      exit 1
-    fi
+    test ! -e "$HOME/.config/fish/config.fish"
+    test ! -e "$HOME/.local/bin/host-only"
+    test ! -e "$HOME/.gitconfig"
+    test ! -e "$HOME/.config/git/config"
+    test ! -e "$HOME/.config/direnv/private"
+    test "$(${lib.getExe pkgs.git} config --get core.hooksPath)" = /dev/null
     test "$(cat "$XDG_RUNTIME_DIR/allowed/marker")" = allowed
     test "$TMPDIR" = /tmp
     mktemp > /dev/null
@@ -211,6 +211,9 @@ pkgs.runCommand "agent-sandbox-test"
     echo custom-key-fixture > "$fixture/home/Custom GPG/secret.key"
     echo history > "$user_state/.local/share/fish/fish_history"
     echo config > "$user_state/.config/fish/config.fish"
+    mkdir -p "$fixture/home/.local/bin" "$fixture/home/.config/"{git,direnv}
+    echo private > "$fixture/home/.local/bin/host-only"
+    touch "$fixture/home/.gitconfig" "$fixture/home/.config/git/config" "$fixture/home/.config/direnv/private"
     echo system > "$fixture/persist/system-state"
     uid=$(id -u)
     echo "tester:x:$uid:$(id -g)::/home/tester:${pkgs.bash}/bin/bash" > "$fixture/passwd"

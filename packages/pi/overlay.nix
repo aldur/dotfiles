@@ -1,7 +1,7 @@
 { final, prev, unstable }:
 let
   # Both the source build and the updater put Pi's lock next to the shared login.
-  sandboxAuthPatch = ''--replace-fail 'join(getAgentDir(), "auth.json")' 'process.env.PI_SANDBOX_AUTH_FILE ?? join(getAgentDir(), "auth.json")' '';
+  sandboxAuthPatch = import ./update/auth-patch.nix;
   piModelsCatalog = final.callPackage ./models-catalog { };
 in
 {
@@ -18,7 +18,6 @@ in
       (unstable.pi-coding-agent.override { inherit (prev) buildNpmPackage; }).overrideAttrs
         (old: {
           patches = (old.patches or [ ]) ++ [ ./pi-availability-race.patch ];
-          passthru = (old.passthru or { }) // { inherit sandboxAuthPatch; };
           postPatch = (old.postPatch or "") + ''
             substituteInPlace packages/coding-agent/src/core/auth-storage.ts ${sandboxAuthPatch}
           '';

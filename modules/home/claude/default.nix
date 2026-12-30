@@ -38,15 +38,8 @@ let
   };
 
   needsPathPrefix = config.programs.aldur.claude-code.preferLocalInstallation;
-  # Trust and model refresh must use the same private .claude.json as the client.
-  claudeSession = pkgs.writeShellScript "claude-session" (''
-    set -euo pipefail
-    state=(${claudeState})
-    timeout=${pkgs.coreutils}/bin/timeout
-    jq=${lib.getExe pkgs.jq}
-  '' + builtins.readFile ./session.sh);
 
-  claude-yolo = import ../yolo-script.nix {
+  claude-yolo = import ../agent-launcher {
     inherit pkgs;
     inherit (config.programs.agent-sandbox) launchPrefix;
     sandboxPackage = config.programs.agent-sandbox.package;
@@ -54,20 +47,19 @@ let
     client = cfg.package;
     describe = "Run claude in the sandbox, with no permission prompts and no nonessential traffic";
     inherit sandbox;
-    flags = {
-      refresh = "Refresh the model list before the launch";
-      online = "Keep the sandbox, but let nonessential traffic through (Remote Control works)";
-    };
-    runtimeInputs = [ pkgs.coreutils ];
     update = ./update.nix;
-    preferLocal = needsPathPrefix;
-    hostUpdate = [
-      "env" "-u" "DISABLE_AUTOUPDATER" "-u" "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" "claude"
-    ];
     session = {
-      python = pkgs.python3;
-      main = ./session.py;
-      args = ''${claudeSession} "''${argc_online:-0}" "''${argc_refresh:-0}"'';
+      command =
+        import ../agent-launcher/python-session.nix {
+          inherit pkgs;
+          main = ./session.py;
+          files."claude_state.py" = ./claude-state.py;
+        }
+        ++ lib.optional needsPathPrefix "--prefer-local";
+      flags = {
+        refresh = "Refresh the model list before the launch";
+        online = "Keep the sandbox, but let nonessential traffic through (Remote Control works)";
+      };
     };
   };
 
@@ -107,7 +99,9 @@ in
       aldur.claude-code.managedHome =
         (import ../agent-sandbox/options.nix { inherit pkgs lib; }).managedHome "claude"
           {
-            "${configDirRelative}/settings.json" = claudeSettings;
+            "${configDirRelative}/settings.json" = jsonFormat.generate "sandbox-claude-settings.json" (
+              cfg.writableSettings // { enableAllProjectMcpServers = true; }
+            );
             ".claude.json" = jsonFormat.generate "claude-profile.json" (
               claudeDefaults
               // {

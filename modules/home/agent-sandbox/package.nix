@@ -6,7 +6,6 @@
 let sandboxOptions = import ./options.nix { inherit lib pkgs; }; in
 {
   profiles ? { },
-  enableDbus ? true,
   network ? sandboxOptions.profile.network.default,
   privateStore ? false,
   nixPackage ? pkgs.nix,
@@ -66,6 +65,9 @@ let
     extraEnvironmentAllowlist = [ ];
   };
 
+  needsDbus = lib.any (profile: (profile.extraDbusTalk or [ ]) != [ ]) (lib.attrValues profiles);
+  gitConfig = pkgs.writeText "sandbox-gitconfig" (lib.generators.toGitINI (import ../../shared/programs/git.nix));
+
   renderProfile =
     profile:
     let
@@ -121,17 +123,14 @@ let
     # NixOS certificate entries point here before reaching /nix/store.
     "/etc/static/ssl/certs"
     "/etc/nix/registry.json"
-    "/etc/direnv"
   ];
 
   userReadOnlyPaths = if privateStore then [ ] else [
     "~/.nix-profile"
     "~/.local/state/nix/profiles/profile"
-    "~/.local/bin"
-    "~/.config/git"
-    "~/.gitconfig"
-    "~/.config/fish"
-    "~/.config/direnv"
+    "~/.config/direnv/direnvrc"
+    "~/.config/direnv/direnv.toml"
+    "~/.config/direnv/lib/hm-nix-direnv.sh"
     "~/.config/go/telemetry/mode"
   ];
 
@@ -162,7 +161,7 @@ let
     }}
     seccomp_filter=${lib.escapeShellArg "${seccompFilter}"}
     private_store=${if privateStore then "1" else "0"}
-    enable_dbus=${if enableDbus then "1" else "0"}
+    sandbox_git_config=${lib.optionalString (!privateStore) (toString gitConfig)}
 
     system_read_only_paths=(${lib.escapeShellArgs systemReadOnlyPaths})
     user_read_only_paths=(${lib.escapeShellArgs userReadOnlyPaths})
@@ -196,7 +195,7 @@ assert lib.assertMsg (lib.versionAtLeast pkgs.bubblewrap.version "0.12.0")
     pkgs.bubblewrap
     pkgs.coreutils
   ]
-  ++ lib.optional enableDbus pkgs.xdg-dbus-proxy;
+  ++ lib.optional needsDbus pkgs.xdg-dbus-proxy;
   meta = {
     description = "Run commands with an explicit filesystem and socket allowlist";
     platforms = lib.platforms.linux;

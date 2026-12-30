@@ -188,9 +188,8 @@ in
       default = [ ];
       example = [ "org.freedesktop.Notifications" ];
       description = ''
-        Additional bus names the sandboxed agent is allowed to TALK to
-        via the session bus, on top of the always-on org.freedesktop.DBus
-        (which is required for any client's initial Hello() handshake).
+        Session bus services that the agent can contact. The sandbox starts
+        a filtered proxy only if a selected profile lists a service.
       '';
     };
   };

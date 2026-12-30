@@ -183,7 +183,7 @@ done
 # Runtime mounts grant access to services, regardless of mount writability.
 # Reject absolute paths, parent traversal and the unfiltered session bus.
 service_mounts=()
-nix_environment=()
+service_environment=()
 for entry in "${runtime_allowlist[@]}"; do
   case "/$entry/" in
     //* | */../* | */./* | /bus/*) die "invalid runtime allowlist entry: $entry" ;;
@@ -194,7 +194,6 @@ for entry in "${runtime_allowlist[@]}"; do
   fi
 done
 
-docker_environment=()
 docker_args=()
 if [ "$allow_docker" = 1 ] || [ "$argc_docker" = 1 ]; then
   [ -z "${DOCKER_CONTEXT:-}" ] || die "Docker contexts are not supported; unset DOCKER_CONTEXT and set DOCKER_HOST to a local Unix socket"
@@ -212,7 +211,7 @@ if [ "$allow_docker" = 1 ] || [ "$argc_docker" = 1 ]; then
   # The Python launcher checks the daemon before mounting the socket.
   docker_args=(--docker-socket "$docker_socket")
   service_mounts+=(--sandbox-docker)
-  docker_environment=(
+  service_environment+=(
     --setenv DOCKER_HOST "unix://$runtime/docker.sock"
     --unsetenv DOCKER_CONTEXT
   )
@@ -236,7 +235,7 @@ proxy_pid=
 trap cleanup EXIT
 
 # The proxy runs outside the sandbox and exports only the filtered socket.
-if [ "$enable_dbus" = 1 ]; then
+if (( ${#dbus_talk[@]} )); then
   bus_addr=${DBUS_SESSION_BUS_ADDRESS:-unix:path=$host_runtime/bus}
   proxy_dir=$(mktemp -d "/tmp/$sandbox_name-dbus-proxy.XXXXXX")
   proxy_sock=$proxy_dir/bus
@@ -256,6 +255,7 @@ if [ "$enable_dbus" = 1 ]; then
   proxy_pid=$!
   read -r -N 1 -t 1 -u "$proxy_fd" || die "xdg-dbus-proxy did not come up"
   service_mounts+=(--bind "$proxy_sock" "$runtime/bus")
+  service_environment+=(--setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$runtime/bus")
 fi
 
 # Start empty. No host root, home, /persist, /tmp or /run bind is inherited.
@@ -275,7 +275,7 @@ store_args=()
 if [ "$private_store" = 1 ] || [ -f /nix/var/nix/db/db.sqlite ]; then
   [ -n "$sandbox_nix" ] || die "this sandbox cannot manage a Nix store"
   filesystem_args+=(--sandbox-store)
-  nix_environment=(--setenv NIX_REMOTE unix:///run/agent-nix.sock)
+  service_environment+=(--setenv NIX_REMOTE unix:///run/agent-nix.sock)
   store_args=(--store-shell "$sandbox_shell" --nix "$sandbox_nix")
   if [ "$argc_kvm" = 1 ]; then
     store_args+=(--kvm)
@@ -305,6 +305,7 @@ for name in "${environment_allowlist[@]}" "${extra_environment_allowlist[@]}"; d
   if [ "$argc_no_syd" = 0 ] && [[ "$name" = SYD_* || "$name" = LD_* ]]; then
     die "cannot pass $name to the Syd supervisor"
   fi
+  [[ "$name" != DBUS_SESSION_BUS_ADDRESS ]] || continue
   if [[ -v "$name" ]]; then
     environment_args+=(--setenv "$name" "${!name}")
   fi
@@ -323,13 +324,15 @@ environment_args+=(
   --setenv XDG_CACHE_HOME "$home_dir/.cache"
   --setenv XDG_DATA_HOME "$home_dir/.local/share"
   --setenv XDG_STATE_HOME "$home_dir/.local/state"
-  --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$runtime/bus"
   --setenv TMUX_TMPDIR /dev/null
   --setenv GNUPGHOME "$home_dir/.gnupg"
   --setenv GIT_DISCOVERY_ACROSS_FILESYSTEM 1
-  "${nix_environment[@]}"
-  "${docker_environment[@]}"
+  "${service_environment[@]}"
 )
+
+if [[ -n "$sandbox_git_config" ]]; then
+  environment_args+=(--setenv GIT_CONFIG_SYSTEM "$sandbox_git_config")
+fi
 
 isolation_args=(
   --die-with-parent

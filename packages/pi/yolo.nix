@@ -7,15 +7,11 @@
 }:
 let
   inherit (pkgs) lib;
-  launcher =
-    if sandbox && pkgs.stdenv.hostPlatform.isLinux then
-      pi.override {
-        selfUpdates = false;
-        sandboxClient = true;
-      }
-    else
-      pi;
-  wrapper = import ../../modules/home/yolo-script.nix {
+  sandboxPi = pi.override {
+    selfUpdates = false;
+    sandboxClient = true;
+  };
+  wrapper = import ../../modules/home/agent-launcher {
     inherit
       pkgs
       sandboxPackage
@@ -25,24 +21,18 @@ let
     agent = "pi";
     client = pkgs.pi-coding-agent;
     describe = "Run Pi in the agent sandbox";
-    command = lib.getExe launcher;
-    update = ./update.nix;
-    updateArgs.authPatch = pkgs.pi-coding-agent.sandboxAuthPatch or "";
+    command = lib.getExe sandboxPi;
+    hostCommand = lib.getExe pi;
+    update = ./update;
   };
-  completion =
-    builtins.replaceStrings
-      [ "@flags@" "@options@" "@assigned@" ]
-      [
-        (lib.concatMapStringsSep " " (name: "--${name}") wrapper.wrapperFlags)
-        (lib.concatMapStringsSep " " (name: "--${name}") wrapper.wrapperOptions)
-        (lib.concatMapStringsSep " " (name: "'--${name}=*'") wrapper.wrapperOptions)
-      ]
-      (builtins.readFile ./completions/pi-yolo.fish);
+  options = names: lib.escapeShellArgs (map (name: "--${name}") names);
 in
 wrapper.overrideAttrs (old: {
   buildCommand = old.buildCommand + ''
     cat >> $out/share/fish/vendor_completions.d/pi-yolo.fish <<'FISH'
-    ${completion}
+    set -l flags ${options wrapper.wrapperFlags}
+    set -l options ${options wrapper.wrapperOptions}
+    ${builtins.readFile ./completions/pi-yolo.fish}
     FISH
   '';
 })

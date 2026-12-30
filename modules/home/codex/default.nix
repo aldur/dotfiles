@@ -76,7 +76,7 @@ let
   # `codex-yolo` turns the native sandbox and approvals of codex off. The
   # agent sandbox supplies the filesystem allowlist and filters session
   # sockets for the entire agent process.
-  codex-yolo = import ../yolo-script.nix {
+  codex-yolo = import ../agent-launcher {
     inherit pkgs;
     inherit (config.programs.agent-sandbox) launchPrefix;
     sandboxPackage = config.programs.agent-sandbox.package;
@@ -85,11 +85,9 @@ let
     describe = "Run codex in the sandbox, with no approvals and no native sandbox";
     inherit sandbox;
     update = ./update.nix;
-    hostUpdate = [ "codex" ];
-    session = {
-      python = tomlPython;
+    session.command = import ../agent-launcher/python-session.nix {
+      inherit pkgs;
       main = ./session.py;
-      files."codex_config.py" = ./merge-codex-config.py;
     };
   };
 in
@@ -210,7 +208,7 @@ in
           echo "Would merge Codex settings from ${codexSettingsFile} into $target"
         else
           mkdir -p "$(dirname "$target")"
-          ${lib.getExe tomlPython} ${./merge-codex-config.py} \
+          ${lib.getExe tomlPython} -I ${./merge-codex-config.py} \
             ${codexSettingsFile} "$target"
         fi
       '';

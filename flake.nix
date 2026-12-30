@@ -195,7 +195,6 @@
                     inherit (pkgs) lib;
                   })
                   {
-                    enableDbus = false;
                     privateStore = true;
                     profiles = {
                       claude.stateKind = "claude";

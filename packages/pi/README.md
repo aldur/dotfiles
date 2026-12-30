@@ -5,7 +5,7 @@
 On Linux, `nix run .#pi-yolo` starts Pi in the
 [sandbox](../../modules/home/agent-sandbox/README.md#agent-state) with
 read-only settings. Use `pi-yolo update` to
-[update the sandbox client](../../modules/home/yolo-script.md#update-a-client).
+[update the sandbox client](../../modules/home/agent-launcher/README.md#update-a-client).
 
 To reach a local model server, share the host network for one session.
 This removes network isolation.
@@ -122,9 +122,9 @@ the agent file.
 
 Edit the project file on the host. The sandbox mounts `./.pi` read-only.
 Pi can run commands and send credentials to endpoints in this file.
-Check the project before you approve it. For a trusted project, use
-`pi-yolo -- --approve --list-models` to include project models at startup.
-Use `--no-approve` to skip project files.
+Sandboxed `pi-yolo` passes `--approve` for the current run. Use
+`pi-yolo -- --no-approve` to skip project files. On the host, use
+`pi --approve --list-models` to include models from a trusted project.
 
 Pi's built-in [llama.cpp provider](https://docs.pi.dev/latest/llama-cpp)
 discovers models on a llama.cpp router. Set `LLAMA_BASE_URL` or run

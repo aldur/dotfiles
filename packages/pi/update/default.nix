@@ -2,7 +2,6 @@
   pkgs,
   github,
   json,
-  authPatch,
   ...
 }:
 let
@@ -35,7 +34,7 @@ pkgs.importNpmLock.buildNodeModules {
     npmRebuildFlags = [ "--ignore-scripts" ];
     postInstall = ''
       dist=$out/node_modules/@earendil-works/pi-coding-agent/dist
-      substituteInPlace $dist/core/auth-storage.js ${authPatch}
+      substituteInPlace $dist/core/auth-storage.js ${import ./auth-patch.nix}
       makeWrapper ${pkgs.nodejs}/bin/node $out/bin/pi --add-flags $dist/cli.js
       test $($out/bin/pi --version) = $version
     '';

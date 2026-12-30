@@ -1,6 +1,6 @@
 # Agent sandbox
 
-On Linux, use the [agent launchers](../yolo-script.md) for Codex, Claude
+On Linux, use the [agent launchers](../agent-launcher/README.md) for Codex, Claude
 or Pi. To run a shell without agent credentials, start in the project
 directory and run `agent-sandbox -- bash`.
 
@@ -28,10 +28,15 @@ grants such as your home directory or `/tmp`. Repeat options for additional
 paths, variables or profiles. Read-only mounts take precedence.
 
 Each launch has a private home, cache and temporary directories. The
-command can read Nix profiles, `~/.local/bin`, selected system files and
-Git, fish and direnv settings. [Direnv approvals](../../shared/programs/direnv/README.md)
-stay separate from the host. See [agent-sandbox.sh](agent-sandbox.sh) for
-the environment and socket lists. Terminal output is unfiltered.
+command can read Nix profiles, selected system files and the direnv files
+in [package.nix](package.nix). [Direnv approvals](../../shared/programs/direnv/README.md)
+stay separate from the host. Git uses the [shared settings](../../shared/programs/git.nix).
+The launcher omits personal Git and fish settings and `~/.local/bin`.
+Use `--ro ~/.local/bin/tool` to share one tool.
+
+The launcher starts a filtered session bus proxy only when a selected
+profile lists services in `extraDbusTalk`. See [agent-sandbox.sh](agent-sandbox.sh)
+for the environment and socket lists. Terminal output is unfiltered.
 
 ## Git and project settings
 
@@ -94,11 +99,14 @@ daemons and does not copy registry credentials.
 Every process can read and change the credentials and sessions of all
 selected profiles. Nix supplies read-only settings, instructions and skills.
 
-**Login.** Sign in through the same launcher you use for work. Sessions
-of one agent share a login across workspaces. The last session saves
-changes in `.agent-sandbox-auth.json` beside the host login. A different
-host login supersedes the sandbox copy. For a read-only home, put the
-login file in the agent directory's `.sandbox-auth/` subdirectory.
+**Login.** Sign in with the launcher. Each agent shares one login across
+workspaces. The launcher links the host credential file to a file in
+`.sandbox-login/`. For a read-only agent directory, it uses
+`.sandbox-auth/` as the parent directory.
+
+Project commands can change or delete the host login. Writes to the shared
+file take effect immediately. If a client replaces or deletes the link,
+the launcher applies that change when the client exits.
 
 Codex and Claude serialize login checks. After acquiring the lock, a
 check has up to 30 seconds, including retries. Closing the terminal or

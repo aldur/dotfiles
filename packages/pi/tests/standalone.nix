@@ -1,4 +1,8 @@
-{ pkgs, pi }:
+{
+  pkgs,
+  pi,
+  pi-yolo,
+}:
 let
   inherit (pkgs) lib;
   probe = pkgs.writeTextDir "index.ts" ''
@@ -112,10 +116,15 @@ pkgs.runCommand "pi-standalone-test" { } ''
   mkdir -p "$PNPM_HOME/bin"
   cat > "$PNPM_HOME/bin/pi" <<'SH'
   #!${pkgs.runtimeShell}
+  printf '%s\0' "$@" > "$HOME/pi-args"
   echo self-managed-fixture
   SH
   chmod +x "$PNPM_HOME/bin/pi"
+  # A second Pi wrapper on PATH must not add the extensions again.
   test "$(${lib.getExe pi} --version)" = self-managed-fixture
+  mv "$HOME/pi-args" "$HOME/expected-args"
+  test "$(PATH="${pi}/bin:$PATH" ${lib.getExe pi-yolo} --no-sandbox --version)" = self-managed-fixture
+  cmp "$HOME/expected-args" "$HOME/pi-args"
   export PI_CODING_AGENT_DIR="$HOME/override-agent"
   test "$(${lib.getExe configured} --version)" = '${pkgs.pi-coding-agent.version}'
   cmp "$PI_CODING_AGENT_DIR/AGENTS.md" ${../../../modules/home/agents/AGENTS.md}

@@ -83,7 +83,7 @@ in
   pi-extensions = import ../packages/pi/tests/extensions { inherit pkgs; };
   pi-standalone = import ../packages/pi/tests/standalone.nix {
     inherit pkgs;
-    inherit (packages) pi;
+    inherit (packages) pi pi-yolo;
   };
   qemu-vm-preflight = self.legacyPackages.${system}.qemu-vm.tests.preflight;
 
@@ -188,6 +188,9 @@ in
     manifest = agentSandboxModules.transportManifest;
   };
   agent-sandbox-modules = agentSandboxModules;
+  agent-yolo-updates = pkgs.callPackage ../modules/home/agent-launcher/tests/updates.nix { };
+  agent-yolo-launcher = pkgs.callPackage ../modules/home/agent-launcher/tests { };
+  agent-yolo-sessions = pkgs.callPackage ../modules/home/agent-launcher/tests/sessions.nix { };
   agent-yolo-cli = agentSandboxModules.tests.cli;
   agent-yolo-lifecycle = agentSandboxModules.tests.lifecycle;
 

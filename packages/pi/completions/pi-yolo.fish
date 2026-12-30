@@ -1,4 +1,4 @@
-function __dotfiles_pi_yolo_wrapper
+function __dotfiles_pi_yolo_wrapper --inherit-variable flags --inherit-variable options
     set -l skip 0
     set -l words (commandline -opc)
     for word in $words[2..-1]
@@ -7,10 +7,9 @@ function __dotfiles_pi_yolo_wrapper
             continue
         end
         switch $word
-            case @flags@
-            case @options@
+            case $flags $options'=*'
+            case $options
                 set skip 1
-            case @assigned@
             case '*'
                 return 1
         end

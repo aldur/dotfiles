@@ -1,6 +1,6 @@
 """Synthetic repository/configuration fixtures; never use real credentials."""
 from contextlib import ExitStack, contextmanager
-from itertools import permutations
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -52,45 +52,33 @@ def repository(path):
     call([git, "-C", str(path), "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture"])
 
 
-def check_login_order(launcher, kind, name, host, order):
-    registry = host / ".sandbox-logins"
-    registry.mkdir()
+def check_login(launcher, kind, name, host):
     login = host / name
+    login.write_text('{"account":"first"}')
+    legacy = host / ".agent-sandbox-auth.json"
+    legacy.write_text(json.dumps({
+        "origin": hashlib.sha256(login.read_bytes()).hexdigest(),
+        "auth": {"account": "migrated"},
+    }))
 
     @contextmanager
     def session():
-        with ExitStack() as stack:
-            private = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=host)))
-            with launcher["lock_directory"](registry, wait=True):
-                live = launcher["credentials"](host, private, kind, stack, registry)
-            # A bind mount still points to this directory after a rename.
-            fd = os.open(live, os.O_DIRECTORY)
-            stack.callback(os.close, fd)
-            yield Path(f"/proc/self/fd/{fd}") / name
+        with tempfile.TemporaryDirectory(dir=host) as private, ExitStack() as stack:
+            live = launcher["credentials"](host, Path(private), kind, stack)
+            yield live / name
 
-    with ExitStack() as resources:
-        sessions = [resources.enter_context(ExitStack()) for _ in order]
-        first = sessions[0].enter_context(session())
-        first.write_text('{"account":"first"}')
-        peer = sessions[1].enter_context(session())
-        assert peer.samefile(first)
-
-        login.write_text('{"account":"host"}')
-        other = sessions[2].enter_context(session())
-        assert json.loads(other.read_text()) == {"account": "host"}
-        login.unlink()
-        current = sessions[3].enter_context(session())
-        assert not current.exists() or json.loads(current.read_text()) == {}
-        current.write_text('{"account":"current"}')
-
-        for index in order:
-            if index != 3:
-                (first, peer, other)[index].write_text('{"account":"obsolete"}')
-            sessions[index].close()
-            with session() as reopened:
-                assert json.loads(reopened.read_text()) == {"account": "current"}, (kind, order, index)
-            assert not login.exists()
-    assert not list(registry.iterdir()), (kind, order)
+    with session() as first:
+        assert json.loads(login.read_text()) == {"account": "migrated"}
+        assert not legacy.exists()
+        with session() as peer:
+            assert first.samefile(peer) and first.samefile(login)
+            replacement = peer.with_suffix(".tmp")
+            replacement.write_text('{"account":"current"}')
+            replacement.replace(peer)
+        assert json.loads(login.read_text()) == {"account": "current"}
+    login.unlink()
+    with session() as reopened:
+        assert not reopened.exists() or json.loads(reopened.read_text()) == {}
 
 
 with tempfile.TemporaryDirectory(prefix="metadata-", dir="/home/tester") as temporary:
@@ -382,10 +370,9 @@ assert not subprocess.check_output([GIT, '-C', 'deps/nested', 'status', '--porce
         resource.setrlimit(resource.RLIMIT_NOFILE, limits)
 
     for kind, name in launcher["AUTH"].items():
-        for order in permutations(range(4)):
-            with tempfile.TemporaryDirectory(dir=base) as temporary_home:
-                check_login_order(launcher, kind, name, Path(temporary_home), order)
-        print(f"passed: {kind} login across all 24 exit orders", flush=True)
+        with tempfile.TemporaryDirectory(dir=base) as temporary_home:
+            check_login(launcher, kind, name, Path(temporary_home))
+        print(f"passed: {kind} shared login", flush=True)
 
     Policy = launcher["Policy"]
     stale = base / "stale-worktrees"
@@ -550,8 +537,8 @@ assert not (root / 'bin/tool').exists()
 ''', '--profile', kind)
         assert not (host / 'sessions/thread').exists()
         sandbox(repo, f"assert (Path.home() / '.{kind}/sessions/thread').read_text() == 'A session'", '--profile', kind)
-        assert json.loads((host / auth_name).read_text()) == {'token': 'fixture'}
-        assert (host / '.agent-sandbox-auth.json').stat().st_mode & 0o777 == 0o600
+        assert json.loads((host / auth_name).read_text()) == {'token': 'refresh'}
+        assert (host / auth_name).stat().st_mode & 0o777 == 0o600
         assert not (host / 'future-client-state').exists()
         sandbox(other, f'''
 import json
@@ -568,7 +555,7 @@ assert not (root / 'sessions/thread').exists()
 assert not (root / 'fixture.sqlite').exists()
 assert not (root / 'hooks/test').exists()
 ''', '--profile', kind)
-        for invalid in ("auth.unlink(); auth.symlink_to('/dev/null')", "auth.resolve().write_text('invalid')"):
+        for invalid in ("auth.unlink(); auth.symlink_to('/dev/null')", "auth.unlink(); auth.write_text('invalid')"):
             result = sandbox(repo, f"auth = Path.home() / '.{kind}' / {auth_name!r}; {invalid}",
                              '--profile', kind, check=False)
             assert result.returncode != 0, invalid
@@ -698,6 +685,7 @@ replacement = auth.with_suffix('.tmp')
 replacement.write_text('{"token":"live"}')
 replacement.replace(auth)
 """, "--profile", "codex") as first:
+        assert json.loads((Path.home() / '.codex/auth.json').read_text()) == {'token': 'live'}
         sandbox(empty, """
 import json
 root = Path.home() / '.codex'
@@ -736,23 +724,8 @@ replacement.replace(auth)
         stop_supervisor(signal.SIGKILL)
         first.communicate()
         assert first.returncode != 0
-    assert any((Path.home() / ".codex/.sandbox-logins").glob("*/auth.json"))
-    sandbox(empty, """
-import json
-assert json.loads((Path.home() / '.codex/auth.json').read_text()) == {'token': 'restart'}
-""", "--profile", "codex")
-
-    # Do not repair an in-progress write. Recover only after the writer dies.
-    with paused(empty, """
-(Path.home() / '.codex/auth.json').resolve().write_text('{')
-""", "--profile", "codex") as first:
-        result = sandbox(other, "pass", "--profile", "codex", check=False)
-        assert result.returncode != 0
-        live, = (Path.home() / ".codex/.sandbox-logins").glob("*/auth.json")
-        assert live.read_text() == "{"
-        stop_supervisor(signal.SIGKILL)
-        first.communicate()
-        assert first.returncode != 0
+    login = Path.home() / ".codex/auth.json"
+    assert json.loads(login.read_text()) == {"token": "restart"}
     sandbox(empty, """
 import json
 assert json.loads((Path.home() / '.codex/auth.json').read_text()) == {'token': 'restart'}
@@ -767,33 +740,15 @@ replacement.write_text(json.dumps({{'token': {token!r}}}))
 replacement.replace(Path.home() / '.codex/auth.json')
 """, "--profile", "codex")
 
-    # Equal refreshes can finish in either order. Different refreshes must report a conflict.
-    for token, expected in [('late', 'first'), ('same', 'same')]:
-        with refreshing(token) as first:
-            sandbox(empty, f'''
-import json
+    with refreshing('late') as first:
+        sandbox(empty, """
 assert (Path.home() / '.codex/sessions/memory').read_text() == 'concurrent update'
-(Path.home() / '.codex/auth.json').resolve().write_text(json.dumps({{'token': {expected!r}}}))
-''', '--profile', 'codex')
-            (empty / '.lazygit.yml').write_text('human edit')
-            stdout, stderr = first.communicate()
-            assert (empty / '.lazygit.yml').read_text() == 'human edit'
-            if token == 'late':
-                assert first.returncode and 'concurrent credential change' in stderr, stdout + stderr
-            else:
-                assert first.returncode == 0, stderr
-        sandbox(empty, f'''
-import json
-assert json.loads((Path.home() / '.codex/auth.json').read_text())['token'] == {expected!r}
-''', '--profile', 'codex')
-
-    with refreshing('obsolete') as first:
-        login = Path.home() / '.codex/auth.json'
-        saved = login.with_name('.agent-sandbox-auth.json')
-        previous = saved.read_bytes()
-        login.write_text('{"token":"new-host-login"}')
+""", "--profile", "codex")
+        (empty / '.lazygit.yml').write_text('human edit')
         first.communicate()
-        assert first.returncode == 0 and saved.read_bytes() == previous
+        assert first.returncode == 0
+        assert (empty / '.lazygit.yml').read_text() == 'human edit'
+        assert json.loads(login.read_text()) == {"token": "late"}
 
     # Stop the supervisor after the client replaces the credential file.
     with refreshing('rotated') as first:
@@ -808,7 +763,7 @@ token.unlink()
 """, "--profile", "codex")
     sandbox(empty, "assert not (Path.home() / '.codex/auth.json').exists()", "--profile", "codex")
     # A host sign-in followed by a logout must not revive the old account.
-    login.unlink()
+    assert not login.exists()
     sandbox(empty, """
 (Path.home() / '.codex/auth.json').resolve().write_text('{"token":"sandbox-only"}')
 """, "--profile", "codex")
@@ -826,5 +781,4 @@ assert json.loads((Path.home() / '.codex/auth.json').read_text())['token'] == 'h
         first.communicate()
         assert first.returncode == 0
     sandbox(empty, "assert not (Path.home() / '.codex/auth.json').exists()", "--profile", "codex")
-    assert not list((login.parent / '.sandbox-logins').iterdir())
     print('passed: private settings, workspace history and concurrency', flush=True)

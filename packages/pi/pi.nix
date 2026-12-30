@@ -11,6 +11,7 @@
   modelsCatalog,
   selfUpdates ? true,
   sandboxClient ? false,
+  approveProject ? sandboxClient,
   # Plugin derivations to bundle, keyed by name (see ./plugins). Each is
   # auto-loaded on every run through `pi -e <plugin>/index.ts` (a
   # position-independent repeatable flag; a plugin with a different entry
@@ -70,7 +71,7 @@ let
     text =
       ''
         browser=${lib.optionalString browserEnabled "${playwright-lazy}/bin/playwright-browser-prefetch"}
-        flags=(${pluginFlags})
+        flags=(${lib.optionalString approveProject "--approve "}${pluginFlags})
         export DOTFILES_PI_EXTENSIONS=${lib.escapeShellArg (builtins.toJSON pluginPaths)}
         help_sections=${lib.escapeShellArg "\n${helpSections}"}
       ''

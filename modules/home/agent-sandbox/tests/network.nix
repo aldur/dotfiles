@@ -1,7 +1,6 @@
 { pkgs, lib, codexSandbox }:
 let
   sandbox = import ../package.nix { inherit pkgs lib; } {
-    enableDbus = false;
     profiles.codex.stateKind = "codex";
     profiles.offline = {
       stateKind = "codex";

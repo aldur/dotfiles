@@ -115,9 +115,11 @@ print("passed: opt-in device forwarding and unavailable device errors", flush=Tr
 
 # A generic command does not inherit either agent's state or extra grants.
 run([
-    wrapper, "--", sys.executable, "-c",
+    wrapper, "--env", "DBUS_SESSION_BUS_ADDRESS", "--", sys.executable, "-c",
     "from pathlib import Path; import sys, os; "
     "assert sys.argv[1:] == ['two words', '--literal']; "
+    "assert 'DBUS_SESSION_BUS_ADDRESS' not in os.environ; "
+    "assert not (Path(os.environ['XDG_RUNTIME_DIR']) / 'bus').exists(); "
     "assert not Path('/home/tester/.codex/auth').exists(); "
     "assert not Path('/home/tester/.claude/auth').exists(); "
     "assert not Path('/home/tester/Reference notes/marker').exists(); "
@@ -126,7 +128,9 @@ run([
     "assert 'HOST_SECRET' not in os.environ; "
     "Path('generic-result').write_text('edited')",
     "two words", "--literal",
-], check=True)
+], check=True, env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS="unix:path=/missing"))
+run([wrapper, "--ro", "~/.local/bin/host-only", "--", "cat", "/home/tester/.local/bin/host-only"],
+    check=True)
 assert Path('/home/tester/Work/generic-result').read_text() == 'edited'
 
 # Nested Bubblewrap needs a real pivot_root. The outer sandbox still applies.
@@ -227,14 +231,14 @@ for agent in ["claude", "codex"]:
         assert not marker.exists(), args
 
     # Optional built-in mounts also reject symlinks to a broad host root.
-    git_config = Path("/home/tester/.config/git")
-    git_config.symlink_to("/")
+    nix_profile = Path("/home/tester/.nix-profile")
+    nix_profile.symlink_to("/")
     try:
         result = run([*launch, "--", "true"], capture_output=True, text=True)
         assert result.returncode != 0
         assert "refusing broad filesystem grant" in result.stderr
     finally:
-        git_config.unlink()
+        nix_profile.unlink()
 
     # Hidden paths are empty inside, and unchanged outside.
     hidden_dir = Path("/home/tester/Work/hidden-dir")

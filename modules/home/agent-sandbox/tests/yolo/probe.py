@@ -1,19 +1,17 @@
 import json, os, socket, sys, tomllib
 from pathlib import Path
-profile_config = None
-profile_name = None
-if sys.argv[1:2] == ['--profile']:
-    profile_name = sys.argv[2]
-    profile_config = tomllib.loads((Path.home() / '.codex' / (profile_name + '.config.toml')).read_text())
-    del sys.argv[1:3]
+trust = None
+if Path(sys.argv[0]).name == 'codex' and '--config' in sys.argv[1:4]:
+    i = sys.argv.index('--config')
+    trust = tomllib.loads(sys.argv[i + 1])['projects']
+    del sys.argv[i:i+2]
+    if not (Path.home() / 'host-only').exists():
+        assert sys.argv.pop(i) == '--dangerously-bypass-hook-trust'
 if sys.argv[1:] == ['--version']:
     print('fixture-1')
     raise SystemExit(0)
-if sys.argv[1:] == ['--help']:
-    print('fixture client' if Path('/home/tester/Work/legacy-client').exists() else '--no-daemon')
-    raise SystemExit(0)
 record = {'argv': sys.argv[1:], 'env': dict(os.environ), 'cwd': os.getcwd(),
-          'profile_config': profile_config, 'profile_name': profile_name,
+          'trust': trust,
           'host_visible': Path.home().joinpath('host-only').exists(),
           'kvm_visible': Path('/dev/kvm').is_char_device(),
           'tun_visible': Path('/dev/net/tun').is_char_device(),
@@ -31,6 +29,8 @@ try:
     record['instructions_writable'] = True
 except OSError:
     record['instructions_writable'] = False
+if '--profile=custom' in sys.argv:
+    assert not (Path.home() / '.codex/custom.config.toml').exists()
 if '--print-startup-config' in sys.argv:
     Path('/tmp/codex-login-check').touch()
 if 'check-startup' in sys.argv:
@@ -74,7 +74,7 @@ if 'probe-grants' in sys.argv:
         record['grants'][name] = [readable, writable]
 with Path('/home/tester/Work/calls.jsonl').open('a') as stream:
     stream.write(json.dumps(record) + '\n')
-if '-p' in sys.argv:
+if Path(sys.argv[0]).name == 'claude' and '-p' in sys.argv:
     login = Path(os.environ.get('CLAUDE_SECURESTORAGE_CONFIG_DIR', state.parent)) / '.credentials.json'
     if login.is_file() and 'claudeAiOauth' in json.loads(login.read_text()):
         import time
@@ -83,7 +83,7 @@ if '-p' in sys.argv:
         replacement.write_text(json.dumps({'claudeAiOauth': {'accessToken': 'next', 'refreshToken': 'rotated',
                                                              'expiresAt': int(time.time() + 3600) * 1000}}))
         replacement.replace(login)
-    if Path('fail-refresh').exists():
+    if Path('/home/tester/Work/fail-refresh').exists():
         raise SystemExit(1)
     state.write_text(json.dumps({**json.loads(state.read_text()), 'modelCache': 'fresh'}))
     raise SystemExit(0)

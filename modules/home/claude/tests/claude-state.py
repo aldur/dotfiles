@@ -1,5 +1,6 @@
 """Defensive state-I/O checks, entirely within a disposable fixture."""
 
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import os
@@ -56,6 +57,18 @@ class StateTests(unittest.TestCase):
         self.assertEqual(json.loads(self.target.read_text()), {"user": True, "managed": True})
         self.assertEqual(self.target.stat().st_ino, inode)
         self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o600)
+
+    def test_concurrent_updates_keep_all_projects(self):
+        projects = [f"project-{i}" for i in range(8)]
+
+        def trust(project):
+            with state.state_file(self.home, ".claude.json", write=True, create=True) as fd:
+                state.update(fd, [jq, "--arg", "name", project, ".projects[$name].hasTrustDialogAccepted = true"])
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(trust, projects))
+        saved = json.loads((self.home / ".claude.json").read_bytes())
+        self.assertCountEqual(saved["projects"], projects)
 
     def test_missing_empty_and_shorter_writes(self):
         self.invoke("write", ".claude/yolo-refresh", content=b"fixture 12345\n")

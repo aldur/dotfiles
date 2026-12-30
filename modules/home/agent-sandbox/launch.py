@@ -213,138 +213,52 @@ def replace_auth(path, data):
         Path(out.name).replace(path)
 
 
-def retire_login(live):
-    # Rename first. An interrupted cleanup must not look like a logout.
-    with tempfile.TemporaryDirectory(dir=live.parent) as temporary:
-        live.rename(Path(temporary) / "login")
+def credentials(host, private, kind, resources):
+    name = AUTH[kind]
+    path = host / name
+    live = directory(host / ".sandbox-login")
+    auth = live / name
+    link = auth.relative_to(host)
+    with lock_directory(host, wait=True):
+        if not path.is_symlink() or path.readlink() != link:
+            # Import a host sign-in or logout, including a previous sandbox login.
+            data = read_auth(path)
+            legacy = host / ".agent-sandbox-auth.json"
+            record = json.loads(read_auth(legacy) or b"{}")
+            if record.get("origin") == hashlib.sha256(data or b"").hexdigest():
+                data = json.dumps(record["auth"]).encode() if record["auth"] is not None else None
+            if data is None:
+                auth.unlink(missing_ok=True)
+            else:
+                replace_auth(auth, data)
+            with tempfile.TemporaryDirectory(dir=host) as temporary:
+                shortcut = Path(temporary) / name
+                shortcut.symlink_to(link)
+                shortcut.replace(path)
+            legacy.unlink(missing_ok=True)
 
+        if kind == "pi":
+            # Pi writes in place. Syd rejects O_CREAT through a final symlink.
+            if read_auth(auth) is None:
+                replace_auth(auth, b"{}")
+            return live
 
-def retire_other_logins(registry, origin):
-    for path in registry.iterdir():
-        if path.name == origin or not re.fullmatch(r"[a-f0-9]{64}|retired-[0-9]+", path.name):
-            continue
-        try:
-            with lock_directory(path):
-                retire_login(path)
-        except BlockingIOError:
-            # Keep existing mounts valid, but never reuse them for a new session.
-            if not path.name.startswith("retired-"):
-                path.rename(registry / f"retired-{path.lstat().st_ino}")
-
-
-def shared_login(target, live, seed, resources, save, kind):
-    # Keep the replacement across a restart, even if no launcher exits cleanly.
-    registry = live.parent
-    auth = live / target.name
-    if not live.exists():
-        with tempfile.TemporaryDirectory(dir=registry) as temporary:
-            staging = Path(temporary) / "login"
-            staging.mkdir(mode=0o700)
-            if seed is not None:
-                (staging / target.name).write_bytes(seed)
-                (staging / target.name).chmod(0o600)
-            staging.rename(live)
-    else:
-        directory(live)
-    fd = os.open(live, os.O_DIRECTORY | os.O_NOFOLLOW)
-    resources.callback(os.close, fd)
-    try:
-        initial = read_auth(auth)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        # A stopped client can leave an incomplete in-place write.
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            fail("login file is incomplete and in use, retry after the current update")
-        if seed is None:
-            auth.unlink()
-        else:
-            replace_auth(auth, seed)
-        initial = seed
-        print("agent-sandbox: incomplete login file, restored the last saved state", file=sys.stderr)
-    link = Path(".login") / target.name
-    if kind != "pi":
-        target.symlink_to(link)
-    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    target = private / name
+    alias = Path(".login") / name
+    target.symlink_to(alias)
 
     @resources.callback
     def finish():
-        with lock_directory(registry, wait=True):
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                last = False
-            else:
-                last = True
-            info = os.fstat(fd)
-            if not live.exists() or not os.path.samestat(info, live.lstat()):
-                if last:
-                    retire_login(registry / f"retired-{info.st_ino}")
-                return
-            # Logout can remove the link. Older clients can replace it.
-            conflict = False
-            if kind != "pi" and (not target.is_symlink() or target.readlink() != link):
-                updated = read_auth(target)
-                current = read_auth(auth)
-                if current != initial and current != updated:
-                    conflict = True
-                elif updated is None:
-                    auth.unlink(missing_ok=True)
-                else:
-                    replace_auth(auth, updated)
-            if last:
-                try:
-                    updated = read_auth(auth)
-                except (ValueError, RuntimeError, OSError):
-                    retire_login(live)
-                    raise
-                save(updated)
-                retire_login(live)
-            if conflict:
-                fail("concurrent credential change, kept the first update")
+        # Some clients replace or remove the link instead of its target.
+        if target.is_symlink() and target.readlink() == alias:
+            return
+        updated = read_auth(target)
+        if updated is None:
+            auth.unlink(missing_ok=True)
+        else:
+            replace_auth(auth, updated)
 
     return live
-
-
-def login_source(host, kind, *, discard_stale=False):
-    login = read_auth(host / AUTH[kind])
-    origin = hashlib.sha256(login or b"").hexdigest()
-    previous = read_auth(host / ".agent-sandbox-auth.json")
-    record = json.loads(previous) if previous else {}
-    seed = login
-    if record.get("origin") == origin:
-        seed = json.dumps(record["auth"]).encode() if record["auth"] is not None else None
-    elif previous is not None and discard_stale:
-        # A later host logout can have the same origin as an earlier sandbox sign-in.
-        (host / ".agent-sandbox-auth.json").unlink()
-        previous = None
-    return login, origin, previous, seed
-
-
-def credentials(host, private, kind, resources, registry):
-    name = AUTH[kind]
-    target = private / name
-    saved = host / ".agent-sandbox-auth.json"
-    login, origin, previous, seed = login_source(host, kind, discard_stale=True)
-    retire_other_logins(registry, origin)
-
-    def save(updated):
-        if updated == seed:
-            return
-        change = {"origin": origin, "auth": json.loads(updated) if updated else None}
-        with lock_directory(host, wait=True):
-            if read_auth(host / name) != login:
-                return
-            current = read_auth(saved)
-            if current != previous:
-                if current and json.loads(current) == change:
-                    return
-                fail("concurrent credential change, kept the first update")
-            replace_auth(saved, json.dumps(change).encode())
-
-    if kind == "pi" and seed is None:
-        seed = b"{}"
-    return shared_login(target, registry / origin, seed, resources, save, kind)
 
 
 class Policy:
@@ -465,33 +379,29 @@ class Policy:
         private = directory(scratch / kind)
         # A read-only profile has a separate mount for atomic login updates.
         login = directory(path / ".sandbox-auth") if os.statvfs(path).f_flag & os.ST_RDONLY else path
-        registry = directory(login / ".sandbox-logins")
-        # Pin the mounts before a host login change can move the directory.
-        with lock_directory(registry, wait=True):
-            live = credentials(login, private, kind, resources, registry)
-            mounts = self.bind(private, path, readonly=False)
-            mounts += self.bind(live, path / ".login", readonly=False)
-            if kind == "pi":
-                # Pi writes in place. Syd rejects O_CREAT through a final symlink.
-                mounts += self.bind(live / AUTH[kind], path / AUTH[kind], readonly=False)
-            if kind == "codex":
-                state = directory(login / ".sandbox-state" / key)
-                mounts += self.bind(directory(state / "thread-writer-locks"), path / "thread-writer-locks", readonly=False)
-                files = {
-                    "auth.lock": live / "auth.lock",
-                    "models_cache.json": directory(login / ".sandbox-models") / key,
-                    "history.jsonl": state / "history.jsonl",
-                    "session_index.jsonl": state / "session_index.jsonl",
-                    "session_index.jsonl.lock": state / "session_index.jsonl.lock",
-                }
-                for name, source in files.items():
-                    os.close(os.open(source, os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
-                    mounts += self.bind(source, path / name, readonly=False)
-                    info = os.fstat(self.fds[-1])
-                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
-                        fail(f"unsafe Codex state file: {source}")
-            if kind == "claude" and managed:
-                oauth = json.loads(read_auth(live / AUTH[kind]) or b"{}").get("claudeAiOauth", {})
+        live = credentials(login, private, kind, resources)
+        mounts = self.bind(private, path, readonly=False)
+        mounts += self.bind(live, path / ".login", readonly=False)
+        if kind == "pi":
+            mounts += self.bind(live / AUTH[kind], path / AUTH[kind], readonly=False)
+        if kind == "codex":
+            state = directory(login / ".sandbox-state" / key)
+            mounts += self.bind(directory(state / "thread-writer-locks"), path / "thread-writer-locks", readonly=False)
+            files = {
+                "auth.lock": live / "auth.lock",
+                "models_cache.json": directory(login / ".sandbox-models") / key,
+                "history.jsonl": state / "history.jsonl",
+                "session_index.jsonl": state / "session_index.jsonl",
+                "session_index.jsonl.lock": state / "session_index.jsonl.lock",
+            }
+            for name, source in files.items():
+                os.close(os.open(source, os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
+                mounts += self.bind(source, path / name, readonly=False)
+                info = os.fstat(self.fds[-1])
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+                    fail(f"unsafe Codex state file: {source}")
+        if kind == "claude" and managed:
+            oauth = json.loads(read_auth(live / AUTH[kind]) or b"{}").get("claudeAiOauth", {})
         if kind == "pi" and not self.git_write:
             mounts += self.bind(directory(scratch / "pi-git"), path / ".git")
         for name in HISTORY[kind]:

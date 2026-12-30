@@ -7,6 +7,7 @@ No predictable temporary files or pathname-based chmod/truncation are used.
 
 import argparse
 from contextlib import ExitStack, contextmanager
+import fcntl
 import os
 import stat
 import subprocess
@@ -61,8 +62,13 @@ def state_file(home, target, *, write=False, create=False):
         except FileNotFoundError:
             if not create:
                 raise
-            fd = opened(parts[-1], flags | os.O_CREAT | os.O_EXCL, parent)
+            try:
+                fd = opened(parts[-1], flags | os.O_CREAT | os.O_EXCL, parent)
+            except FileExistsError:
+                fd = opened(parts[-1], flags, parent)
         validate(fd, path=os.path.join(path, parts[-1]))
+        # Keep the lock across the read and the in-place update.
+        fcntl.flock(fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
         yield fd
 
 
@@ -82,15 +88,19 @@ def write(fd, content):
         stream.truncate()
 
 
+def write_if_changed(fd, original, content):
+    if content != original:
+        write(fd, content)
+    elif stat.S_IMODE(validate(fd).st_mode) != 0o600:
+        os.fchmod(fd, 0o600)
+
+
 def update(fd, command, *, skip_empty=False):
     original = read(fd)
     if skip_empty and not original:
         return
     result = subprocess.run(command, input=original or b"{}", stdout=subprocess.PIPE, check=True)
-    if result.stdout != original:
-        write(fd, result.stdout)
-    elif stat.S_IMODE(validate(fd).st_mode) != 0o600:
-        os.fchmod(fd, 0o600)
+    write_if_changed(fd, original, result.stdout)
 
 
 def main():

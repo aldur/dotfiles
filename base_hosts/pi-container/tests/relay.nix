@@ -2,7 +2,6 @@
 let
   relay = import ../relay.nix { inherit pkgs; };
   sandbox = import ../../../modules/home/agent-sandbox/package.nix { inherit pkgs lib; } {
-    enableDbus = false;
     profiles.pi = {
       allowOutboundNetwork = false;
       extraEnvironmentAllowlist = [ "LLAMA_SOCKET_PATH" ];

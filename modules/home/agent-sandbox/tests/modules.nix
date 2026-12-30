@@ -132,7 +132,6 @@ let
           claude = homes.all.programs.aldur.claude-code.managedHome;
           pi = homes.all.programs.pi.managedHome;
         };
-        probe = "${./yolo-probe.py}";
         instructions = ../../agents/AGENTS.md;
         native = {
           codex = lib.getExe all.launchers.codex.client;
@@ -142,19 +141,16 @@ let
         bash = "${pkgs.bash}/bin/bash";
         python = "${testPython}/bin/python3";
         bwrap = lib.getExe pkgs.bubblewrap;
-        dbus = "${pkgs.dbus}/bin/dbus-run-session";
-        dbusConfig = "${pkgs.dbus}/share/dbus-1/session.conf";
         certificates = "${pkgs.cacert}/etc/ssl/certs";
         path = lib.makeBinPath [
           pkgs.bash
           pkgs.coreutils
           pkgs.git
-          pkgs.dbus
         ];
       }
     );
   runTests = mode: ''
-    ${testPython}/bin/python3 ${./yolo-e2e.py} ${manifest mode} ${mode}
+    ${testPython}/bin/python3 -I ${./yolo} ${manifest mode} ${mode}
     touch "$out"
   '';
 

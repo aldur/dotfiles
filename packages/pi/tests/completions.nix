@@ -47,6 +47,9 @@ pkgs.runCommand "pi-completions-test"
         assert complete(command + " --provider=beta --model ") == {"org/model-two"}
         assert complete(command + " --mode ") == {"text", "json", "rpc"}
     assert "--network" in complete("pi-yolo --net")
+    assert "--network" in complete("pi-yolo --profile=pi --net")
+    assert "--network" not in complete("pi-yolo -- --net")
+    assert "--network" not in complete("pi-yolo resume --net")
     assert complete("pi-yolo --network host --thinking ") == levels
     assert complete("pi-yolo --no-sandbox --model ") == {"alpha/model-one", "beta/org/model-two"}
     PY

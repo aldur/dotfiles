@@ -18,7 +18,6 @@ let
         # The image has no Nix database and already has a small Python runtime.
         nixPackage = null;
         python = runtimePython;
-        enableDbus = false;
         profiles.pi = {
           # The container launch controls network access.
           network = "host";
@@ -32,10 +31,12 @@ let
           extraEnvironmentAllowlist = [ "LLAMA_BASE_URL" ] ++ lib.optional offline "PI_OPENAI_BASE_URL";
         };
       };
-  pi-yolo = import "${dotfiles}/modules/home/yolo-script.nix" {
+  pi-yolo = import "${dotfiles}/modules/home/agent-launcher" {
     inherit pkgs;
     sandboxPackage = agentSandbox;
     agent = "pi";
+    command = lib.getExe (pkgs.pi.override { approveProject = true; });
+    hostCommand = "pi";
     describe = "Run Pi in the sandbox with read-only Git metadata";
     sandbox = true;
   };
