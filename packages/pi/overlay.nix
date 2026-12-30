@@ -36,6 +36,7 @@ in
     pi-openai-discovery = final.callPackage ./plugins/pi-openai-discovery {
       modelsCatalog = piModelsCatalog;
     };
+    pi-project-models = prev.writeTextDir "index.ts" (builtins.readFile ./plugins/pi-project-models/index.ts);
     pi-statusline = prev.callPackage ./plugins/pi-statusline { };
     pi-prompt-stash = final.callPackage ./plugins/pi-prompt-stash { };
     pi-daybreak = final.callPackage ./plugins/pi-daybreak { };

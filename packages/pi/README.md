@@ -111,6 +111,21 @@ use this override.
 
 ## Models
 
+The [project models extension](plugins/pi-project-models/index.ts) reads
+`./.pi/models.json` in a trusted project. Pi also reads its usual agent
+`models.json`. Use a separate provider ID for each endpoint. A project
+provider replaces the model list for the same ID.
+
+Use JSON with a `providers` object and a `models` list for each provider.
+The extension supports chat models. Keep `modelOverrides` and `oauth` in
+the agent file.
+
+Edit the project file on the host. The sandbox mounts `./.pi` read-only.
+Pi can run commands and send credentials to endpoints in this file.
+Check the project before you approve it. For a trusted project, use
+`pi-yolo -- --approve --list-models` to include project models at startup.
+Use `--no-approve` to skip project files.
+
 Pi's built-in [llama.cpp provider](https://docs.pi.dev/latest/llama-cpp)
 discovers models on a llama.cpp router. Set `LLAMA_BASE_URL` or run
 `/login llama.cpp` to enable it. Use `/llama` to load and unload models.
