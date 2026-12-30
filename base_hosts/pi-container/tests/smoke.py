@@ -675,9 +675,15 @@ test "$(curl -sS "$PI_OPENAI_BASE_URL/large" | wc -c)" = 4194304
                     if failure:
                         wait_for(failure)
                         os.write(master, new_window)
-                        os.write(master, b"tmux display-message -p -t :1 '#{pane_dead}:#{pane_dead_status}' > /workspace/pi-failure-status.tmp; and mv /workspace/pi-failure-status.tmp /workspace/pi-failure-status\r")
+                        # Pi can print the error before tmux records the exit status.
+                        os.write(master, (
+                            b"while test (tmux display-message -p -t :1 '#{pane_dead}') = 0; sleep 0.1; end; "
+                            b"tmux display-message -p -t :1 '#{pane_dead}:#{pane_dead_status}' > /workspace/pi-failure-status.tmp; "
+                            b"and mv /workspace/pi-failure-status.tmp /workspace/pi-failure-status\r"
+                        ))
                         wait_for(marker="pi-failure-status")
-                        assert (root / "workspace/pi-failure-status").read_text().strip() == "1:1"
+                        status = (root / "workspace/pi-failure-status").read_text().strip()
+                        assert status == "1:1", f"Pi pane state and exit status: {status!r}"
                         os.write(master, b"tmux kill-session\r")
                         assert process.wait(timeout=30) == 0, bytes(output[-4000:])
                         return

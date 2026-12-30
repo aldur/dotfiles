@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde::de::Visitor;
 use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 use sonic_rs::LazyValue;
 use std::fmt;
 
@@ -73,7 +74,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for Text<'a> {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Body<'a> {
+struct Body<'a> {
     #[serde(borrow)]
     id: Text<'a>,
     cwd: Text<'a>,
@@ -81,12 +82,13 @@ pub struct Body<'a> {
     #[serde(rename = "type")]
     kind: Text<'a>,
     role: Text<'a>,
-    content: Option<LazyValue<'a>>,
+    #[serde(deserialize_with = "lazy_content")]
+    content: Option<Content<'a>>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Record<'a> {
+struct Record<'a> {
     #[serde(borrow, rename = "type")]
     kind: Text<'a>,
     timestamp: Text<'a>,
@@ -109,32 +111,60 @@ fn text<'a>(raw: &'a Text<'_>) -> Option<&'a str> {
     raw.0.as_deref()
 }
 
-fn user_title(body: &Body<'_>) -> Option<String> {
-    let Some(content) = &body.content else {
-        return Some(String::new());
-    };
-    let value = serde_json::from_str(content.as_raw_str()).ok()?;
-    Some(adapters::user_title(&value))
+enum Content<'a> {
+    Lazy(LazyValue<'a>),
+    Parsed(&'a Value),
 }
 
-impl Record<'_> {
-    pub fn agent(&self) -> Option<Agent> {
-        let kind = text(&self.kind)?;
-        if self.payload.is_some()
-            && matches!(
-                kind,
-                "session_meta" | "response_item" | "turn_context" | "event_msg" | "compacted"
-            )
-        {
-            return Some(Agent::Codex);
-        }
-        match kind {
-            "session" => Some(Agent::Pi),
-            "message" if self.message.is_some() => Some(Agent::Pi),
-            "user" | "assistant" | "ai-title" | "summary" => Some(Agent::Claude),
-            _ => None,
+fn lazy_content<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Content<'de>>, D::Error> {
+    Ok(Option::<LazyValue>::deserialize(d)?.map(Content::Lazy))
+}
+
+fn user_title(body: &Body<'_>) -> Option<String> {
+    match &body.content {
+        None => Some(String::new()),
+        Some(Content::Parsed(value)) => Some(adapters::user_title(value)),
+        Some(Content::Lazy(raw)) => {
+            let value = serde_json::from_str(raw.as_raw_str()).ok()?;
+            Some(adapters::user_title(&value))
         }
     }
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> Text<'a> {
+    Text(value.get(key).and_then(Value::as_str).map(Cow::Borrowed))
+}
+
+fn body(value: &Value) -> Body<'_> {
+    Body {
+        id: field(value, "id"),
+        cwd: field(value, "cwd"),
+        model: field(value, "model"),
+        kind: field(value, "type"),
+        role: field(value, "role"),
+        content: value.get("content").map(Content::Parsed),
+    }
+}
+
+pub fn summarize_records(agent: Agent, path: &Path, records: &[Value], mtime: i64) -> Session {
+    let mut summary = Summary::new(path, agent);
+    for value in records {
+        let record = Record {
+            kind: field(value, "type"),
+            timestamp: field(value, "timestamp"),
+            cwd: field(value, "cwd"),
+            id: field(value, "id"),
+            title: field(value, "aiTitle"),
+            is_meta: value["isMeta"] == true,
+            is_compact_summary: value["isCompactSummary"] == true,
+            provider: field(value, "provider"),
+            model_id: field(value, "modelId"),
+            message: value.get("message").map(body),
+            payload: value.get("payload").map(body),
+        };
+        summary.update(record).expect("content already parsed");
+    }
+    summary.finish(mtime)
 }
 
 /// Inspect every record with bounded working buffers. A different first cwd
@@ -160,50 +190,38 @@ pub fn summarize(
             }
             Err(_) => return true,
         };
-        if summary.is_none() {
-            if let Some(agent) = record.agent() {
-                let mut state = Summary::new(path, agent);
-                for previous in &initial {
-                    matches.record(agent, previous);
-                    if state
-                        .update(sonic_rs::from_str(previous).expect("validated record"))
-                        .is_none()
-                    {
+        let state = match &mut summary {
+            Some(state) => state,
+            None => {
+                let Some(agent) = adapters::detect_record(
+                    text(&record.kind).unwrap_or_default(),
+                    record.payload.is_some(),
+                    record.message.is_some(),
+                ) else {
+                    initial.push(line.to_owned());
+                    return initial.len() < adapters::DETECTION_LIMIT;
+                };
+                let state = summary.insert(Summary::new(path, agent));
+                for previous in initial.drain(..) {
+                    matches.record(agent, &previous);
+                    let record = sonic_rs::from_str(&previous).expect("validated record");
+                    if state.update(record).is_none() {
                         incompatible = true;
                         return false;
                     }
                 }
-                matches.record(agent, line);
-                if state.update(record).is_none() {
-                    incompatible = true;
-                    return false;
-                }
-                summary = Some(state);
-                initial.clear();
-            } else {
-                initial.push(line.to_owned());
-                if initial.len() == 50 {
-                    return false;
-                }
+                state
             }
-        } else {
-            let state = summary.as_mut().unwrap();
-            matches.record(state.agent, line);
-            if state.update(record).is_none() {
-                incompatible = true;
-                return false;
-            }
+        };
+        matches.record(state.agent, line);
+        if state.update(record).is_none() {
+            incompatible = true;
+            return false;
         }
-        if let Some(state) = &summary {
-            if state.agent != Agent::Pi
-                && !state.result.cwd.is_empty()
-                && cwd.is_some_and(|here| here != state.result.cwd)
-            {
-                excluded = true;
-                return false;
-            }
-        }
-        true
+        excluded = state.agent != Agent::Pi
+            && !state.result.cwd.is_empty()
+            && cwd.is_some_and(|here| here != state.result.cwd);
+        !excluded
     })?;
     if incompatible {
         return fallback(path, mtime, query);
@@ -248,7 +266,7 @@ impl Summary {
     fn update(&mut self, record: Record<'_>) -> Option<()> {
         let result = &mut self.result;
         let agent = self.agent;
-        if let Some(stamp) = text(&record.timestamp).and_then(|s| adapters::parse_timestamp(&s)) {
+        if let Some(stamp) = text(&record.timestamp).and_then(adapters::parse_timestamp) {
             result.last_activity = result.last_activity.max(stamp);
         }
         let kind = text(&record.kind).unwrap_or_default();
@@ -293,8 +311,8 @@ impl Summary {
                 "model_change" => {
                     result.model = format!(
                         "{}/{}",
-                        text(&record.provider).as_deref().unwrap_or("?"),
-                        text(&record.model_id).as_deref().unwrap_or("?")
+                        text(&record.provider).unwrap_or("?"),
+                        text(&record.model_id).unwrap_or("?")
                     );
                 }
                 "message" if result.title.is_empty() => {
@@ -322,8 +340,8 @@ impl Summary {
                         result.model = model.to_owned();
                     }
                     if result.title.is_empty()
-                        && text(&payload.kind).as_deref() == Some("message")
-                        && text(&payload.role).as_deref() == Some("user")
+                        && text(&payload.kind) == Some("message")
+                        && text(&payload.role) == Some("user")
                     {
                         result.title = user_title(&payload)?;
                     }
@@ -344,7 +362,7 @@ impl Summary {
 fn fallback(path: &Path, mtime: i64, query: &crate::search::Query<'_>) -> Option<Session> {
     let (records, _) = crate::scan::parse_file(path)?;
     let agent = adapters::detect(&records)?;
-    let session = adapters::summarize(agent, &path.to_string_lossy(), &records, mtime);
+    let session = summarize_records(agent, path, &records, mtime);
     let mut matches = crate::search::Matches::new(query);
     for record in &records {
         matches.text(&adapters::text(agent, record));

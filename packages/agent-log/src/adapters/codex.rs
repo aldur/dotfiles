@@ -14,9 +14,9 @@
 
 use serde_json::Value;
 
-use crate::model::{flatten, Block, Session, Turn};
+use crate::model::{flatten, Block, Turn};
 
-use super::{clock, content_text, message_blocks, parse_timestamp};
+use super::{clock, content_text, message_blocks};
 
 /// The type and the text of one payload. The result is None if the payload
 /// has no text.
@@ -62,63 +62,6 @@ pub(super) fn payload_parts(payload: &Value) -> Option<(String, String)> {
             Some(("tool result".to_string(), output))
         }
         _ => None,
-    }
-}
-
-pub fn summarize(path: &str, records: &[Value], mtime: i64) -> Session {
-    let mut last_activity = 0;
-    let mut cwd = String::new();
-    let mut model = String::new();
-    let mut first_user = String::new();
-    let mut id = String::new();
-
-    for record in records {
-        if let Some(stamp) = record.get("timestamp").and_then(Value::as_str) {
-            if let Some(secs) = parse_timestamp(stamp) {
-                last_activity = last_activity.max(secs);
-            }
-        }
-        let Some(payload) = record.get("payload") else {
-            continue;
-        };
-        // A session_meta record and a turn_context record can each give the
-        // working directory and the model. Use the first working directory and
-        // the last model.
-        if cwd.is_empty() {
-            if let Some(dir) = payload.get("cwd").and_then(Value::as_str) {
-                cwd = dir.to_string();
-            }
-        }
-        if id.is_empty() {
-            if let Some(session) = payload.get("id").and_then(Value::as_str) {
-                id = session.to_string();
-            }
-        }
-        if let Some(name) = payload.get("model").and_then(Value::as_str) {
-            model = name.to_string();
-        }
-        if first_user.is_empty()
-            && payload.get("type").and_then(Value::as_str) == Some("message")
-            && payload.get("role").and_then(Value::as_str) == Some("user")
-        {
-            first_user = super::user_title(&payload["content"]);
-        }
-    }
-
-    Session {
-        path: path.to_string(),
-        id,
-        agent: "codex",
-        cwd,
-        last_activity: if last_activity > 0 {
-            last_activity
-        } else {
-            mtime
-        },
-        model,
-        title: first_user,
-        excerpt: String::new(),
-        generated_title: String::new(),
     }
 }
 

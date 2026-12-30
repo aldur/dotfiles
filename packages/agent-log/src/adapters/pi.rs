@@ -10,8 +10,8 @@
 
 use serde_json::Value;
 
-use super::{clock, parse_timestamp};
-use crate::model::{flatten, Block, Session, Turn};
+use super::clock;
+use crate::model::{flatten, Block, Turn};
 
 pub fn blocks(message: &Value, no_tools: bool) -> Vec<Block> {
     let mut blocks = super::message_blocks(&message["content"], no_tools);
@@ -36,67 +36,6 @@ pub fn message_text(message: &Value, no_tools: bool) -> String {
         .map(|block| block.text)
         .collect::<Vec<_>>()
         .join("\n\n")
-}
-
-pub fn summarize(path: &str, records: &[Value], mtime: i64) -> Session {
-    let mut last_activity = 0;
-    let mut cwd = String::new();
-    let mut model = String::new();
-    let mut first_user = String::new();
-    let mut id = String::new();
-
-    for record in records {
-        if let Some(stamp) = record.get("timestamp").and_then(Value::as_str) {
-            if let Some(secs) = parse_timestamp(stamp) {
-                last_activity = last_activity.max(secs);
-            }
-        }
-        match record.get("type").and_then(Value::as_str) {
-            Some("session") => {
-                if let Some(dir) = record.get("cwd").and_then(Value::as_str) {
-                    cwd = dir.to_string();
-                }
-                if let Some(session) = record.get("id").and_then(Value::as_str) {
-                    id = session.to_string();
-                }
-            }
-            Some("model_change") => {
-                let provider = record
-                    .get("provider")
-                    .and_then(Value::as_str)
-                    .unwrap_or("?");
-                let id = record.get("modelId").and_then(Value::as_str).unwrap_or("?");
-                model = format!("{provider}/{id}");
-            }
-            Some("message") => {
-                let Some(message) = record.get("message") else {
-                    continue;
-                };
-                if first_user.is_empty()
-                    && message.get("role").and_then(Value::as_str) == Some("user")
-                {
-                    first_user = super::user_title(&message["content"]);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    Session {
-        path: path.to_string(),
-        id,
-        agent: "pi",
-        cwd,
-        last_activity: if last_activity > 0 {
-            last_activity
-        } else {
-            mtime
-        },
-        model,
-        title: first_user,
-        excerpt: String::new(),
-        generated_title: String::new(),
-    }
 }
 
 pub fn turns(records: &[Value], no_tools: bool) -> Vec<Turn> {

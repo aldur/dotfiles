@@ -79,6 +79,21 @@ class AgentLogTests(unittest.TestCase):
     def ids(self, *args, **kwargs):
         return [line.split("\t")[3] for line in self.run_log("--all", "--list", *args, **kwargs).splitlines() if line]
 
+    def test_summary_matches_full_parser(self):
+        extra = [
+            {"type": "assistant", "message": {"model": "claude-model"}},
+            {"type": "model_change", "provider": "test", "modelId": "pi-model"},
+            {"type": "turn_context", "payload": {"model": "codex-model"}},
+        ]
+        for path, record in zip(self.files, extra):
+            path.write_text(path.read_text() + json.dumps(record) + "\n")
+        expected = self.run_log("--list", "--show-model")
+        for model in ("claude-model", "test/pi-model", "codex-model"):
+            self.assertIn(model, expected)
+        for path in self.files:
+            path.write_text("42\n" + path.read_text())
+        self.assertEqual(self.run_log("--list", "--show-model"), expected)
+
     def test_last_activity_range(self):
         self.assertEqual(self.ids("--since", "2026-08-10 11:00",
                                   "--until", "2026-08-10 11:00"), ["pi"])

@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 
-use crate::model::{flatten, Block, Session, Turn};
+use crate::model::{flatten, Block, Turn};
 
 pub mod claude;
 pub mod codex;
@@ -238,43 +238,32 @@ impl Agent {
     }
 }
 
+pub const DETECTION_LIMIT: usize = 50;
+
 /// The agent that wrote these records. Each format identifies itself in its
 /// records. Thus examine only the first records, and do not use more time on a
 /// large transcript.
 pub fn detect(records: &[Value]) -> Option<Agent> {
-    for record in records.iter().take(50) {
-        // Codex puts each item in a payload and gives a type to the record.
-        if record.get("payload").is_some() {
-            if let Some(kind) = record.get("type").and_then(Value::as_str) {
-                if matches!(
-                    kind,
-                    "session_meta" | "response_item" | "turn_context" | "event_msg" | "compacted"
-                ) {
-                    return Some(Agent::Codex);
-                }
-            }
-        }
-        match record.get("type").and_then(Value::as_str) {
-            // pi puts the message in a `message` field and starts with a
-            // session record. Claude puts the role in the record.
-            Some("session") => return Some(Agent::Pi),
-            Some("message") if record.get("message").is_some() => return Some(Agent::Pi),
-            Some("user") | Some("assistant") | Some("ai-title") | Some("summary") => {
-                return Some(Agent::Claude)
-            }
-            _ => {}
-        }
-    }
-    None
+    records.iter().take(DETECTION_LIMIT).find_map(|record| {
+        detect_record(
+            record.get("type")?.as_str()?,
+            record.get("payload").is_some(),
+            record.get("message").is_some(),
+        )
+    })
 }
 
-/// Each adapter does two operations. It summarizes a file for the picker, and
-/// it divides the file into turns.
-pub fn summarize(agent: Agent, path: &str, records: &[Value], mtime: i64) -> Session {
-    match agent {
-        Agent::Claude => claude::summarize(path, records, mtime),
-        Agent::Pi => pi::summarize(path, records, mtime),
-        Agent::Codex => codex::summarize(path, records, mtime),
+pub fn detect_record(kind: &str, has_payload: bool, has_message: bool) -> Option<Agent> {
+    match kind {
+        "session_meta" | "response_item" | "turn_context" | "event_msg" | "compacted"
+            if has_payload =>
+        {
+            Some(Agent::Codex)
+        }
+        "session" => Some(Agent::Pi),
+        "message" if has_message => Some(Agent::Pi),
+        "user" | "assistant" | "ai-title" | "summary" => Some(Agent::Claude),
+        _ => None,
     }
 }
 

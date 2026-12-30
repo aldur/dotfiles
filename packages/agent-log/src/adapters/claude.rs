@@ -8,83 +8,14 @@
 
 use serde_json::Value;
 
-use super::{clock, is_empty_thinking, is_tool_block, message_text, parse_timestamp};
-use crate::model::{flatten, Session, Turn};
+use super::{clock, is_empty_thinking, is_tool_block, message_text};
+use crate::model::{flatten, Turn};
 
 fn is_turn(record: &Value) -> bool {
     matches!(
         record.get("type").and_then(Value::as_str),
         Some("user") | Some("assistant")
     )
-}
-
-fn file_stem(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default()
-}
-
-pub fn summarize(path: &str, records: &[Value], mtime: i64) -> Session {
-    let mut last_activity = 0;
-    let mut title = String::new();
-    let mut first_user = String::new();
-    let mut model = String::new();
-    let mut cwd = String::new();
-
-    for record in records {
-        if let Some(stamp) = record.get("timestamp").and_then(Value::as_str) {
-            if let Some(secs) = parse_timestamp(stamp) {
-                last_activity = last_activity.max(secs);
-            }
-        }
-        if cwd.is_empty() {
-            if let Some(dir) = record.get("cwd").and_then(Value::as_str) {
-                cwd = dir.to_string();
-            }
-        }
-        // A file can have more than one ai-title record. The last record
-        // has the current title.
-        if record.get("type").and_then(Value::as_str) == Some("ai-title") {
-            if let Some(text) = record.get("aiTitle").and_then(Value::as_str) {
-                title = text.to_string();
-            }
-        }
-        if !is_turn(record) {
-            continue;
-        }
-        let Some(message) = record.get("message") else {
-            continue;
-        };
-        if model.is_empty() {
-            if let Some(name) = message.get("model").and_then(Value::as_str) {
-                model = name.to_string();
-            }
-        }
-        if first_user.is_empty()
-            && record.get("type").and_then(Value::as_str) == Some("user")
-            && record["isMeta"] != true
-            && record["isCompactSummary"] != true
-        {
-            first_user = super::user_title(&message["content"]);
-        }
-    }
-
-    Session {
-        path: path.to_string(),
-        id: file_stem(path),
-        agent: "claude",
-        cwd,
-        last_activity: if last_activity > 0 {
-            last_activity
-        } else {
-            mtime
-        },
-        model,
-        title: first_user,
-        excerpt: String::new(),
-        generated_title: flatten(&title),
-    }
 }
 
 pub fn turns(records: &[Value], no_tools: bool) -> Vec<Turn> {

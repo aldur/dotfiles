@@ -165,7 +165,7 @@ fn conversation(path: &Path, no_tools: bool, expanded: Option<bool>) -> String {
     let Some(agent) = adapters::detect(&records) else {
         return format!("agent-log: {}: unrecognised format\n", path.display());
     };
-    let session = adapters::summarize(agent, &path.to_string_lossy(), &records, mtime);
+    let session = crate::metadata::summarize_records(agent, path, &records, mtime);
     let mut out = header_from(&session);
     for turn in adapters::turns(agent, &records, no_tools) {
         if let Some(record) = turn

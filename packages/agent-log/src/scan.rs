@@ -134,7 +134,7 @@ pub fn turn_record(path: &Path, key: usize) -> Option<(Agent, Value)> {
             return true;
         }
         count += 1;
-        if agent.is_none() && count <= 50 {
+        if agent.is_none() && count <= adapters::DETECTION_LIMIT {
             if let Ok(record) = serde_json::from_str::<Value>(line) {
                 agent = adapters::detect(&[record]);
             }
@@ -142,7 +142,7 @@ pub fn turn_record(path: &Path, key: usize) -> Option<(Agent, Value)> {
         if count == key {
             selected = serde_json::from_str(line).ok();
         }
-        selected.is_none() || agent.is_none() && count < 50
+        selected.is_none() || agent.is_none() && count < adapters::DETECTION_LIMIT
     })?;
     Some((agent?, selected?))
 }
