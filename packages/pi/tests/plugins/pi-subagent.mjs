@@ -226,6 +226,25 @@ try {
   }
 
   const tool = extensions[0].tools.get("subagent").definition;
+  const ui = await import(pathToFileURL(join(piRoot, "dist/modes/interactive/theme/theme.js")));
+  ui.initTheme("dark", false);
+  for (const mode of ["single", "chain", "parallel"]) {
+    const child = {
+      ...nested.details.results[0],
+      step: 1,
+      messages: [{ role: "assistant", content: [
+        { type: "toolCall", name: "bash", arguments: { command: "echo example" } },
+        { type: "text", text: "Worker output" },
+      ] }],
+    };
+    const result = { ...nested, details: { ...nested.details, mode, results: [child] } };
+    for (const expanded of [false, true]) {
+      const lines = tool.renderResult(result, { expanded }, ui.theme).render(100).join("\n");
+      assert.match(lines, /echo example/);
+      assert.match(lines, /Worker output/);
+    }
+  }
+
   for (const schema of [tool.parameters, tool.parameters.properties.tasks.items, tool.parameters.properties.chain.items]) {
     assert.equal(schema.properties.model.type, "string");
     assert.ok(!schema.required?.includes("model"));
