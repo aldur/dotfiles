@@ -4,6 +4,7 @@ from itertools import permutations
 import json
 import os
 from pathlib import Path
+import resource
 import runpy
 import signal
 import shutil
@@ -365,6 +366,21 @@ assert not subprocess.check_output([GIT, '-C', 'deps/nested', 'status', '--porce
     (empty / ".git").unlink()
 
     launcher = runpy.run_path("@launcher@")
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (64, limits[1]))
+        with tempfile.TemporaryDirectory(dir=base) as store:
+            paths = [Path(store) / str(i) for i in range(80)]
+            for path in paths:
+                path.touch()
+            before = len(os.listdir("/proc/self/fd"))
+            with launcher["pin_store_paths"](iter(paths)):
+                assert len(os.listdir("/proc/self/fd")) == before + len(paths)
+            assert len(os.listdir("/proc/self/fd")) == before
+            assert resource.getrlimit(resource.RLIMIT_NOFILE) == (64, limits[1])
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+
     for kind, name in launcher["AUTH"].items():
         for order in permutations(range(4)):
             with tempfile.TemporaryDirectory(dir=base) as temporary_home:

@@ -845,7 +845,15 @@ class Policy:
 def pin_store_paths(paths):
     # Nix scans /proc/*/fd for roots. Only the supervisor keeps these
     # descriptors. The kernel also closes them on SIGKILL.
+    paths = list(paths)
     roots = {}
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    # Reserve descriptors for the GC socket and service startup.
+    needed = len(os.listdir("/proc/self/fd")) + len(paths) + 32
+    limit = needed if hard == resource.RLIM_INFINITY else min(needed, hard)
+    raised = soft != resource.RLIM_INFINITY and soft < limit
+    if raised:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
     try:
         for path in paths:
             roots[path] = os.open(path, os.O_PATH | os.O_NOFOLLOW)
@@ -872,6 +880,8 @@ def pin_store_paths(paths):
     finally:
         for fd in roots.values():
             os.close(fd)
+        if raised:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
 
 def serve_browser():
