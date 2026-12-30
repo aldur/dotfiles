@@ -15,28 +15,9 @@ let sandboxOptions = import ./options.nix { inherit lib pkgs; }; in
 }:
 let
   overrideUntilUpgrade = import ../../../utils/override-until-upgrade.nix;
-  sydbox = overrideUntilUpgrade {
-    package = pkgs.sydbox;
-    version = "3.60.0";
-    note = "Review the lookup fixtures and the builder checks. Run agent-sandbox.";
-    replacement = pkgs.sydbox.overrideAttrs (old: {
-      # Use tmpfs for deep paths on OverlayFS and non-UTF-8 names on normalized ZFS.
-      patches = (old.patches or [ ]) ++ [ ./sydbox-lookup.patch ];
-      preCheck = (old.preCheck or "") + ''
-        # These route tests require an IPv6 stack in the build namespace.
-        if [[ ! -e /proc/net/if_inet6 ]]; then
-          checkFlagsArray+=(--skip=fd::tests::test_route_src_{3,6,9})
-        fi
-        # The test writes 10001 bytes to a pipe before it starts the reader.
-        if (( $(${pkgs.python3}/bin/python3 -c 'import fcntl, os; print(fcntl.fcntl(os.pipe()[0], fcntl.F_GETPIPE_SZ))') < 10001 )); then
-          checkFlagsArray+=(--skip=mask::tests::test_proc_pid_status_18)
-        fi
-      '';
-    });
-  };
   # Exclude the Syd test programs and utilities from the runtime closure.
   syd = pkgs.runCommandLocal "agent-sandbox-syd" { } ''
-    install -Dm755 ${sydbox}/bin/syd "$out/bin/syd"
+    install -Dm755 ${pkgs.sydbox}/bin/syd "$out/bin/syd"
   '';
   passt = overrideUntilUpgrade {
     package = pkgs.passt;

@@ -35,7 +35,7 @@ pkgs.runCommand "gh-token-check"
   ''
     gh-token --help > /dev/null
     fish --no-config --no-execute "$GHS_FUNCTION"
-    export PYTHONPATH=${./.}
-    python3 ${./test_gh_token.py} -v
+    cp ${./gh_token.py} gh_token.py
+    PYTHONPATH=$PWD python3 ${./test_gh_token.py} -v
     touch "$out"
   ''

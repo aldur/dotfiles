@@ -212,18 +212,36 @@ def pi_session(launcher):
     (extensions / "probe.ts").write_text("""
 import { appendFileSync } from "node:fs"
 export default function(pi) {
-  pi.on("session_start", () => { appendFileSync("extension.log", "started ") })
+  pi.on("session_start", () => {
+    try {
+      appendFileSync(".pi/models.json", " ")
+      throw Error("Project models are writable")
+    } catch (error) {
+      if (!["EACCES", "EROFS", "EPERM"].includes(error.code)) throw error
+    }
+    appendFileSync("extension.log", "started ")
+  })
 }
 """)
     with server(tls=False) as httpd:
-        (state / "models.json").write_text(json.dumps({"providers": {"fixture": {
+        provider = {
             "baseUrl": f"http://127.0.0.1:{httpd.server_port}", "api": "anthropic-messages",
-            "apiKey": "fixture", "models": [{"id": "test-model", "name": "Test"}]}}}))
-        (state / "settings.json").write_text('{"defaultProvider":"fixture","defaultModel":"test-model"}')
-        command = [launcher, "--", "--offline", "-p"]
+            "apiKey": "fixture", "models": [{"id": "test-model", "name": "Test"}],
+        }
+        (state / "models.json").write_text(json.dumps({"providers": {"global-fixture": provider}}))
+        models = Path(".pi/models.json")
+        models.parent.mkdir()
+        models.write_text(json.dumps({"providers": {"project-fixture": provider}}))
+        command = [launcher, "--", "--offline"]
+        for flag in ("--no-approve", "--approve"):
+            result = run([*command, flag, "--list-models", "test-model"])
+            assert result.returncode == 0 and "global-fixture" in result.stdout, result
+            assert ("project-fixture" in result.stdout) == (flag == "--approve"), result
+        command += ["--approve", "--model", "project-fixture/test-model", "-p"]
         result = run([*command, PROMPT])
         assert result.returncode == 0 and ANSWER in result.stdout, (result.stdout, result.stderr)
         assert "Project instruction marker." in json.dumps(httpd.requests), "missing Pi instructions"
+        models.write_text(models.read_text() + "\n")
         resume(httpd, [*command, "--continue"], "/v1/messages")
         assert Path("extension.log").read_text().split() == ["started", "started"]
 

@@ -76,7 +76,8 @@ stdenvNoCC.mkDerivation {
   nativeCheckInputs = [ python3 ];
   checkPhase = ''
     runHook preCheck
-    PYTHONPATH=${./.} python ${../tests/models-catalog/test_unpack.py}
+    cp ${./unpack.py} unpack.py
+    PYTHONPATH=$PWD python ${../tests/models-catalog/test_unpack.py}
     bun ${../tests/models-catalog/check.mjs}
     runHook postCheck
   '';

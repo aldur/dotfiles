@@ -20,8 +20,8 @@ writeArgcApplication {
   ];
   meta.description = "Run the `updatePins` bump legs of the flake in the current directory";
   passthru.tests.cooldown = runCommand "update-pins-cooldown-test" { } ''
-    cd ${./.}
-    ${python3.interpreter} test_cooldown.py
+    cp ${./cooldown.py} cooldown.py
+    PYTHONPATH=$PWD ${python3.interpreter} ${./test_cooldown.py}
     touch $out
   '';
 }

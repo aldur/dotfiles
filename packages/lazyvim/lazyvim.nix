@@ -5,7 +5,16 @@
 }:
 let
   inherit (inputs.nixCats) utils;
-  luaPath = ./.;
+  luaPath = pkgs.lib.fileset.toSource {
+    root = ./.;
+    fileset = pkgs.lib.fileset.unions [
+      ./init.lua
+      ./after
+      ./lsp
+      ./lua
+      ./snippets
+    ];
+  };
 
   pinnedPlugins = pkgs.callPackage ./plugins { inherit pkgsUnstable; };
 

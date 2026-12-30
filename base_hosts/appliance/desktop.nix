@@ -8,20 +8,24 @@
   imports = [ ./qemu.nix ];
 
   nixpkgs.overlays = [
-    (_final: prev: {
-      # XFCE requires the XApp schemas for appearance settings, but not libxapp.
-      xfce4-settings = prev.xfce4-settings.override {
-        xapp =
-          prev.runCommand "xapp-schemas-${prev.xapp.version}"
-            {
-              disallowedReferences = [ prev.xapp ];
-            }
-            ''
-              mkdir -p $out/share
-              cp -r ${prev.xapp}/share/gsettings-schemas $out/share/
-            '';
-      };
-    })
+    (_final: prev:
+      let
+        runtime = import ../../overlays/runtime-libraries.nix { pkgs = prev; };
+        # Keep the name length for the binary path replacement.
+        schemas = prev.runCommand prev.xapp.name { disallowedReferences = [ prev.xapp ]; } ''
+          mkdir -p $out/share
+          cp -r ${prev.xapp}/share/gsettings-schemas $out/share/
+        '';
+      in
+      {
+        xfce4-settings = runtime.repoint prev.xfce4-settings [
+          {
+            oldDependency = prev.xapp;
+            newDependency = schemas;
+          }
+        ];
+      }
+    )
   ];
 
   environment = {

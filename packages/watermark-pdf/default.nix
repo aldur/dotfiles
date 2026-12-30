@@ -8,7 +8,8 @@ python3.pkgs.buildPythonApplication {
   version = "0.1.0";
   format = "other";
 
-  src = ./.;
+  src = ./watermark-pdf.py;
+  dontUnpack = true;
 
   propagatedBuildInputs = with python3.pkgs; [
     pypdf
@@ -21,7 +22,7 @@ python3.pkgs.buildPythonApplication {
     runHook preInstall
 
     mkdir -p $out/bin
-    cp watermark-pdf.py $out/bin/watermark-pdf
+    cp "$src" $out/bin/watermark-pdf
     chmod +x $out/bin/watermark-pdf
 
     runHook postInstall

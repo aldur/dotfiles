@@ -50,11 +50,14 @@ with pkgs.vimPlugins;
     trouble-nvim
     which-key-nvim
     # snacks ships its test suite — 18M of fixtures beside 1.3M of lua.
-    (snacks-nvim.overrideAttrs (old: {
-      postInstall = (old.postInstall or "") + ''
-        rm -rf $out/tests
-      '';
-    }))
+    (pkgs.runCommand snacks-nvim.name {
+      inherit (snacks-nvim) meta passthru pname version;
+      disallowedReferences = [ snacks-nvim ];
+    } ''
+      cp -r ${snacks-nvim} "$out"
+      chmod -R u+w "$out"
+      rm -rf "$out/tests"
+    '')
     dial-nvim
 
     nvim-treesitter-textobjects

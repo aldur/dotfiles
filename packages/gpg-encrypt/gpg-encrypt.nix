@@ -11,10 +11,7 @@ stdenv.mkDerivation (finalAttrs: {
   pname = "gpg-encrypt";
   version = "0.2.0";
 
-  src = builtins.path {
-    path = ./.;
-    name = "gpg-encrypt";
-  };
+  src = ./gpg-encrypt.sh;
 
   nativeBuildInputs = [ makeWrapper ];
 
@@ -24,7 +21,7 @@ stdenv.mkDerivation (finalAttrs: {
     runHook preInstall
 
     mkdir -p $out/bin
-    cp ${finalAttrs.src}/gpg-encrypt.sh $out/bin/gpg-encrypt
+    cp "$src" $out/bin/gpg-encrypt
     chmod +x $out/bin/gpg-encrypt
 
     runHook postInstall
