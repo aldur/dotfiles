@@ -84,13 +84,13 @@ let
     client = pkgsUnstable.codex;
     describe = "Run codex in the sandbox, with no approvals and no native sandbox";
     inherit sandbox;
-    session = "${lib.getExe tomlPython} -I ${./merge-codex-config.py} --yolo ${../agent-sandbox/launch.py}";
-    text = ''
-      if [ "''${#sandbox[@]}" -eq 0 ] && [ "''${1-}" = update ]; then
-        cd "$HOME"
-        exec "''${launch[@]}" codex "$@"
-      fi
-    '';
+    update = ./update.nix;
+    hostUpdate = [ "codex" ];
+    session = {
+      python = tomlPython;
+      main = ./session.py;
+      files."codex_config.py" = ./merge-codex-config.py;
+    };
   };
 in
 {

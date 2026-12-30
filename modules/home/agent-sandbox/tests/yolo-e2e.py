@@ -270,94 +270,7 @@ assert os.statvfs(Path.home() / skills).f_flag & os.ST_RDONLY
 
 def check_wrappers(config, group):
     probe = WORK / 'probe'
-    executable(probe, '''import json, os, socket, sys, tomllib
-from pathlib import Path
-profile_config = None
-profile_name = None
-if sys.argv[1:2] == ['--profile']:
-    profile_name = sys.argv[2]
-    profile_config = tomllib.loads((Path.home() / '.codex' / (profile_name + '.config.toml')).read_text())
-    del sys.argv[1:3]
-if sys.argv[1:] == ['--version']:
-    print('fixture-1')
-    raise SystemExit(0)
-if sys.argv[1:] == ['--help']:
-    print('fixture client' if Path('/home/tester/Work/legacy-client').exists() else '--no-daemon')
-    raise SystemExit(0)
-record = {'argv': sys.argv[1:], 'env': dict(os.environ), 'cwd': os.getcwd(),
-          'profile_config': profile_config, 'profile_name': profile_name,
-          'host_visible': Path.home().joinpath('host-only').exists(),
-          'kvm_visible': Path('/dev/kvm').is_char_device(),
-          'tun_visible': Path('/dev/net/tun').is_char_device(),
-          'docker_visible': Path(os.environ['XDG_RUNTIME_DIR']).joinpath('docker.sock').is_socket(),
-          'journal_visible': Path('/var/log/journal/marker').exists(),
-          'codex_state': Path.home().joinpath('.codex/auth.json').exists()}
-state = Path(os.environ.get('CLAUDE_CONFIG_DIR', Path.home())) / '.claude.json'
-if Path(sys.argv[0]).name == 'claude' and state.exists():
-    record['trusted'] = json.loads(state.read_text()).get('projects', {}).get(os.getcwd(), {}).get('hasTrustDialogAccepted')
-instructions = Path.home() / ('.codex/AGENTS.md' if Path(sys.argv[0]).name == 'codex' else '.claude/CLAUDE.md')
-record['instructions'] = instructions.read_text() if instructions.exists() else None
-try:
-    with instructions.open('r+'):
-        pass
-    record['instructions_writable'] = True
-except OSError:
-    record['instructions_writable'] = False
-if 'check-login' in sys.argv:
-    login = state.parent / '.credentials.json'
-    assert json.loads(login.read_text())['claudeAiOauth']['accessToken'] == 'next'
-if 'review' in sys.argv:
-    import subprocess
-    assert record['codex_state'] and not record['host_visible']
-    assert json.loads((state.parent / '.credentials.json').read_text()) == {'token': 'claude'}
-    assert not (Path.home() / '.pi/agent').exists()
-    expected = b'updated-claude' if 'updated' in sys.argv else b'fixture-1'
-    assert subprocess.check_output(['claude', '--version']).strip() == expected
-if 'probe-devices' in sys.argv:
-    for device in ('/dev/kvm', '/dev/vhost-vsock', '/dev/dri/renderD128'):
-        fd = os.open(device, os.O_RDWR)
-        os.write(fd, b'fixture')
-        os.close(fd)
-if 'probe-tun' in sys.argv:
-    fd = os.open('/dev/net/tun', os.O_RDWR)
-    os.write(fd, b'fixture')
-    os.close(fd)
-if 'probe-docker' in sys.argv:
-    with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(3)
-        client.connect(os.environ['DOCKER_HOST'].removeprefix('unix://'))
-if 'probe-grants' in sys.argv:
-    record['grants'] = {}
-    for name in ('Reference notes', 'Extra reference', 'Shared code', 'Extra output', 'Other workspace/.git'):
-        marker = Path.home() / name / 'marker'
-        readable = marker.read_text().startswith('fixture')
-        try:
-            with marker.open('a') as stream:
-                stream.write('written')
-            writable = True
-        except OSError:
-            writable = False
-        record['grants'][name] = [readable, writable]
-with Path('/home/tester/Work/calls.jsonl').open('a') as stream:
-    stream.write(json.dumps(record) + '\\n')
-if '-p' in sys.argv:
-    login = Path(os.environ.get('CLAUDE_SECURESTORAGE_CONFIG_DIR', state.parent)) / '.credentials.json'
-    if login.is_file() and 'claudeAiOauth' in json.loads(login.read_text()):
-        import time
-        time.sleep(0.5)
-        replacement = login.with_suffix('.tmp')
-        replacement.write_text(json.dumps({'claudeAiOauth': {'accessToken': 'next', 'refreshToken': 'rotated',
-                                                             'expiresAt': int(time.time() + 3600) * 1000}}))
-        replacement.replace(login)
-    if Path('fail-refresh').exists():
-        raise SystemExit(1)
-    state.write_text(json.dumps({**json.loads(state.read_text()), 'modelCache': 'fresh'}))
-    raise SystemExit(0)
-if 'check-refresh' in sys.argv:
-    assert json.loads(state.read_text()).get('modelCache') == 'fresh', 'missing model cache'
-print(json.dumps(record))
-raise SystemExit(23 if 'exit-23' in sys.argv else 0)
-''', config['python'])
+    executable(probe, Path(config['probe']).read_text(), config['python'])
     for kind in FLAGS:
         link(BIN / kind, probe)
     env = dict(os.environ, EDITOR='fixture-editor --wait', VISUAL='fixture-visual -f',
@@ -376,29 +289,7 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
 
     if group == 'refresh':
         check_refresh(config, invoke, env, stamp)
-        login = HOME / '.claude/.credentials.json'
-        login.write_text('{"claudeAiOauth":{"refreshToken":"fixture","expiresAt":1}}')
-        launcher = config['cases']['all']['launchers']['claude']
-        calls.unlink(missing_ok=True)
-        with closing(Terminal([launcher, 'check-login'], env)) as terminal:
-            terminal.until(lambda: calls.exists() and '-p' in calls.read_text(),
-                           'Claude did not start the refresh')
-            terminal.hangup()
-        saved = login.parent / '.agent-sandbox-auth.json'
-        assert json.loads(saved.read_text())['auth']['claudeAiOauth']['refreshToken'] == 'rotated'
-        run([launcher, 'check-login'])
-        assert sum('-p' in json.loads(line)['argv'] for line in calls.read_text().splitlines()) == 1
-        print('passed: Claude saves the refresh on terminal hangup', flush=True)
-
-        login.write_text('{"claudeAiOauth":{"refreshToken":"second","expiresAt":1}}')
-        calls.unlink()
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(lambda _: run([launcher, 'check-login']), range(2)))
-        run([launcher, 'check-login'])
-        records = [json.loads(line) for line in calls.read_text().splitlines()]
-        assert sum('-p' in record['argv'] for record in records) == 1
-        assert 'second' in login.read_text()
-        print('passed: Claude shares one startup refresh', flush=True)
+        check_claude_login(config, env, calls)
         return
     check_update(config, group)
 
@@ -544,31 +435,57 @@ raise SystemExit(23 if 'exit-23' in sys.argv else 0)
             invoke(launcher, ['exit-23'], code=23)
             print(f'passed: {kind}-yolo arguments, environment, exit status, sandbox={case["sandbox"]}', flush=True)
 
-    if group != 'codex':
-        return
+    if group == 'codex':
+        check_codex(config, invoke, env, calls)
 
+
+def check_claude_login(config, env, calls):
+    login = HOME / '.claude/.credentials.json'
+    login.write_text('{"claudeAiOauth":{"refreshToken":"fixture","expiresAt":1}}')
+    launcher = config['cases']['all']['launchers']['claude']
+    calls.unlink(missing_ok=True)
+    with closing(Terminal([launcher, 'check-login'], env)) as terminal:
+        terminal.until(lambda: calls.exists() and '-p' in calls.read_text(),
+                       'Claude did not start the refresh')
+        terminal.hangup()
+    saved = login.parent / '.agent-sandbox-auth.json'
+    assert json.loads(saved.read_text())['auth']['claudeAiOauth']['refreshToken'] == 'rotated'
+    run([launcher, 'check-login'])
+    assert sum('-p' in json.loads(line)['argv'] for line in calls.read_text().splitlines()) == 1
+    print('passed: Claude saves the refresh on terminal hangup', flush=True)
+
+    login.write_text('{"claudeAiOauth":{"refreshToken":"second","expiresAt":1}}')
+    calls.unlink()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda _: run([launcher, 'check-login']), range(2)))
+    run([launcher, 'check-login'])
+    records = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert sum('-p' in record['argv'] for record in records) == 1
+    assert 'second' in login.read_text()
+    print('passed: Claude shares one startup refresh', flush=True)
+
+
+def check_codex(config, invoke, env, calls):
     launcher = config['cases']['all']['launchers']['codex']
-    # Count client invocations instead of timing a shared CI runner.
+    # The token can expire while the sandbox starts. Let Codex check it.
     import base64
-    from datetime import UTC, datetime, timedelta
+    payload = json.dumps({'exp': int(time.time()) + 3600}).encode()
+    token = 'e30.' + base64.urlsafe_b64encode(payload).decode().rstrip('=') + '.eA'
+    oauth = {'last_refresh': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+             'tokens': {'access_token': token, 'refresh_token': 'fixture'}}
     login = HOME / '.codex/auth.json'
     previous = login.read_bytes()
     try:
-        for expiry, days_old, expected in ((3600, 0, 0), (60, 0, 2), (3600, 2, 2), (None, 0, 2)):
-            refreshed = datetime.now(UTC) - timedelta(days=days_old)
-            token = 'opaque'
-            if expiry:
-                payload = json.dumps({'exp': int(time.time()) + expiry}).encode()
-                token = 'e30.' + base64.urlsafe_b64encode(payload).decode().rstrip('=') + '.eA'
-            login.write_text(json.dumps({'last_refresh': refreshed.isoformat(),
-                                         'tokens': {'access_token': token}}))
+        for auth, expected in (({'OPENAI_API_KEY': 'fixture'}, 0), (oauth, 2)):
+            login.write_text(json.dumps(auth))
             calls.unlink(missing_ok=True)
-            with closing(Terminal([launcher, 'resume'], env)) as terminal:
+            args = ['check-startup'] if expected else ['resume']
+            with closing(Terminal([launcher, *args], env)) as terminal:
                 terminal.until(lambda: terminal.proc.poll() is not None, 'Codex startup stalled')
                 assert terminal.proc.returncode == 0, terminal.text()
             records = [json.loads(line)['argv'] for line in calls.read_text().splitlines()]
             assert sum('--print-startup-config' in args for args in records) == expected, records
-            assert records[-1][-1] == 'resume', records
+            assert records[-1][-1] == args[-1], records
     finally:
         login.write_bytes(previous)
     (HOME / '.claude/.credentials.json').write_text('{"token":"claude"}')
@@ -1039,7 +956,8 @@ def codex_refresh(launcher, interrupt, *args):
 
     auth = HOME / '.codex/auth.json'
     previous = auth.read_bytes()
-    auth.write_text(json.dumps(dict(auth_mode='chatgpt', last_refresh='2020-01-01T00:00:00Z',
+    refreshed = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+    auth.write_text(json.dumps(dict(auth_mode='chatgpt', last_refresh=refreshed,
                                     tokens=dict(tokens(1, interrupt), account_id='fixture'))))
     try:
         with ThreadingHTTPServer(('127.0.0.1', 0), Refresh) as server:
@@ -1057,7 +975,10 @@ def codex_refresh(launcher, interrupt, *args):
                             assert probe.proc.returncode == 0 and not requests, (probe.text(), requests)
                         finally:
                             probe.close()
-                terminal = Terminal([*prefix, *args], env)
+                launch = [*prefix, *args]
+                if interrupt == 'redirect':
+                    launch = ['/bin/bash', '-c', 'exec "$@" </dev/null', 'fixture', *launch]
+                terminal = Terminal(launch, env)
                 try:
                     terminal.until(started.is_set, 'Codex did not refresh on startup')
                     if interrupt in ('hangup', 'retry'):
@@ -1114,6 +1035,7 @@ result.with_suffix('.tmp').replace(result)
         print(f'testing real {kind}-yolo: {version}', flush=True)
         if kind == 'codex':
             codex_refresh(launcher, 'Ctrl-C')
+            codex_refresh(launcher, 'redirect', 'app-server', '--print-startup-config')
             codex_refresh(launcher, 'stall')
             codex_refresh(launcher, 'hangup', 'features', 'list')
             codex_refresh(launcher, 'retry')

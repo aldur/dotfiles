@@ -39,72 +39,12 @@ let
 
   needsPathPrefix = config.programs.aldur.claude-code.preferLocalInstallation;
   # Trust and model refresh must use the same private .claude.json as the client.
-  claudeSession = pkgs.writeShellScript "claude-session" ''
+  claudeSession = pkgs.writeShellScript "claude-session" (''
     set -euo pipefail
-    online=$1 refresh=$2 mode=$3
-    shift 3
-    profile=.claude.json
-    if [ "$mode" != host ]; then
-      profile=.claude/.claude.json
-      export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
-      export CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1
-      if [ "$mode" != checked ]; then
-        case "''${1-}" in
-          auth | --version | -v | --help | -h) ;;
-          *) CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ${pkgs.python3}/bin/python3 -I ${../agent-sandbox/launch.py} --check-login claude ;;
-        esac
-        if [ "$mode" = check ]; then exit 0; fi
-      fi
-    fi
-    refresh_stamp=""
-    max_age=$((7 * 24 * 3600))
-
-    refresh_due() {
-      if [ "$mode" != host ]; then
-        [ "$refresh" -eq 1 ]
-        return
-      fi
-      local version now stamp_data last_version="" last_at=""
-      version=$(cd "$HOME" && claude --version 2>/dev/null | cut -d' ' -f1) || return 1
-      [ -n "$version" ] || return 1
-      now=$(date +%s)
-      if [ "$refresh" -eq 0 ]; then
-        stamp_data=$(${claudeState} read .claude/yolo-refresh) || exit 1
-        read -r last_version last_at <<< "$stamp_data" || true
-        # Bash arithmetic evaluates expressions. Accept only decimal timestamps.
-        if [[ "$last_version" = "$version" && "$last_at" =~ ^[0-9]{1,10}$ ]]; then
-          last_at=$((10#$last_at))
-          (( last_at <= now && now - last_at < max_age )) && return 1
-        fi
-      fi
-      refresh_stamp="$version $now"
-    }
-
-    # The refresh skips project hooks and MCP servers: it only needs the
-    # startup fetch.
-    if [ "$online" -eq 0 ] && refresh_due; then
-      echo "claude-yolo: refreshing the model list" >&2
-      if env -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC \
-        DISABLE_AUTOUPDATER=1 ${pkgs.coreutils}/bin/timeout 15 claude \
-        -p /model --strict-mcp-config --settings '{"disableAllHooks":true}' >/dev/null 2>&1; then
-        if [ -n "$refresh_stamp" ]; then
-          printf '%s\n' "$refresh_stamp" | ${claudeState} write .claude/yolo-refresh
-        fi
-      else
-        echo "claude-yolo: model list refresh failed, using the cached list" >&2
-      fi
-    fi
-
-    ${claudeState} --skip-empty update "$profile" ${lib.getExe pkgs.jq} --arg cwd "$PWD" \
-      '.projects[$cwd].hasTrustDialogAccepted = true'
-    export IS_SANDBOX=1 CLAUBBIT=1
-    if [ "$online" -eq 1 ]; then
-      unset CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
-    else
-      export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-    fi
-    exec claude --dangerously-skip-permissions "$@"
-  '';
+    state=(${claudeState})
+    timeout=${pkgs.coreutils}/bin/timeout
+    jq=${lib.getExe pkgs.jq}
+  '' + builtins.readFile ./session.sh);
 
   claude-yolo = import ../yolo-script.nix {
     inherit pkgs;
@@ -119,14 +59,16 @@ let
       online = "Keep the sandbox, but let nonessential traffic through (Remote Control works)";
     };
     runtimeInputs = [ pkgs.coreutils ];
-    session = ''${claudeSession} "''${argc_online:-0}" "''${argc_refresh:-0}"'';
-    text = ''
-      ${lib.optionalString needsPathPrefix ''export PATH="$HOME/.local/bin:$PATH"''}
-      if [ "''${#sandbox[@]}" -eq 0 ] && [ "''${1-}" = update ]; then
-        cd "$HOME"
-        exec "''${launch[@]}" env -u DISABLE_AUTOUPDATER -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC claude "$@"
-      fi
-    '';
+    update = ./update.nix;
+    preferLocal = needsPathPrefix;
+    hostUpdate = [
+      "env" "-u" "DISABLE_AUTOUPDATER" "-u" "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" "claude"
+    ];
+    session = {
+      python = pkgs.python3;
+      main = ./session.py;
+      args = ''${claudeSession} "''${argc_online:-0}" "''${argc_refresh:-0}"'';
+    };
   };
 
   claudeSettings = jsonFormat.generate "claude-code-settings.json" cfg.writableSettings;

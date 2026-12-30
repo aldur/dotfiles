@@ -213,61 +213,6 @@ def replace_auth(path, data):
         Path(out.name).replace(path)
 
 
-def login_current(agent, data):
-    import base64
-    from datetime import datetime
-    import time
-
-    auth = json.loads(data or b"{}")
-    now = time.time()
-    if agent == "claude":
-        oauth = auth.get("claudeAiOauth") or {}
-        return not oauth.get("refreshToken") or (oauth.get("expiresAt") or 0) > (now + 300) * 1000
-
-    tokens = auth.get("tokens")
-    if not tokens:
-        return True
-    # Expiry is a scheduling hint only. Codex still authenticates the request.
-    try:
-        refreshed = datetime.fromisoformat(auth["last_refresh"])
-        if refreshed.tzinfo is None or not 0 <= now - refreshed.timestamp() < 86400:
-            return False
-        _, payload, _ = tokens["access_token"].split(".")
-        expiry = json.loads(base64.urlsafe_b64decode(payload + "==="))["exp"]
-        return isinstance(expiry, int) and expiry > now + 300
-    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
-        return False
-
-
-def check_login(agent, *, checks=1):
-    import time
-
-    home = Path.home() / f".{agent}"
-    live = home / ".login"
-    name = AUTH[agent]
-    shared = live / name
-    if not shared.is_file():
-        return
-    with (live / "startup.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if login_current(agent, read_auth(shared)):
-            return
-        if agent == "codex":
-            command = ["codex", "--no-daemon", "app-server", "--print-startup-config"]
-        else:
-            command = ["claude", "-p", "/model", "--strict-mcp-config", "--settings", '{"disableAllHooks":true}']
-
-        # Limit the wait while other sessions need the same login.
-        deadline = time.monotonic() + 30
-        for _ in range(checks):
-            try:
-                subprocess.run(command, cwd=Path.home(), stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=deadline - time.monotonic())
-            except subprocess.TimeoutExpired:
-                raise TimeoutError(f"{agent} login check timed out after 30 seconds") from None
-
-
 def retire_login(live):
     # Rename first. An interrupted cleanup must not look like a logout.
     with tempfile.TemporaryDirectory(dir=live.parent) as temporary:
@@ -374,21 +319,6 @@ def login_source(host, kind, *, discard_stale=False):
         (host / ".agent-sandbox-auth.json").unlink()
         previous = None
     return login, origin, previous, seed
-
-
-def current_session(kind):
-    host = Path.home() / AGENT_STATE[kind][0]
-    if not host.exists():
-        return True
-    if os.statvfs(host).f_flag & os.ST_RDONLY:
-        host = host / ".sandbox-auth"
-    _, origin, _, seed = login_source(host, kind)
-    live = host / ".sandbox-logins" / origin
-    if live.exists():
-        seed = read_auth(live / AUTH[kind])
-        if seed is None:
-            return False
-    return login_current(kind, seed)
 
 
 def credentials(host, private, kind, resources, registry):
@@ -1089,12 +1019,19 @@ def main(resources):
     resources.callback(policy.close)
     process = None
     stopping = False
+    startup = None
 
     def interrupted(signum, _frame):
         nonlocal stopping
         # A terminal hangup and the parent death signal can arrive separately.
         if stopping:
             return
+        if startup is not None and signum != signal.SIGTERM:
+            try:
+                fcntl.flock(startup, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # The session received the same terminal signal. Let it finish startup.
+                return
         stopping = True
         if process is not None and process.poll() is None:
             process.send_signal(signum)
@@ -1297,21 +1234,34 @@ def main(resources):
                 paths.add(str(BROWSER))
             resources.enter_context(pin_store_paths(path for path in paths if os.path.lexists(path)))
         process = subprocess.Popen(mounts + protections + hides + child, env={}, pass_fds=fds)
+        terminal = {signal.SIGHUP, signal.SIGINT}
+        if terminal <= signal.pthread_sigmask(signal.SIG_BLOCK, set()):
+            # The private /tmp mount identifies this session across PID namespaces.
+            startup = os.open(scratch / "tmp", os.O_DIRECTORY)
+            resources.callback(os.close, startup)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, terminal)
         # Start each service on the first connection. The socket queues the request.
         if options.store_shell:
             services[listener.fileno()] = lambda: start_daemon(
                 resources, options, mounts, root, system, policy.build_store, listener)
-        if services:
+        # A terminal close can send SIGHUP to the session leader alone.
+        tty = startup is not None and os.isatty(0)
+        if services or tty:
             poll = select.poll()
+            if tty:
+                poll.register(0, select.POLLHUP)
             for fd in services:
                 poll.register(fd, select.POLLIN)
             pidfd = os.pidfd_open(process.pid)
             try:
                 poll.register(pidfd, select.POLLIN)
-                while services:
+                while services or tty:
                     ready = dict(poll.poll())
                     if pidfd in ready:
                         break
+                    if 0 in ready:
+                        fcntl.flock(startup, fcntl.LOCK_EX)
+                        interrupted(signal.SIGHUP, None)
                     for fd in ready:
                         poll.unregister(fd)
                         services.pop(fd)()
@@ -1341,11 +1291,6 @@ if __name__ == "__main__":
             sys.exit(0)
         if sys.argv[1:] == ["--serve-browser"]:
             sys.exit(serve_browser())
-        if sys.argv[1:2] == ["--login-current"]:
-            sys.exit(0 if current_session(sys.argv[2]) else 1)
-        if sys.argv[1:2] == ["--check-login"]:
-            check_login(sys.argv[2])
-            sys.exit(0)
         with ExitStack() as resources:
             result = main(resources)
         sys.exit(result)

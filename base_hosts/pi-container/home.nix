@@ -38,9 +38,6 @@ let
     agent = "pi";
     describe = "Run Pi in the sandbox with read-only Git metadata";
     sandbox = true;
-    text = ''
-      exec "''${launch[@]}" "''${sandbox[@]}" pi "$@"
-    '';
   };
 in
 {

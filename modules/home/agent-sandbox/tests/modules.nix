@@ -132,6 +132,7 @@ let
           claude = homes.all.programs.aldur.claude-code.managedHome;
           pi = homes.all.programs.pi.managedHome;
         };
+        probe = "${./yolo-probe.py}";
         instructions = ../../agents/AGENTS.md;
         native = {
           codex = lib.getExe all.launchers.codex.client;
