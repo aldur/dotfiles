@@ -364,6 +364,9 @@ if [ "$argc_no_syd" = 0 ]; then
   if [ "$allow_journal" = 1 ] || [ "$argc_journal" = 1 ]; then
     syd_args+=(-mtrace/allow_unsafe_machine_id:1)
   fi
+  if [ "$argc_vsock" = 1 ]; then
+    syd_args+=(-mtrace/allow_unsupp_socket:1)
+  fi
   set -- "$sandbox_syd" -poff --sandbox-filters "${syd_args[@]}" -mlock:on -- "$@"
 else
   printf '%s\n' 'agent-sandbox: WARNING: --no-syd permits new nested Git repositories and agent settings.' >&2
