@@ -41,10 +41,9 @@ let
 
   openai = [ "api.openai.com" "chatgpt.com" "auth.openai.com" ];
   anthropic = [ "api.anthropic.com" "platform.claude.com" ];
+  googleOAuth = [ "accounts.google.com" "oauth2.googleapis.com" ];
   providers = {
-    agy = [
-      "accounts.google.com"
-      "oauth2.googleapis.com"
+    agy = googleOAuth ++ [
       "www.googleapis.com"
       "cloudcode-pa.googleapis.com"
       "daily-cloudcode-pa.googleapis.com"
@@ -52,7 +51,7 @@ let
     ];
     codex = openai;
     claude = anthropic ++ [ "console.anthropic.com" ];
-    pi = openai ++ anthropic;
+    pi = openai ++ anthropic ++ googleOAuth ++ [ "generativelanguage.googleapis.com" ];
   };
   development = [ "cache.nixos.org" "github.com" "codeload.github.com" ];
 
