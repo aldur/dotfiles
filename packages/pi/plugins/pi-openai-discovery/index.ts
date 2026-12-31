@@ -44,18 +44,33 @@ function modelFrom(entry: Entry, known: Entry | undefined) {
 	};
 }
 
+function hasFlag(args: string[], flag: string): boolean {
+	for (const arg of args) {
+		if (arg === "--") return false;
+		if (arg === flag) return true;
+	}
+	return false;
+}
+
 export default async function (pi: ExtensionAPI) {
+	pi.registerFlag("full-model-catalog", {
+		type: "boolean",
+		description: "Load the full models.dev catalog",
+		default: false,
+	});
 	const baseUrl = process.env.PI_OPENAI_BASE_URL?.replace(/\/+$/, "");
 	if (!baseUrl) return;
 	const apiKey = process.env.PI_OPENAI_API_KEY || "no-key";
 	const profile = process.env.PI_OPENAI_PROFILE ?? "";
 	let knownModels: Record<string, Entry> = {};
-	try {
-		const catalog = JSON.parse(gunzipSync(readFileSync(CATALOG_PATH)).toString("utf8"));
-		knownModels = catalog[profile]?.models ?? {};
-		if (profile && !catalog[profile]) console.warn(`[${PROVIDER}] unknown catalog profile: ${profile}`);
-	} catch (error) {
-		console.warn(`[${PROVIDER}] cannot read model catalog: ${(error as Error).message}`);
+	if (hasFlag(process.argv.slice(2), "--full-model-catalog")) {
+		try {
+			const catalog = JSON.parse(gunzipSync(readFileSync(CATALOG_PATH)).toString("utf8"));
+			knownModels = catalog[profile]?.models ?? {};
+			if (profile && !catalog[profile]) console.warn(`[${PROVIDER}] unknown catalog profile: ${profile}`);
+		} catch (error) {
+			console.warn(`[${PROVIDER}] cannot read model catalog: ${(error as Error).message}`);
+		}
 	}
 	let refreshPending: Promise<void> | undefined;
 	function refresh(): Promise<void> {

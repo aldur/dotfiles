@@ -38,9 +38,10 @@ let
     ''
     + lib.optionalString (plugins ? pi-openai-discovery) ''
       OpenAI-compatible provider:
-        PI_OPENAI_BASE_URL  Server API URL, including /v1.
-        PI_OPENAI_API_KEY   API key, if required.
-        PI_OPENAI_PROFILE   models.dev provider ID.
+        PI_OPENAI_BASE_URL    Server API URL, including /v1.
+        PI_OPENAI_API_KEY     API key, if required.
+        PI_OPENAI_PROFILE     models.dev provider ID (with --full-model-catalog).
+        --full-model-catalog  Load the full models.dev catalog.
 
     ''
     + lib.optionalString browserEnabled ''

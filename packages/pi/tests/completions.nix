@@ -46,6 +46,7 @@ pkgs.runCommand "pi-completions-test"
         assert complete(command + " --provider alpha --model ") == {"model-one"}
         assert complete(command + " --provider=beta --model ") == {"org/model-two"}
         assert complete(command + " --mode ") == {"text", "json", "rpc"}
+        assert "--full-model-catalog" in complete(command + " --full")
     assert "--network" in complete("pi-yolo --net")
     assert "--network" in complete("pi-yolo --profile=pi --net")
     assert "--network" not in complete("pi-yolo -- --net")

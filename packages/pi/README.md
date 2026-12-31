@@ -53,7 +53,7 @@ wrapper is in [standalone.nix](standalone.nix).
 | `LLAMA_API_KEY` | llama.cpp API key. | `local` |
 | `PI_OPENAI_BASE_URL` | OpenAI-compatible API URL, including `/v1`. | Unset; discovery is disabled. |
 | `PI_OPENAI_API_KEY` | OpenAI-compatible API key. | `no-key` |
-| `PI_OPENAI_PROFILE` | models.dev provider ID for model metadata. | Unset; use endpoint metadata. |
+| `PI_OPENAI_PROFILE` | models.dev provider ID for model metadata (with `--full-model-catalog`). | Unset; use endpoint metadata. |
 | `PI_SUBAGENT_CONCURRENCY` | Maximum concurrent subagent workers for each provider. | `4` |
 | `PI_SUBAGENT_MAX_TASKS` | Maximum tasks in one parallel subagent call. | `8` |
 | `PI_TELEMETRY` | Pi telemetry setting. | `0` |
@@ -153,10 +153,10 @@ export PI_OPENAI_API_KEY=your-api-key
 pi
 ```
 
-Set `PI_OPENAI_API_KEY` if the server requires a key. Optionally, set
-`PI_OPENAI_PROFILE` to a models.dev provider ID. The profile supplies metadata
-for matching model IDs.
-Without a profile, the extension uses metadata from the endpoint. It warns and
+Set `PI_OPENAI_API_KEY` if the server requires a key. By default, the extension
+does not load the full models.dev catalog and uses metadata from the endpoint.
+Pass `--full-model-catalog` and set `PI_OPENAI_PROFILE` to a models.dev provider
+ID to supply catalog metadata for matching model IDs. The extension warns and
 uses an 8,192-token context when no context length is available. Open `/model`
 to refresh the list. A failed refresh keeps the last list for that session.
 
