@@ -85,9 +85,12 @@ set -- "${argc_cmd[@]}"
 # Device mounts need --dev-bind; ordinary grants are mounted with nodev.
 device_mounts=()
 add_device() {
-  local flag=$1 device=$2
+  local flag=$1 device=$2 fd
   [ -c "$device" ] || die "$flag requires a host $device character device"
   [ -r "$device" ] && [ -w "$device" ] || die "$flag requires read and write access to $device"
+  # Open the device to fail fast when a static node has no loaded driver.
+  { exec {fd}<>"$device"; } 2>/dev/null || die "$flag cannot open $device"
+  exec {fd}>&-
   device_mounts+=(--dev-bind "$device" "$device")
 }
 

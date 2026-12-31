@@ -73,6 +73,12 @@ for flag, path in devices.items():
         result = run([wrapper, flag, "--", "true"], capture_output=True, text=True)
         assert result.returncode != 0 and f"{flag} requires a host {path} character device" in result.stderr, result
     device.unlink()
+    # /dev/tty is a readable and writable character device, but opening it
+    # fails with ENXIO without a controlling terminal.
+    device.symlink_to("/dev/tty")
+    result = run([wrapper, flag, "--", "true"], capture_output=True, text=True)
+    assert result.returncode != 0 and f"{flag} cannot open {path}" in result.stderr, result
+    device.unlink()
     device.symlink_to("/dev/null")
 
 Path("/dev/dri/card0").symlink_to("/dev/null")
