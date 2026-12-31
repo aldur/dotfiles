@@ -107,6 +107,7 @@ in
   config.home = {
     shellAliases = lib.mkIf config.programs.agent-launch-guard.enable (
       lib.optionalAttrs config.programs.aldur.codex.enable { codex = guard "codex"; }
+      // lib.optionalAttrs config.programs.aldur.antigravity.enable { agy = guard "agy"; }
       // lib.optionalAttrs config.programs.aldur.claude-code.enable { claude = guard "claude"; }
       // lib.optionalAttrs config.programs.pi.enable { pi = guard "pi"; }
     );

@@ -24,6 +24,7 @@ let
         extraEnvironmentAllowlist = [ "PROFILE_VALUE" ];
       })
       // {
+        agy.stateKind = "agy";
         docker.allowDocker = true;
         journal.allowJournal = true;
       };

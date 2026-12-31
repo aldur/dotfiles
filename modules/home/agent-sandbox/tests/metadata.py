@@ -609,6 +609,29 @@ denied(lambda: Path({str(managed_worktree / '.git')!r}).write_text('changed'))
             assert (managed_worktree / 'edit').read_text() == 'alias edit'
         print(f'passed: {kind} worktree grants and state boundaries', flush=True)
 
+    other = base / "other-agy"
+    other.mkdir()
+    agy = Path.home() / ".gemini/antigravity-cli"
+    sandbox(repo, """
+root = Path.home() / ".gemini/antigravity-cli"
+(root / "new-token").write_text('{"token": "fixture"}')
+(root / "new-token").replace(root / "antigravity-oauth-token")
+(root / "conversations/marker").touch()
+(root / "brain/marker").touch()
+(root / "settings.json").touch()
+""", "--profile", "agy")
+    for workspace in (repo, other):
+        sandbox(workspace, f"""
+import json
+root = Path.home() / ".gemini/antigravity-cli"
+assert json.loads((root / "antigravity-oauth-token").read_text())["token"] == "fixture"
+assert not (root / "settings.json").exists()
+for name in ("conversations", "brain"):
+    assert (root / name / "marker").exists() == {workspace == repo}
+""", "--profile", "agy")
+    assert json.loads((agy / "antigravity-oauth-token").read_text()) == {"token": "fixture"}
+    print("passed: Antigravity login and workspace state", flush=True)
+
     config = Path.home() / '.claude.json'
     original = config.read_bytes()
     sandbox(repo, '''

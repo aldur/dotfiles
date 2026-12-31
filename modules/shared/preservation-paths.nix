@@ -58,6 +58,11 @@ in
       ++ lib.optional (programs.aldur.secrets.enable or false) ".local/state/gh-token"
       ++ lib.optional (programs.atuin.enable or false) ".local/share/atuin"
       ++ lib.optional (programs.zoxide.enable or false) ".local/share/zoxide"
+      ++ lib.optionals (programs.aldur.antigravity.enable or false) [
+        ".gemini/antigravity-cli/.sandbox-auth"
+        ".gemini/antigravity-cli/conversations"
+        ".gemini/antigravity-cli/brain"
+      ]
       ++ lib.optionals (programs.aldur.claude-code.enable or false) [
         ".claude/.sandbox-auth"
         ".claude/projects"

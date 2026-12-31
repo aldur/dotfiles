@@ -33,14 +33,21 @@ INSTRUCTION_FILES = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.loc
 PROJECT_CONTROLS = (*PROJECT_DIRS, ".mcp.json")
 # Only these directories are shared with the host client.
 HISTORY = {
+    "agy": ("conversations", "brain"),
     "codex": ("sessions", "archived_sessions"),
     "claude": ("sessions", "projects"),
     "pi": ("sessions",),
 }
-AUTH = {"codex": "auth.json", "claude": ".credentials.json", "pi": "auth.json"}
+AUTH = {
+    "agy": "antigravity-oauth-token",
+    "codex": "auth.json",
+    "claude": ".credentials.json",
+    "pi": "auth.json",
+}
 PI_DIR_ENV = "PI_CODING_AGENT_DIR"
 BROWSER = Path("@browser@") if "@browser@" else None
 AGENT_STATE = {
+    "agy": (".gemini/antigravity-cli",),
     "codex": (".codex",),
     "claude": (".claude", ".claude.json"),
     "pi": (".pi/agent",),

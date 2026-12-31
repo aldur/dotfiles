@@ -2,7 +2,7 @@
   source,
   pkgs ? import (builtins.getFlake source) {
     overlays = [ ];
-    config.allowUnfreePredicate = p: p.pname == "claude-code";
+    config.allowUnfreePredicate = p: builtins.elem p.pname [ "claude-code" "antigravity-cli" ];
   },
   read ? url: builtins.readFile (builtins.fetchurl url),
 }:

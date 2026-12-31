@@ -10,6 +10,7 @@ let
     profile = "headless";
     modules = [
       {
+        programs.aldur.antigravity.enable = enabled;
         programs.aldur.codex.enable = enabled;
         programs.aldur.claude-code.enable = enabled;
         programs.aldur.lazyvim.enable = false;
@@ -21,7 +22,7 @@ let
       })
     ];
   }).config;
-  agents = [ "claude" "codex" "pi" ];
+  agents = [ "agy" "claude" "codex" "pi" ];
   enabled = home true;
   disabled = home false;
   source = enabled.home.file.".codex".source;

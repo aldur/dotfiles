@@ -29,6 +29,9 @@ let
           managedHome = agents.codex.managedHome;
         };
       }
+      // lib.optionalAttrs agents.antigravity.enable {
+        agy = profile agents.antigravity.sandbox // { stateKind = "agy"; };
+      }
       // lib.optionalAttrs agents.claude-code.enable {
         claude = profile agents.claude-code.sandbox // {
           stateKind = "claude";

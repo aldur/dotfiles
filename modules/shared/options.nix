@@ -60,6 +60,10 @@ in
     };
   };
   options.programs.aldur = {
+    antigravity = {
+      enable = mkEnableOption "Google Antigravity CLI";
+      sandbox = sandboxOptions;
+    };
     claude-code = {
       enable = mkEnableOption "claude-code";
       sandbox = sandboxOptions;

@@ -1,6 +1,6 @@
-# Run Codex, Claude or Pi
+# Run Antigravity, Codex, Claude or Pi
 
-From the project directory on Linux, run `codex-yolo`, `claude-yolo` or
+From the project directory on Linux, run `agy-yolo`, `codex-yolo`, `claude-yolo` or
 `pi-yolo`. Each launcher includes the client and selects its sandbox profile.
 From another project, use `nix run "$HOME/dotfiles#codex-yolo"`.
 The Git checkout excludes ignored build files. A `path:` URL includes them.
@@ -9,6 +9,11 @@ Put [sandbox options](../agent-sandbox/README.md) first. Use `--` before
 client options that the launcher also accepts. For example, `codex-yolo --help`
 shows launcher help and `codex-yolo -- --help` shows Codex help.
 Use `pi-yolo -- update` to send `update` to Pi.
+
+For Google Antigravity CLI, set `programs.aldur.antigravity.enable = true;`
+in Home Manager or run `nix run "$HOME/dotfiles#agy-yolo"`.
+Use `agy-yolo login --no-browser` to sign in. Only sandbox launches add
+`--dangerously-skip-permissions`.
 
 Sandboxed Codex requires `--no-daemon` support. The launcher supplies
 workspace trust for the current process. It does not save that trust
@@ -53,12 +58,12 @@ read both agents' [workspace sessions](../agent-sandbox/README.md#agent-state).
 
 ## Update a client
 
-Run `codex-yolo update`, `claude-yolo update` or `pi-yolo update`.
+Run `agy-yolo update`, `codex-yolo update`, `claude-yolo update` or `pi-yolo update`.
 The update runs on the host. Do not pass sandbox options to `update`.
 Updates use the release services and, for Pi, the npm registry.
 The next sandbox launch uses the newer of the downloaded and system versions.
 To revert to the system version, remove the corresponding link
-(`codex`, `claude` or `pi`) from `~/.local/state/nix/agent-clients/`.
+(`agy`, `codex`, `claude` or `pi`) from `~/.local/state/nix/agent-clients/`.
 
 See [sandbox checks](../agent-sandbox/README.md#tests) to test a client update.
 

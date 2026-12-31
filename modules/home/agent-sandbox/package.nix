@@ -42,6 +42,14 @@ let
   openai = [ "api.openai.com" "chatgpt.com" "auth.openai.com" ];
   anthropic = [ "api.anthropic.com" "platform.claude.com" ];
   providers = {
+    agy = [
+      "accounts.google.com"
+      "oauth2.googleapis.com"
+      "www.googleapis.com"
+      "cloudcode-pa.googleapis.com"
+      "daily-cloudcode-pa.googleapis.com"
+      "antigravity.google"
+    ];
     codex = openai;
     claude = anthropic ++ [ "console.anthropic.com" ];
     pi = openai ++ anthropic;

@@ -21,6 +21,27 @@ let
     };
   github = metadata: (fixture metadata).github "org/repo" "v" "fixture";
   fails = value: !(builtins.tryEval value).success;
+  agy =
+    isAarch64:
+    import ../../agy/update.nix (
+      (fixture release)
+      // {
+        pkgs = {
+          inherit lib;
+          stdenv.hostPlatform = { inherit isAarch64; };
+          antigravity-cli.overrideAttrs = lib.id;
+          fetchurl = lib.id;
+        };
+        read = _: version;
+        json = _: {
+          inherit version;
+          platforms = lib.genAttrs [ "linux-arm" "linux-x64" ] (platform: {
+            url = "https://storage.googleapis.com/antigravity-public/antigravity-cli/${version}-123/${platform}/cli.tar.gz";
+            sha512 = platform;
+          });
+        };
+      }
+    );
   codex = import ../../codex/update.nix {
     pkgs.stdenv.hostPlatform.parsed.cpu.name = "x86_64";
     pkgs.stdenvNoCC.mkDerivation = lib.id;
@@ -76,6 +97,8 @@ let
       }
     );
 in
+assert (agy true).src.sha512 == "linux-arm";
+assert (agy false).src.sha512 == "linux-x64";
 assert codex.version == version;
 assert (github release).src.url == "https://github.com/org/repo/releases/download/v1.2.3/fixture";
 assert fails (github (release // { assets = [ ]; }));

@@ -168,6 +168,7 @@
                   modules = [
                     {
                       programs = {
+                        aldur.antigravity.enable = true;
                         aldur.claude-code.enable = true;
                         aldur.codex.enable = true;
                         pi.enable = true;
@@ -180,6 +181,7 @@
             {
               homeConfiguration = home;
               agent-sandbox = sandbox.package;
+              agy-yolo = sandbox.launchers.agy;
               codex-yolo = sandbox.launchers.codex;
               claude-yolo = sandbox.launchers.claude;
               home = home.activationPackage;

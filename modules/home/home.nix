@@ -122,6 +122,7 @@ in
     (import ../../packages/lazyvim/lazyvim.nix { inherit inputs pkgs pkgsUnstable; }).defaultHomeModule
     inputs.clipshare.homeManagerModules.default
     ./agent-sandbox
+    ./agy
     ./claude
     ./codex
     ./manpager.nix

@@ -1,7 +1,7 @@
 # Agent sandbox
 
-On Linux, use the [agent launchers](../agent-launcher/README.md) for Codex, Claude
-or Pi. To run a shell without agent credentials, start in the project
+On Linux, use the [agent launchers](../agent-launcher/README.md) for Antigravity,
+Codex, Claude or Pi. To run a shell without agent credentials, start in the project
 directory and run `agent-sandbox -- bash`.
 
 **Workspace changes persist on the host.** Review scripts, instructions
@@ -21,7 +21,7 @@ agent-sandbox --profile codex -- codex
 | `--rw PATH` | Read and write an extra path on the host. |
 | `--hide PATH` | Show an existing file or directory as empty. |
 | `--env NAME` | Pass an extra environment variable to the command. |
-| `--profile NAME` | Mount [agent state](#agent-state) for `codex`, `claude` or `pi`. |
+| `--profile NAME` | Mount [agent state](#agent-state) for `agy`, `codex`, `claude` or `pi`. |
 
 Paths must exist. The launcher checks symlink targets and rejects broad
 grants such as your home directory or `/tmp`. Repeat options for additional
@@ -118,6 +118,7 @@ path. To find a missing session, check `--workspace` first.
 
 | Agent | Host directories |
 | --- | --- |
+| Antigravity | `conversations` and `brain` under `~/.gemini/antigravity-cli` |
 | Codex | `~/.codex/sessions` and `~/.codex/archived_sessions` |
 | Claude | `~/.claude/sessions` and `~/.claude/projects` |
 | Pi | `sessions` under `PI_CODING_AGENT_DIR` or `~/.pi/agent` |
