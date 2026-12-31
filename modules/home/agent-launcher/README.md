@@ -48,7 +48,7 @@ direct launches of enabled clients. Scripts can still call the binaries.
 
 | Task | Command |
 | --- | --- |
-| Check the sandbox login | `codex-yolo login status` or `claude-yolo auth status` |
+| Check the sandbox login | `codex-yolo login status`, `claude-yolo auth status`, or `pi-yolo auth check --provider <name>` |
 | Refresh Claude's model list for this session | `claude-yolo --refresh` |
 | Check [Pi browser](../../../packages/pi/README.md#browser) access | `pi-yolo mcp list` |
 | Use Claude from Codex | `codex-yolo --profile codex --profile claude` |

@@ -21,6 +21,27 @@ This removes network isolation.
 nix run .#pi-yolo -- --network host
 ```
 
+## Authentication
+
+Pi stores credentials in `~/.pi/agent/auth.json`. Use `pi-yolo auth` to sign in,
+sign out, or check provider readiness:
+
+```sh
+pi-yolo auth login <provider> [--api-key] [--no-browser]
+pi-yolo auth logout <provider>
+pi-yolo auth check --provider <provider>
+```
+
+`pi-yolo auth ...` gives full read and write access to `~/.pi/agent/auth.json`,
+so changes save immediately. In sandboxed network mode, localhost OAuth
+callbacks from a host browser cannot reach Pi; use `--no-browser` (device code
+or pasted callback URL) or pass `--network host`.
+
+In normal sessions, `pi-yolo` scopes `auth.json` to the selected provider(s)
+and merges only those keys back on exit. If you run `/login` inside the TUI,
+launch with `--auth-provider <provider>` or `--auth-provider all`; otherwise,
+credentials for an unselected provider are discarded on exit.
+
 ## Standalone Pi
 
 `nix run .#pi` uses the pinned version unless a self-managed
