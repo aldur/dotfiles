@@ -8,6 +8,7 @@
   sandbox,
   launchPrefix ? null,
   session ? { },
+  prepare ? { },
   command ? agent,
   hostCommand ? command,
   update ? null,
@@ -28,6 +29,8 @@ let
   optionNames = map (lib.removeSuffix "*") (lib.attrNames cli.options);
   prefixFlags = if launchPrefix == null then { } else launchPrefix.flags;
   sessionFlags = session.flags or { };
+  prepareOptions = prepare.options or { };
+  prepareOptionNames = map (lib.removeSuffix "*") (lib.attrNames prepareOptions);
   flags = sessionFlags // {
     no-sandbox = "Run on the host, outside the agent sandbox";
   };
@@ -45,14 +48,14 @@ in
 assert sandboxed && client != null -> update != null;
 assert lib.all (
   name: builtins.match "[a-z][a-z0-9-]*" name != null && !(builtins.elem name reserved)
-) (lib.attrNames (sessionFlags // prefixFlags));
+) (lib.attrNames (sessionFlags // prefixFlags) ++ prepareOptionNames);
 assert builtins.intersectAttrs sessionFlags prefixFlags == { };
 pkgs.writeArgcApplication {
   name = "${agent}-yolo";
   passthru = {
     inherit client;
     wrapperFlags = baseFlags ++ lib.attrNames prefixFlags;
-    wrapperOptions = optionNames;
+    wrapperOptions = optionNames ++ prepareOptionNames;
   };
   text = ''
     # @describe ${describe}
@@ -60,6 +63,9 @@ pkgs.writeArgcApplication {
       lib.mapAttrsToList (name: description: "# @flag --${name} ${description}") (flags // prefixFlags)
     )}
     ${cli.annotations}
+    ${lib.concatStringsSep "\n" (
+      lib.mapAttrsToList (name: description: "# @option --${name} ${description}") prepareOptions
+    )}
     # @arg args~ Arguments for ${agent}
     ${lib.toShellVars {
       inherit agent;
@@ -68,6 +74,7 @@ pkgs.writeArgcApplication {
       launch = if launchPrefix == null then [ ] else launchPrefix.command;
       routes =
         lib.genAttrs optionNames (_: "option")
+        // lib.genAttrs prepareOptionNames (_: "prepare")
         // lib.mapAttrs (_: _: "sandbox") cli.flags
         // lib.mapAttrs (_: _: "prefix") prefixFlags
         // lib.mapAttrs (_: _: "session") sessionFlags
@@ -78,6 +85,7 @@ pkgs.writeArgcApplication {
       pinned_bin = lib.optionalString (client != null) "${lib.getBin client}/bin";
       coreutils = "${pkgs.coreutils}/bin";
       session = session.command or [ ];
+      prepare = prepare.command or [ ];
     }}
   ''
   + lib.optionalString (sandboxed && client != null) (

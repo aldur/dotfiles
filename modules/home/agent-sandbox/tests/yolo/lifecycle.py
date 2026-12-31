@@ -72,6 +72,7 @@ def lifecycle(config, kind):
         result = run([*command, '--workspace', str(output.parent), '--', 'mcp', 'list'], timeout=60)
         assert 'playwright-lazy: connected' in result.stdout, result
         output.rmdir()
+        command = [*command, '--auth-provider', 'claude']
     registry = Path(f'/tmp/agent-sandbox-reservations-{os.getuid()}')
     slow_exits = set()
 

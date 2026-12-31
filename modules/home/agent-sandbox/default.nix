@@ -41,6 +41,7 @@ let
       // lib.optionalAttrs config.programs.pi.enable {
         pi = profile config.programs.pi.sandbox // {
           stateKind = "pi";
+          scopedAuth = true;
           managedHome = config.programs.pi.managedHome;
           stateDirEnv = "PI_CODING_AGENT_DIR";
           extraEnvironmentAllowlist = [

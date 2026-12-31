@@ -1,5 +1,6 @@
 # argc treats "help" as launcher help even after "--". Keep client arguments opaque.
 sandbox_args=()
+prepare_args=()
 profiles=()
 no_sandbox=0
 while (( $# )); do
@@ -9,7 +10,7 @@ while (( $# )); do
   [[ "$1" =~ ^--([a-z][a-z0-9-]*)(=.*)?$ ]] || break
   name=${BASH_REMATCH[1]}
   route=${routes[$name]-}
-  if [[ "$route" != option && "$1" == *=* ]]; then break; fi
+  if [[ "$route" != option && "$route" != prepare && "$1" == *=* ]]; then break; fi
   case "$route" in
     prefix) launch+=("$1"); routes[$name]=used ;;
     session) session+=("$1"); routes[$name]=used ;;
@@ -19,8 +20,8 @@ while (( $# )); do
       exit 1
       ;;
     sandbox) sandbox_args+=("$1") ;;
-    option)
-      sandbox_args+=("$1")
+    option | prepare)
+      if [[ "$route" == option ]]; then sandbox_args+=("$1"); else prepare_args+=("$1"); fi
       if [[ "$1" == *=* ]]; then
         value=${1#*=}
       else
@@ -30,7 +31,7 @@ while (( $# )); do
         fi
         shift
         value=$1
-        sandbox_args+=("$value")
+        if [[ "$route" == option ]]; then sandbox_args+=("$value"); else prepare_args+=("$value"); fi
       fi
       if [[ "$name" == profile ]]; then profiles+=("$value"); fi
       ;;
@@ -42,7 +43,7 @@ done
 mode=host
 if [[ -n "$sandbox_exe" && "$no_sandbox" == 0 ]]; then
   mode=sandbox
-elif (( ${#sandbox_args[@]} )); then
+elif (( ${#sandbox_args[@]} || ${#prepare_args[@]} )); then
   echo "$agent-yolo: sandbox options require the agent sandbox to be enabled" >&2
   exit 1
 elif [[ "$no_sandbox" == 1 ]]; then
@@ -84,6 +85,11 @@ else
   if [[ -n "$pinned_bin" ]]; then export PATH="$PATH:$pinned_bin"; fi
 fi
 if (( ${#session[@]} )); then
-  exec "${launch[@]}" "${session[@]}" "$mode" "$@"
+  cmd=("${launch[@]}" "${session[@]}" "$mode" "$@")
+else
+  cmd=("${launch[@]}" "$command" "$@")
 fi
-exec "${launch[@]}" "$command" "$@"
+if [[ "$mode" == sandbox ]] && (( ${#prepare[@]} )); then
+  exec "${prepare[@]}" "${#prepare_args[@]}" "${prepare_args[@]}" "${#profiles[@]}" "${profiles[@]}" "$#" "$@" "${cmd[@]}"
+fi
+exec "${cmd[@]}"

@@ -4,7 +4,14 @@
 
 On Linux, `nix run .#pi-yolo` starts Pi in the
 [sandbox](../../modules/home/agent-sandbox/README.md#agent-state) with
-read-only settings. Use `pi-yolo update` to
+read-only settings. By default, Pi does not see credentials from other
+providers. Specify a provider with `--auth-provider <name>` (repeatable;
+aliases: `gemini`, `claude`, `codex`, `copilot`, `bedrock`, `none`, `all`) or
+with `--model <provider>/<id>`, `--provider <name>`, or `--models <provider>/*`.
+When credentials exist and no provider is specified, an interactive session
+prompts you to select one; non-interactive runs exit with an error.
+`pi-yolo auth ...` keeps full `auth.json` access for sign-in and sign-out.
+Use `pi-yolo update` to
 [update the sandbox client](../../modules/home/agent-launcher/README.md#update-a-client).
 
 To reach a local model server, share the host network for one session.

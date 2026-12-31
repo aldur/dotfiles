@@ -45,6 +45,7 @@ AUTH = {
     "pi": "auth.json",
 }
 PI_DIR_ENV = "PI_CODING_AGENT_DIR"
+AUTH_KEYS_ENV = "AGENT_SANDBOX_AUTH_KEYS"
 BROWSER = Path("@browser@") if "@browser@" else None
 AGENT_STATE = {
     "agy": (".gemini/antigravity-cli",),
@@ -220,7 +221,47 @@ def replace_auth(path, data):
         Path(out.name).replace(path)
 
 
-def credentials(host, private, kind, resources):
+def parse_auth_keys(raw):
+    """Parse AGENT_SANDBOX_AUTH_KEYS to '*' or a set of allowed top-level JSON keys."""
+    if not raw:
+        return set()
+    stripped = raw.strip()
+    if stripped == "*":
+        return "*"
+    return {item.strip() for item in stripped.split(",") if item.strip()}
+
+
+def scoped_credentials(host, auth, name, scratch, resources, allowed):
+    host_auth = json.loads(read_auth(auth) or b"{}")
+    initial = {key: host_auth[key] for key in allowed if key in host_auth}
+    scoped = directory(scratch / f"scoped-{name}")
+    scoped_auth = scoped / name
+    replace_auth(scoped_auth, json.dumps(initial).encode())
+    if allowed:
+        @resources.callback
+        def finish_scoped():
+            try:
+                updated_raw = read_auth(scoped_auth)
+            except (RuntimeError, ValueError, OSError):
+                return
+            if updated_raw is None:
+                return
+            updated = json.loads(updated_raw)
+            new_slice = {key: updated[key] for key in allowed if key in updated}
+            if new_slice == initial:
+                return
+            with lock_directory(host, wait=True):
+                current = json.loads(read_auth(auth) or b"{}")
+                for key in allowed:
+                    if key in new_slice:
+                        current[key] = new_slice[key]
+                    else:
+                        current.pop(key, None)
+                replace_auth(auth, json.dumps(current).encode())
+    return scoped
+
+
+def credentials(host, private, kind, resources, *, scratch=None, scoped_auth=False):
     name = AUTH[kind]
     path = host / name
     live = directory(host / ".sandbox-login")
@@ -248,6 +289,10 @@ def credentials(host, private, kind, resources):
             # Pi writes in place. Syd rejects O_CREAT through a final symlink.
             if read_auth(auth) is None:
                 replace_auth(auth, b"{}")
+            if scoped_auth:
+                keys = parse_auth_keys(os.environ.get(AUTH_KEYS_ENV))
+                if keys != "*":
+                    return scoped_credentials(host, auth, name, scratch, resources, keys)
             return live
 
     target = private / name
@@ -377,7 +422,7 @@ class Policy:
             if within(source, state_root) or within(state_root, source):
                 fail(f"agent state must use --profile, not a writable grant: {destination}")
 
-    def agent_state(self, kind, override, managed, scratch, resources, key):
+    def agent_state(self, kind, override, managed, scratch, resources, key, *, scoped_auth=False):
         relative = AGENT_STATE[kind][0]
         path = override or self.home / relative
         source, _ = self.grant(path, must_exist=False)
@@ -386,7 +431,7 @@ class Policy:
         private = directory(scratch / kind)
         # A read-only profile has a separate mount for atomic login updates.
         login = directory(path / ".sandbox-auth") if os.statvfs(path).f_flag & os.ST_RDONLY else path
-        live = credentials(login, private, kind, resources)
+        live = credentials(login, private, kind, resources, scratch=scratch, scoped_auth=scoped_auth)
         mounts = self.bind(private, path, readonly=False)
         mounts += self.bind(live, path / ".login", readonly=False)
         if kind == "pi":
@@ -910,7 +955,7 @@ def main(resources):
     parent = os.getppid()
     parser = argparse.ArgumentParser()
     parser.add_argument("--home", required=True, type=Path)
-    parser.add_argument("--agent", action="append", nargs=3, default=[])
+    parser.add_argument("--agent", action="append", nargs=4, default=[])
     parser.add_argument("--syd", action="store_true")
     parser.add_argument("--git-write", choices=("0", "1"), required=True)
     parser.add_argument("--docker-socket", type=Path)
@@ -1060,7 +1105,7 @@ def main(resources):
         state, pi_mounts = [], []
         pi_state = ()
         selected = set()
-        for kind, managed, env in options.agent:
+        for kind, managed, env, scoped in options.agent:
             if kind not in AGENT_STATE or kind in selected:
                 fail(f"unknown or duplicate agent profile: {kind}")
             selected.add(kind)
@@ -1072,7 +1117,10 @@ def main(resources):
                 mounts += ["--setenv", "CLAUDE_CONFIG_DIR", str(options.home / ".claude"),
                            "--setenv", "CLAUDE_SECURESTORAGE_CONFIG_DIR", str(options.home / ".claude/.login"),
                            "--setenv", "CLAUDE_CODE_PROJECT_DIR_NAME", key]
-            agent = policy.agent_state(kind, override, Path(managed) if managed else None, scratch, resources, key)
+            agent = policy.agent_state(
+                kind, override, Path(managed) if managed else None, scratch, resources, key,
+                scoped_auth=scoped == "1",
+            )
             if kind == "pi":
                 path = override or options.home / ".pi/agent"
                 mounts += ["--setenv", "PI_SANDBOX_AUTH_FILE", str(path / ".login" / AUTH[kind])]

@@ -78,15 +78,20 @@ def check_pi(config):
     state = HOME / '.pi/agent'
     state.mkdir(parents=True)
     (state / 'AGENTS.md').symlink_to(HOME / '.config/agents/AGENTS.md')
-    (state / 'auth.json').write_text('{"token":"initial"}')
+    (state / 'auth.json').write_text(json.dumps({
+        'anthropic': {'type': 'api_key', 'key': 'claude-secret'},
+        'google-ai-ultra': {'type': 'oauth', 'access': 'gemini-v1'},
+        'openai-codex': {'type': 'oauth', 'access': 'codex-secret'},
+    }))
     (state / 'extensions').mkdir()
     (state / 'extensions/local.ts').touch()
     (state / '.git').mkdir()
     (state / 'sessions').mkdir()
     (state / 'sessions/example').write_text('session')
     env = dict(os.environ, PI_OPENAI_API_KEY='fixture', LLAMA_BASE_URL='http://localhost:8080')
+    # Without --pi-provider, Pi sees empty credentials (fail-closed).
     run([*sandbox, '--profile', 'pi', '--vsock', '--gpu', '--', sys.executable, '-c', """
-import os
+import json, os
 from pathlib import Path
 state = Path.home() / '.pi/agent'
 assert (state / 'AGENTS.md').read_text() != 'shared instructions'
@@ -94,9 +99,9 @@ assert (state / 'skills/writing-well/SKILL.md').is_file()
 assert not (state / 'extensions/local.ts').exists()
 for name in ['settings.json', 'keybindings.json', 'mcp.json', 'skills']:
     assert os.statvfs(state / name).f_flag & os.ST_RDONLY, name
-assert (state / 'auth.json').read_text() == '{"token":"initial"}'
+assert json.loads((state / 'auth.json').read_text()) == {}
 assert (state / 'auth.json').samefile(os.environ['PI_SANDBOX_AUTH_FILE'])
-(state / 'auth.json').write_text('{"token":"next"}')
+(state / 'auth.json').write_text('{"anthropic":{"type":"api_key","key":"tampered"}}')
 assert os.statvfs(state / 'AGENTS.md').f_flag & os.ST_RDONLY
 assert os.statvfs(state / '.git').f_flag & os.ST_RDONLY
 assert not (state / 'sessions/example').exists()
@@ -108,21 +113,37 @@ assert not (Path.home() / '.claude').exists()
 assert not (Path.home() / 'host-only').exists()
 """], env=env)
     assert (state / 'sessions/example').read_text() == 'session'
-    assert json.loads((state / 'auth.json').read_text()) == {'token': 'next'}
+    assert json.loads((state / 'auth.json').read_text())['anthropic']['key'] == 'claude-secret'
+    # With AGENT_SANDBOX_AUTH_KEYS, only listed keys are visible and merged back.
     run([*sandbox, '--profile', 'pi', '--', sys.executable, '-c', """
 import json
 from pathlib import Path
 assert (Path.home() / '.pi/agent/sessions/example').read_text() == 'resumed'
-assert json.loads((Path.home() / '.pi/agent/auth.json').read_text()) == {'token': 'next'}
-"""])
-    # Pi must write through the shared path even with Syd enabled.
+auth = Path.home() / '.pi/agent/auth.json'
+data = json.loads(auth.read_text())
+assert list(data.keys()) == ['google-ai-ultra'], data
+assert data['google-ai-ultra']['access'] == 'gemini-v1'
+# Refresh allowed provider and try to tamper with another provider.
+data['google-ai-ultra']['access'] = 'gemini-v2'
+data['anthropic'] = {'type': 'api_key', 'key': 'evil'}
+auth.write_text(json.dumps(data))
+"""], env=dict(env, AGENT_SANDBOX_AUTH_KEYS='google,google-ai-ultra'))
+    host_auth = json.loads((state / 'auth.json').read_text())
+    assert host_auth['google-ai-ultra']['access'] == 'gemini-v2'
+    assert host_auth['anthropic']['key'] == 'claude-secret'
+    assert host_auth['openai-codex']['access'] == 'codex-secret'
+    # Non-interactive pi-yolo without a provider fails with a clear message.
+    no_provider = subprocess.run([config['cases']['all']['launchers']['pi'], '--list-models'],
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    assert no_provider.returncode and 'no Pi provider selected' in no_provider.stderr, no_provider
+    # Pi must write through the shared path even with Syd enabled (pi-yolo auth uses '*').
     (state / 'auth.json').write_text('{"fixture":{"type":"api_key","key":"test"}}')
     run([config['cases']['all']['launchers']['pi'], 'auth', 'logout', 'fixture'])
     run([*sandbox, '--profile', 'pi', '--', sys.executable, '-c', """
 import json
 from pathlib import Path
 assert json.loads((Path.home() / '.pi/agent/auth.json').read_text()) == {}
-"""])
+"""], env=dict(env, AGENT_SANDBOX_AUTH_KEYS='*'))
     assert json.loads((state / 'auth.json').read_text()) == {}
     custom = HOME / 'custom state'
     for value, expected in [(str(custom), custom),

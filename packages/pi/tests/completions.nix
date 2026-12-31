@@ -48,6 +48,8 @@ pkgs.runCommand "pi-completions-test"
         assert complete(command + " --mode ") == {"text", "json", "rpc"}
         assert "--full-model-catalog" in complete(command + " --full")
     assert "--network" in complete("pi-yolo --net")
+    assert "--auth-provider" in complete("pi-yolo --auth-p")
+    assert {"gemini", "claude", "codex", "none", "all"} <= complete("pi-yolo --auth-provider ")
     assert "--network" in complete("pi-yolo --profile=pi --net")
     assert "--network" not in complete("pi-yolo -- --net")
     assert "--network" not in complete("pi-yolo resume --net")

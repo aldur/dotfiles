@@ -65,6 +65,7 @@ let
     managedHome = null;
     stateDirEnv = "";
     stateKind = "";
+    scopedAuth = false;
     allowDocker = false;
     allowJournal = false;
     inherit network;
@@ -95,6 +96,7 @@ let
           cfg.stateKind
           (if cfg.managedHome == null then "" else toString cfg.managedHome)
           cfg.stateDirEnv
+          (if cfg.scopedAuth then "1" else "0")
         ]})
       ''}
       extra_read_only_paths+=(${lib.escapeShellArgs cfg.readOnlyPaths})

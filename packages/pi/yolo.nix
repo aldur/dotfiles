@@ -11,6 +11,10 @@ let
     selfUpdates = false;
     sandboxClient = true;
   };
+  selectProvider = pkgs.runCommandLocal "pi-select-provider" { } ''
+    ${pkgs.python3}/bin/python3 -I ${./tests/test_select_provider.py} ${./select-provider.py}
+    cp ${./select-provider.py} $out
+  '';
   wrapper = import ../../modules/home/agent-launcher {
     inherit
       pkgs
@@ -23,6 +27,14 @@ let
     describe = "Run Pi in the agent sandbox";
     command = lib.getExe sandboxPi;
     hostCommand = lib.getExe pi;
+    prepare = {
+      options."auth-provider*" = "<NAME> Expose only this Pi provider's credentials (repeatable; alias, 'none', or 'all')";
+      command = [
+        "${pkgs.python3}/bin/python3"
+        "-I"
+        (toString selectProvider)
+      ];
+    };
     update = ./update;
   };
   options = names: lib.escapeShellArgs (map (name: "--${name}") names);

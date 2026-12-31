@@ -102,7 +102,9 @@ selected profiles. Nix supplies read-only settings, instructions and skills.
 **Login.** Sign in with the launcher. Each agent shares one login across
 workspaces. The launcher links the host credential file to a file in
 `.sandbox-login/`. For a read-only agent directory, it uses
-`.sandbox-auth/` as the parent directory.
+`.sandbox-auth/` as the parent directory. Profiles with `scopedAuth` expose
+only the top-level JSON keys listed in `AGENT_SANDBOX_AUTH_KEYS` (or `*` for
+all keys) and merge only those keys back on exit.
 
 Project commands can change or delete the host login. Writes to the shared
 file take effect immediately. If a client replaces or deletes the link,
