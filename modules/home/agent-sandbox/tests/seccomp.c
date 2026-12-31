@@ -48,12 +48,12 @@ int main(int argc, char **argv) {
             return 1;
         }
         errno = 0;
-        if (syscall(SYS_setpriority, PRIO_PGRP, 0, 0) != -1 || errno != blocked) {
+        if (syscall(SYS_setpriority, PRIO_PGRP, 0, 0) != -1 || errno != EPERM) {
             fputs("unexpected process-group priority result\n", stderr);
             return 1;
         }
         errno = 0;
-        if (syscall(SYS_ioprio_set, IOPRIO_WHO_PGRP, 0, 0) != -1 || errno != blocked) {
+        if (syscall(SYS_ioprio_set, IOPRIO_WHO_PGRP, 0, 0) != -1 || errno != EPERM) {
             fputs("unexpected process-group I/O priority result\n", stderr);
             return 1;
         }

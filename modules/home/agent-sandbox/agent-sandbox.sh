@@ -356,7 +356,8 @@ if [ "$argc_no_syd" = 0 ]; then
     -msegvguard/expiry:0
     -mtrace/allow_unsafe_env:1 -mtrace/allow_unsafe_exec_libc:1
     -mtrace/allow_unsafe_exec_memory:1 -mtrace/allow_unsafe_exec_nopie:1
-    -mtrace/allow_unsafe_filename:1 -mtrace/allow_unsafe_proc_pid_status:1
+    -mtrace/allow_unsafe_filename:1 -mtrace/allow_unsafe_nice:1
+    -mtrace/allow_unsafe_proc_pid_status:1
   )
   if [ "${HOSTTYPE:-}" = aarch64 ]; then
     # Nixpkgs libraries are not built with -mexecute-only, so XOM faults on aarch64.

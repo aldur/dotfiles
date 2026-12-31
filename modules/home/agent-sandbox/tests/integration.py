@@ -353,7 +353,7 @@ for request, argument in (
         raise AssertionError(f'terminal ioctl {request:#x} was allowed')
 for operation, expected in (
     (lambda: os.kill(0, 0), errno.EPERM),
-    (lambda: os.setpriority(os.PRIO_PGRP, 0, 0), errno.ENOSYS),
+    (lambda: os.setpriority(os.PRIO_PGRP, 0, 0), errno.EPERM),
 ):
     try:
         operation()
