@@ -12,8 +12,8 @@ let
     sandboxClient = true;
   };
   selectProvider = pkgs.runCommandLocal "pi-select-provider" { } ''
-    ${pkgs.python3}/bin/python3 -I ${./tests/test_select_provider.py} ${./select-provider.py}
-    cp ${./select-provider.py} $out
+    substitute ${./select-provider.py} $out --replace-fail '@fzf@' ${lib.escapeShellArg (lib.getExe pkgs.fzf)}
+    ${pkgs.python3}/bin/python3 -I ${./tests/test_select_provider.py} $out
   '';
   wrapper = import ../../modules/home/agent-launcher {
     inherit

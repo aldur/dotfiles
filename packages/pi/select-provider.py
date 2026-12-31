@@ -3,7 +3,11 @@
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+
+DEFAULT_FZF = "@fzf@"
 
 PROVIDER_ALIASES = {
     "gemini": ("google", "google-ai-ultra", "google-vertex"),
@@ -201,7 +205,54 @@ def parse_selection(line, stored):
     return selected, None
 
 
-def prompt_user(stored):
+def find_fzf():
+    override = os.environ.get("PI_SELECT_PROVIDER_FZF")
+    if override is not None:
+        return override or None
+    if not DEFAULT_FZF.startswith("@") and os.path.isfile(DEFAULT_FZF):
+        return DEFAULT_FZF
+    return shutil.which("fzf")
+
+
+def prompt_user_fzf(stored, fzf_bin):
+    cmd = [
+        fzf_bin,
+        "--multi",
+        "--layout=reverse",
+        "--height=~50%",
+        "--border=rounded",
+        "--border-label= Pi provider credentials ",
+        "--info=inline-right",
+        "--cycle",
+        "--prompt=provider> ",
+        "--marker=✓ ",
+        "--pointer=▸",
+        "--footer=space toggle · ctrl-a all · ctrl-x none · ⏎ confirm · esc cancel",
+        "--expect=ctrl-x",
+        "--bind=space:toggle,ctrl-a:toggle-all,enter:accept-non-empty",
+    ]
+    try:
+        result = subprocess.run(
+            cmd,
+            input="\n".join(stored) + "\n",
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+    except (OSError, KeyboardInterrupt):
+        return None
+    if result.returncode != 0:
+        return None
+    lines = result.stdout.splitlines()
+    if not lines:
+        return None
+    key, *items = lines
+    if key == "ctrl-x":
+        return ["none"]
+    selected = [item for item in items if item]
+    return selected or None
+
+
+def prompt_user_text(stored):
     print("Select Pi provider credentials for this session:", file=sys.stderr)
     for index, name in enumerate(stored, 1):
         print(f"  {index}) {name}", file=sys.stderr)
@@ -225,6 +276,13 @@ def prompt_user(stored):
         if selected is not None:
             return selected
         print(f"pi-yolo: {error}", file=sys.stderr)
+
+
+def prompt_user(stored):
+    fzf_bin = find_fzf()
+    if fzf_bin:
+        return prompt_user_fzf(stored, fzf_bin)
+    return prompt_user_text(stored)
 
 
 def pop_slice(argv, idx):

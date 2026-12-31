@@ -1,19 +1,25 @@
 """Unit tests for packages/pi/select-provider.py."""
 
+import fcntl
+import importlib.machinery
 import importlib.util
 import json
 import os
 import pty
 import select
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
+import time
 from pathlib import Path
 
 script = Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location("select_provider", script)
+loader = importlib.machinery.SourceFileLoader("select_provider", str(script))
+spec = importlib.util.spec_from_loader("select_provider", loader)
 mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
+loader.exec_module(mod)
 
 
 def make_stub(tmp):
@@ -119,39 +125,83 @@ res = run_hook(["--continue"], auth=stored)
 assert res.returncode == 1, res
 assert "anthropic" in res.stderr and "google-ai-ultra" in res.stderr and "gemini" in res.stderr, res.stderr
 
-# Interactive TTY selection.
-with tempfile.TemporaryDirectory(prefix="pi-select-tty-") as tmp:
-    stub = make_stub(tmp)
-    home = Path(tmp) / "home"
-    pi_dir = home / ".pi/agent"
-    pi_dir.mkdir(parents=True)
-    (pi_dir / "auth.json").write_text(json.dumps(stored), encoding="utf-8")
-    env = dict(os.environ, HOME=str(home))
-    env.pop("PI_CODING_AGENT_DIR", None)
-    env.pop("AGENT_SANDBOX_AUTH_KEYS", None)
-    master, slave = pty.openpty()
-    try:
-        proc = subprocess.Popen(
-            [sys.executable, "-I", str(script), *pack([], [], [], [str(stub), "run"])],
-            env=env,
-            stdin=slave,
-            stdout=subprocess.PIPE,
-            stderr=slave,
-            close_fds=True,
-        )
-        os.close(slave)
-        prompt = b""
-        while b"Provider [" not in prompt:
-            ready, _, _ = select.select([master], [], [], 5)
-            assert ready, prompt
-            prompt += os.read(master, 4096)
-        assert b"1) anthropic" in prompt and b"2) google-ai-ultra" in prompt, prompt
-        os.write(master, b"2\n")
-        stdout = proc.stdout.read().decode("utf-8")
-        assert proc.wait(timeout=5) == 0
-        assert json.loads(stdout) == {"keys": "google-ai-ultra", "argv": ["run"]}
-    finally:
-        os.close(master)
+# Interactive TTY selection (fzf and fallback text prompt).
+def run_tty(keys, *, wait_for=None, extra_env=None):
+    with tempfile.TemporaryDirectory(prefix="pi-select-tty-") as tmp:
+        stub = make_stub(tmp)
+        home = Path(tmp) / "home"
+        pi_dir = home / ".pi/agent"
+        pi_dir.mkdir(parents=True)
+        (pi_dir / "auth.json").write_text(json.dumps(stored), encoding="utf-8")
+        env = dict(os.environ, HOME=str(home))
+        env.pop("PI_CODING_AGENT_DIR", None)
+        env.pop("AGENT_SANDBOX_AUTH_KEYS", None)
+        env.pop("FZF_DEFAULT_OPTS", None)
+        env.pop("FZF_DEFAULT_OPTS_FILE", None)
+        if extra_env:
+            env.update(extra_env)
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-I", str(script), *pack([], [], [], [str(stub), "run"])],
+                env=env,
+                stdin=slave,
+                stdout=subprocess.PIPE,
+                stderr=slave,
+                close_fds=True,
+            )
+            os.close(slave)
+            prompt = b""
+            dsr_replied = False
+            deadline = time.monotonic() + 5
+            while wait_for is not None and wait_for not in prompt:
+                remaining = deadline - time.monotonic()
+                assert remaining > 0, prompt
+                ready, _, _ = select.select([master], [], [], remaining)
+                assert ready, prompt
+                chunk = os.read(master, 4096)
+                prompt += chunk
+                if not dsr_replied and b"\x1b[6n" in chunk:
+                    os.write(master, b"\x1b[1;1R")
+                    dsr_replied = True
+            os.write(master, keys)
+            stdout = proc.stdout.read().decode("utf-8")
+            rc = proc.wait(timeout=5)
+            return rc, stdout, prompt
+        finally:
+            os.close(master)
+
+
+# Fallback text prompt when fzf is disabled.
+rc, stdout, prompt = run_tty(b"2\n", wait_for=b"Provider [", extra_env={"PI_SELECT_PROVIDER_FZF": ""})
+assert rc == 0, (rc, stdout, prompt)
+assert b"1) anthropic" in prompt and b"2) google-ai-ultra" in prompt, prompt
+assert json.loads(stdout) == {"keys": "google-ai-ultra", "argv": ["run"]}
+
+# fzf multi-select: space toggles in place, ctrl-a selects all, ctrl-x selects none, esc cancels.
+fzf_bin = mod.find_fzf()
+assert mod.DEFAULT_FZF.startswith("@") or fzf_bin, "expected substituted fzf path"
+if fzf_bin:
+    # Toggle first, move down, toggle second, confirm -> both providers.
+    rc, stdout, _ = run_tty(b" \x1b[B \r", wait_for=b"provider>")
+    assert rc == 0 and json.loads(stdout) == {"keys": "anthropic,google-ai-ultra", "argv": ["run"]}, (rc, stdout)
+
+    # Toggle first, untoggle first, move down, confirm -> second provider only.
+    rc, stdout, _ = run_tty(b"  \x1b[B\r", wait_for=b"provider>")
+    assert rc == 0 and json.loads(stdout) == {"keys": "google-ai-ultra", "argv": ["run"]}, (rc, stdout)
+
+    # Ctrl-A selects all, confirm -> all stored providers.
+    rc, stdout, _ = run_tty(b"\x01\r", wait_for=b"provider>")
+    assert rc == 0 and json.loads(stdout) == {"keys": "anthropic,google-ai-ultra", "argv": ["run"]}, (rc, stdout)
+
+    # Ctrl-X selects none -> empty keys.
+    rc, stdout, _ = run_tty(b"\x18", wait_for=b"provider>")
+    assert rc == 0 and json.loads(stdout) == {"keys": "", "argv": ["run"]}, (rc, stdout)
+
+    # Esc cancels -> exit 130.
+    rc, stdout, _ = run_tty(b"\x1b", wait_for=b"provider>")
+    assert rc == 130 and stdout == "", (rc, stdout)
 
 # Selection parser edge cases.
 assert mod.parse_selection("1,2", ["anthropic", "google-ai-ultra"]) == (["anthropic", "google-ai-ultra"], None)
