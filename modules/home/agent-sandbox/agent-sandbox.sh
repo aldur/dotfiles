@@ -358,6 +358,10 @@ if [ "$argc_no_syd" = 0 ]; then
     -mtrace/allow_unsafe_exec_memory:1 -mtrace/allow_unsafe_exec_nopie:1
     -mtrace/allow_unsafe_filename:1 -mtrace/allow_unsafe_proc_pid_status:1
   )
+  if [ "${HOSTTYPE:-}" = aarch64 ]; then
+    # Nixpkgs libraries are not built with -mexecute-only, so XOM faults on aarch64.
+    syd_args+=(-mtrace/allow_unsafe_noxom:1)
+  fi
   if [ "$network_mode" != host ]; then
     syd_args+=(-mtrace/allow_unsafe_any_addr:1)
   fi
