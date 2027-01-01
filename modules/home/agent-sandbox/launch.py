@@ -452,6 +452,14 @@ class Policy:
         live = credentials(login, private, kind, resources, scratch=scratch, scoped_auth=scoped_auth)
         mounts = self.bind(private, path, readonly=False)
         mounts += self.bind(live, path / ".login", readonly=False)
+        if kind == "agy":
+            projects = directory(login / ".sandbox-state" / key / "projects")
+            # Resume reads the project before the CLI can create its default.
+            default = projects / "default-cli-project.json"
+            with lock_directory(projects, wait=True):
+                if not os.path.lexists(default):
+                    replace_auth(default, b'{"id":"default-cli-project","name":"CLI Project","projectResources":{}}')
+            mounts += self.bind(projects, self.home / ".gemini/config/projects", readonly=False)
         if kind == "pi":
             mounts += self.bind(live / AUTH[kind], path / AUTH[kind], readonly=False)
         if kind == "codex":

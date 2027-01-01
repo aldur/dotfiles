@@ -125,6 +125,11 @@ path. To find a missing session, check `--workspace` first.
 | Claude | `~/.claude/sessions` and `~/.claude/projects` |
 | Pi | `sessions` under `PI_CODING_AGENT_DIR` or `~/.pi/agent` |
 
+Antigravity also needs the project record to resume a conversation. The
+sandbox mounts `.sandbox-state/<workspace-key>/projects` from the login
+directory at `~/.gemini/config/projects`. It restores the default project
+if the record is missing.
+
 To import older transcripts, stop writers and preview the copy from the
 dotfiles checkout. Add `--apply` after you check the paths. The script
 keeps originals and skips existing files.

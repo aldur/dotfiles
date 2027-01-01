@@ -114,6 +114,7 @@ def agy_bell(launcher):
         }}},
         {'text': 'Waiting for task.'},
         {'text': 'Task finished.'},
+        {'text': 'Conversation resumed.'},
     ])
 
     class Gemini(BaseHTTPRequestHandler):
@@ -132,8 +133,9 @@ def agy_bell(launcher):
         Thread(target=server.serve_forever, daemon=True).start()
         env = dict(os.environ, GEMINI_API_KEY='fixture',
                    GOOGLE_GEMINI_BASE_URL=f'http://127.0.0.1:{server.server_port}')
-        tty = Terminal([launcher, '--env', 'GEMINI_API_KEY', '--env', 'GOOGLE_GEMINI_BASE_URL',
-                        '--', '--settings', '{"modelProvider":"gemini"}', '-i', 'test'], env)
+        command = [launcher, '--env', 'GEMINI_API_KEY', '--env', 'GOOGLE_GEMINI_BASE_URL',
+                   '--', '--settings', '{"modelProvider":"gemini"}']
+        tty = Terminal([*command, '-i', 'test'], env)
 
         def bells():
             # Terminal title and color queries also end with BEL.
@@ -150,7 +152,12 @@ def agy_bell(launcher):
             tty.until(lambda: 'Task finished.' in tty.text() and bells() == 1, 'missing completion bell')
         finally:
             tty.close()
-    print('passed: Antigravity question and idle completion bells', flush=True)
+        tty = Terminal([*command, '--continue', '-i', 'continue'], env)
+        try:
+            tty.until(lambda: 'Conversation resumed.' in tty.text(), 'Antigravity could not resume')
+        finally:
+            tty.close()
+    print('passed: Antigravity bells and conversation resume', flush=True)
 
 
 def cli(config, kind):

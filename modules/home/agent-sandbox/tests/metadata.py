@@ -620,6 +620,7 @@ Path("agy-installation").write_text((root / "installation_id").read_text())
 (root / "new-token").replace(root / "antigravity-oauth-token")
 (root / "conversations/marker").touch()
 (root / "brain/marker").touch()
+(root.parent / "config/projects/marker").touch()
 (root / "settings.json").touch()
 """, "--profile", "agy")
     for workspace in (repo, other):
@@ -629,6 +630,7 @@ root = Path.home() / ".gemini/antigravity-cli"
 assert (root / "installation_id").read_text() == {installation.read_text()!r}
 assert json.loads((root / "antigravity-oauth-token").read_text())["token"] == "fixture"
 assert not (root / "settings.json").exists()
+assert (root.parent / "config/projects/marker").exists() == {workspace == repo}
 for name in ("conversations", "brain"):
     assert (root / name / "marker").exists() == {workspace == repo}
 """, "--profile", "agy")
