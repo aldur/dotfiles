@@ -128,11 +128,14 @@ close_extra_fds() {
   done
 }
 
-uid=$(id -u)
+uid=$EUID
 username=$(id -un)
 host_runtime=${XDG_RUNTIME_DIR:-/run/user/$uid}
 runtime=/run/user/$uid
-home_dir=$(realpath -ms -- "$HOME")
+home_dir=$HOME
+if [[ $home_dir != /* || $home_dir/ == *//* || $home_dir/ == */./* || $home_dir/ == */../* || $home_dir == *$'\n' ]]; then
+  home_dir=$(realpath -ms -- "$HOME")
+fi
 
 # Expand only a leading ~/, never evaluate shell code from a path option.
 expand_path() {
@@ -230,7 +233,7 @@ cleanup() {
   if [ -d "${stores[0]:-}" ]; then
     (
       close_extra_fds
-      exec "$sandbox_python" -I "$sandbox_launcher" --clean-stores
+      exec "$sandbox_python" -I -S "$sandbox_launcher" --clean-stores
     ) </dev/null >/dev/null 2>&1 &
   fi
 }
@@ -402,7 +405,7 @@ elif [ "$network_mode" != host ]; then
   exec {tun}>&-
   # The supervisor stops pasta and its children when this wrapper exits.
   network_prefix=(
-    "$sandbox_python" -I "$sandbox_network" --pasta "$sandbox_pasta"
+    "$sandbox_python" -I -S "$sandbox_network" --pasta "$sandbox_pasta"
     --nft "$sandbox_nft" "${host_args[@]}"
     --bwrap "$sandbox_bwrap" --seccomp "$seccomp_filter"
   )
@@ -413,7 +416,7 @@ elif [ "$network_mode" != host ]; then
 fi
 
 launch=(
-  "$sandbox_python" -I "$sandbox_launcher"
+  "$sandbox_python" -I -S "$sandbox_launcher"
   --home "$home_dir" --git-write "$argc_git_write" "${agent_args[@]}"
   "${store_args[@]}"
   "${hide_args[@]}"

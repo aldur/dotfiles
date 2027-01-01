@@ -3,7 +3,7 @@
 import argparse
 from contextlib import ExitStack
 import ctypes
-import ipaddress
+import json
 import os
 from pathlib import Path
 import select
@@ -17,11 +17,10 @@ import time
 
 PR_SET_PDEATHSIG = 1
 PR_SET_CHILD_SUBREAPER = 36
-PR_CAP_AMBIENT = 47
-PR_CAP_AMBIENT_CLEAR_ALL = 4
 
 
 def resolver(text):
+    import ipaddress
     addresses = {4: "169.254.1.53", 6: "fd00::53"}
     seen, lines, args = set(), [], []
     for line in text.splitlines():
@@ -44,6 +43,7 @@ def resolver(text):
 
 # Resolve once so the client and the firewall use the same addresses.
 def endpoints(names, *, explicit=False):
+    import ipaddress
     hosts = []
     addresses = {4: set(), 6: set()}
 
@@ -136,7 +136,7 @@ def cleanup():
                 pass
         except ChildProcessError:
             return
-        time.sleep(0.02)
+        time.sleep(0.002)
 
 
 def main():
@@ -146,9 +146,8 @@ def main():
     parser.add_argument("--allow-host", action="append", default=[])
     parser.add_argument("--extra-host", action="append", default=[])
     parser.add_argument("--internet", action="store_true")
-    parser.add_argument("--pasta")
-    parser.add_argument("--bwrap")
-    parser.add_argument("--wait-dir", type=Path)
+    parser.add_argument("--pasta", required=True)
+    parser.add_argument("--bwrap", required=True)
     parser.add_argument("--seccomp", required=True)
     options, command = parser.parse_known_args()
     command = command[1:]
@@ -165,84 +164,75 @@ def main():
     if os.getppid() != parent:
         return 143
 
-    if options.wait_dir is not None:
-        # This is still the trusted launcher, before the filesystem sandbox.
-        # Keep the host PID namespace so shared reservation records stay valid.
-        ready = options.wait_dir / "ready.new"
-        ready.write_text(str(os.getpid()))
-        ready.replace(options.wait_dir / "ready")
-        deadline = time.monotonic() + 15
-        while not (options.wait_dir / "go").exists():
-            if time.monotonic() >= deadline:
-                raise RuntimeError("private network setup timed out")
-            time.sleep(0.02)
-        subprocess.run([options.nft, "-f", options.wait_dir / "rules"], check=True)
-        # Clear ambient CAP_NET_ADMIN before exec of the ordinary launcher.
-        if libc.prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0):
-            raise OSError(ctypes.get_errno(), "cannot clear ambient capabilities")
-        fd = os.open(options.seccomp, os.O_RDONLY)
-        os.dup2(fd, 3, inheritable=True)
-        os.set_inheritable(3, True)
-        if fd != 3:
-            os.close(fd)
-        os.execv(command[0], command)
-
-    if not options.pasta or not options.bwrap:
-        parser.error("--pasta and --bwrap are required")
-
     with tempfile.TemporaryDirectory(prefix="agent-sandbox-network-") as directory:
         directory = Path(directory)
-        path = directory / "resolv.conf"
         host = Path("/etc/resolv.conf")
-        addresses = None
-        extra, pinned = endpoints(options.extra_host, explicit=True)
         if options.internet:
-            hosts = Path("/etc/hosts")
-            entries = hosts.read_text() if pinned and hosts.exists() else ""
             text, dns = resolver(host.read_text() if host.exists() else "")
         else:
-            addresses, entries = endpoints(name for name in options.allow_host if name not in options.extra_host)
-            entries = "127.0.0.1 localhost\n::1 localhost\n" + entries
             text, dns = "", []
-        if entries or pinned:
-            hosts = directory / "hosts"
-            hosts.write_text(pinned + entries)
-            index = command.index("--")
-            command[index:index] = ["--hosts", str(hosts)]
-        (directory / "rules").write_text(firewall(addresses, extra))
-        path.write_text(text)
-        index = command.index("--")
-        command[index:index] = ["--resolv-conf", str(path)]
+        info_r, info_w = os.pipe()
+        go_r, go_w = os.pipe()
         try:
-            # The first bubblewrap only creates the network namespace. The
-            # trusted launcher then builds the normal empty-root sandbox.
+            # The first bubblewrap creates the network namespace and launches
+            # the trusted launcher directly while pasta and DNS initialize.
             # --dev-bind: --bind adds nodev, and the inner sandbox mounts its
             # /dev/null and the other devices from this tree.
+            index = command.index("--")
+            command[index:index] = [
+                "--resolv-conf", str(directory / "resolv.conf"),
+                "--net-setup", str(go_r), options.nft, str(directory), options.seccomp,
+            ]
             process = subprocess.Popen([
                 options.bwrap, "--die-with-parent", "--unshare-user", "--unshare-net",
-                "--cap-add", "CAP_NET_ADMIN", "--dev-bind", "/", "/", "--", sys.executable, "-I", __file__,
-                "--wait-dir", str(directory), "--nft", options.nft, "--seccomp", options.seccomp, "--", *command,
-            ])
+                "--cap-add", "CAP_NET_ADMIN", "--dev-bind", "/", "/",
+                "--info-fd", str(info_w), "--", *command,
+            ], pass_fds=(info_w, go_r))
+            os.close(info_w)
+            os.close(go_r)
+            info_w = go_r = -1
 
-            def wait_file(path, children):
-                deadline = time.monotonic() + 15
-                while not path.exists():
-                    if any(child.poll() is not None for child in children):
-                        raise RuntimeError("private network setup failed")
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError("private network setup timed out")
-                    time.sleep(0.02)
+            info_data = b""
+            with os.fdopen(info_r, "rb") as stream:
+                info_r = -1
+                info_data = stream.read()
+            if not info_data:
+                raise RuntimeError("private network setup failed")
+            pid = json.loads(info_data)["child-pid"]
 
-            wait_file(directory / "ready", [process])
-            pid = int((directory / "ready").read_text())
             pasta = subprocess.Popen([
                 options.pasta, "--foreground", "--config-net", "--quiet", "--no-map-gw",
                 "-t", "none", "-u", "none", "-T", "none", "-U", "none", *dns,
                 "--pid", str(directory / "pasta.pid"),
                 "--userns", f"/proc/{pid}/ns/user", "--netns", f"/proc/{pid}/ns/net",
             ])
-            wait_file(directory / "pasta.pid", [process, pasta])
-            (directory / "go").touch()
+
+            addresses = None
+            extra, pinned = endpoints(options.extra_host, explicit=True)
+            if options.internet:
+                hosts = Path("/etc/hosts")
+                entries = hosts.read_text() if pinned and hosts.exists() else ""
+            else:
+                addresses, entries = endpoints(name for name in options.allow_host if name not in options.extra_host)
+                entries = "127.0.0.1 localhost\n::1 localhost\n" + entries
+            has_hosts = bool(entries or pinned)
+            if has_hosts:
+                (directory / "hosts").write_text(pinned + entries)
+            (directory / "rules").write_text(firewall(addresses, extra))
+            (directory / "resolv.conf").write_text(text)
+
+            deadline = time.monotonic() + 15
+            while not (directory / "pasta.pid").exists():
+                if any(child.poll() is not None for child in (process, pasta)):
+                    raise RuntimeError("private network setup failed")
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("private network setup timed out")
+                time.sleep(0.002)
+
+            os.write(go_w, b"H" if has_hosts else b"N")
+            os.close(go_w)
+            go_w = -1
+
             # Sleep until either child exits. An interactive session can last days.
             with ExitStack() as stack:
                 poll = select.poll()
@@ -264,6 +254,9 @@ def main():
             result = process.wait()
             return result if result >= 0 else 128 - result
         finally:
+            for fd in (info_r, info_w, go_r, go_w):
+                if fd >= 0:
+                    os.close(fd)
             for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
                 signal.signal(signum, signal.SIG_IGN)
             cleanup()

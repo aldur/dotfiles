@@ -1,19 +1,15 @@
 """Host-side mount policy and lifecycle; the public CLI remains the argc script."""
 
 import argparse
-import ctypes
 from contextlib import ExitStack, closing, contextmanager
+import ctypes
 import fcntl
-import hashlib
-import http.client
 import json
 import os
+from pathlib import Path
 import re
 import resource
-import runpy
 import select
-from pathlib import Path
-import shutil
 import signal
 import socket
 import stat
@@ -21,7 +17,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import uuid
 
 
 BROAD_PATHS = {Path(path) for path in (
@@ -282,6 +277,7 @@ def credentials(host, private, kind, resources, *, scratch=None, scoped_auth=Fal
     with lock_directory(host, wait=True):
         if not path.is_symlink() or path.readlink() != link:
             # Import a host sign-in or logout, including a previous sandbox login.
+            import hashlib
             data = read_auth(path)
             legacy = host / ".agent-sandbox-auth.json"
             record = json.loads(read_auth(legacy) or b"{}")
@@ -300,6 +296,7 @@ def credentials(host, private, kind, resources, *, scratch=None, scoped_auth=Fal
         if kind == "agy":
             # The CLI cannot create the ID through a dangling link.
             if not os.path.lexists(live / "installation_id"):
+                import uuid
                 replace_auth(live / "installation_id", str(uuid.uuid4()).encode())
             (private / "installation_id").symlink_to(".login/installation_id")
 
@@ -384,6 +381,7 @@ class Policy:
             fail("Docker requires a socket owned by the current non-root user")
 
         # Check the same socket that we mount, even if its path is replaced.
+        import http.client
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(2)
             client.connect(f"/proc/self/fd/{fd}")
@@ -405,6 +403,8 @@ class Policy:
                 security = details.get("SecurityOptions") if isinstance(details, dict) else None
                 if not isinstance(security, list) or "name=rootless" not in security:
                     fail("Docker daemon is not rootless; rootful Docker is not allowed")
+            except http.client.HTTPException as error:
+                fail(str(error))
             finally:
                 connection.close()
         return mounts
@@ -684,18 +684,33 @@ class Policy:
         linked = set()
         for root in restrictions.union(self.nested.values()):
             if root.is_dir():
-                entries = (
-                    os.path.join(parent, name)
-                    for parent, _, files in os.walk(
-                        root, followlinks=False, onerror=lambda error: restriction_walk_error(error, root)
-                    )
-                    for name in files
-                )
+                stack = [str(root)]
+                while stack:
+                    current = stack.pop()
+                    try:
+                        entries = os.scandir(current)
+                    except OSError as error:
+                        restriction_walk_error(error, root)
+                        continue
+                    with entries:
+                        for entry in entries:
+                            try:
+                                if entry.is_symlink():
+                                    continue
+                                if entry.is_dir(follow_symlinks=False):
+                                    stack.append(entry.path)
+                                    continue
+                                info = entry.stat(follow_symlinks=False)
+                            except FileNotFoundError as error:
+                                walk_error(error, root)
+                                continue
+                            key = (info.st_dev, info.st_ino)
+                            restrictions.update(hardlinks.get(key, ()))
+                            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                                linked.add(key)
             else:
-                entries = (root,)
-            for path in entries:
                 try:
-                    info = os.lstat(path)
+                    info = os.lstat(root)
                 except FileNotFoundError as error:
                     walk_error(error, root)
                     continue
@@ -831,7 +846,7 @@ def browser_sandbox(resources, listener, mounts, scratch, system, store, log):
             "--bind", scratch / "downloads", "/run/playwright-tmp",
             "--tmpfs", "/tmp", "--dir", "/profiles",
             "--setenv", "HOME", "/profiles", "--chdir", "/profiles", *system,
-            "--", sys.executable, "-I", __file__, "--serve-browser",
+            "--", sys.executable, "-I", "-S", __file__, "--serve-browser",
         ]
         if "--unshare-net" in mounts:
             command.insert(1, "--unshare-net")
@@ -989,6 +1004,7 @@ def main(resources):
     parser.add_argument("--store-shell")
     parser.add_argument("--nix")
     parser.add_argument("--scratch", type=Path)
+    parser.add_argument("--net-setup", nargs=4)
     options, command = parser.parse_known_args()
     command = command[1:]
     separator = command.index("--")
@@ -1026,16 +1042,52 @@ def main(resources):
             raise OSError(ctypes.get_errno(), "cannot set parent death signal")
         if os.getppid() != parent:
             interrupted(signal.SIGTERM, None)
+        if options.net_setup:
+            go_fd, nft, net_dir, seccomp_path = options.net_setup
+            go_fd = int(go_fd)
+            try:
+                poll = select.poll()
+                poll.register(go_fd, select.POLLIN)
+                if not poll.poll(15000):
+                    fail("private network setup timed out")
+                flag = os.read(go_fd, 1)
+            finally:
+                os.close(go_fd)
+            if flag not in (b"H", b"N"):
+                fail("private network setup failed")
+            if flag == b"H":
+                options.hosts = Path(net_dir) / "hosts"
+            subprocess.run([nft, "-f", Path(net_dir) / "rules"], check=True)
+            # Clear ambient CAP_NET_ADMIN before continuing launcher setup.
+            if libc.prctl(47, 4, 0, 0, 0) != 0:
+                raise OSError(ctypes.get_errno(), "cannot clear ambient capabilities")
+            fd = os.open(seccomp_path, os.O_RDONLY)
+            os.dup2(fd, 3, inheritable=True)
+            os.set_inheritable(3, True)
+            if fd != 3:
+                os.close(fd)
         scratch = options.scratch or policy.reservations.scratch(resources)
         if options.store_shell and not options.scratch:
             # Mount the overlay once before the two sandboxes split.
             root = directory(scratch / "nix")
             seed = options.store_seed.resolve(strict=True) if options.store_seed else Path("/")
+            sep = sys.argv.index("--", 1)
+            reexec = []
+            it = iter(sys.argv[1:sep])
+            for item in it:
+                if item == "--net-setup":
+                    for _ in range(4):
+                        next(it, None)
+                else:
+                    reexec.append(item)
+            if options.net_setup and options.hosts is not None:
+                reexec += ["--hosts", str(options.hosts)]
+            reexec += sys.argv[sep:]
             process = subprocess.Popen([
                 mounts[0], "--die-with-parent", "--unshare-user", "--dev-bind", "/", "/",
                 "--overlay-src", seed / "nix/store", "--overlay",
                 directory(root / "upper"), directory(root / "work"), directory(root / "store"),
-                "--", sys.executable, "-I", __file__, "--scratch", scratch, *sys.argv[1:],
+                "--", sys.executable, "-I", "-S", __file__, "--scratch", scratch, *reexec,
             ], pass_fds=(3,))
             result = process.wait()
             # The daemon creates state on the first Nix request. Its store
@@ -1068,6 +1120,7 @@ def main(resources):
         # In host mode Syd binds musl's DNS socket to loopback. Resolve
         # Codex service names before Syd starts so wildcard binds stay restricted.
         if config is None and options.syd and any(kind == "codex" for kind, *_ in options.agent):
+            import runpy
             _, entries = runpy.run_path("@network@")["endpoints"]("@openai@".split())
             if entries:
                 hosts = Path("/etc/hosts")
@@ -1119,7 +1172,10 @@ def main(resources):
             ]
         grants = []
         pinned = []
-        key = hashlib.sha256(os.fsencode(writable[0][0])).hexdigest()
+        key = None
+        if options.agent:
+            import hashlib
+            key = hashlib.sha256(os.fsencode(writable[0][0])).hexdigest()
         state, pi_mounts = [], []
         pi_state = ()
         selected = set()
@@ -1252,6 +1308,7 @@ def main(resources):
                 os.close(pidfd)
         result = process.wait()
         if result and log is not None:
+            import shutil
             log.seek(0)
             shutil.copyfileobj(log, sys.stderr.buffer)
         return result if result >= 0 else 128 - result
@@ -1277,6 +1334,6 @@ if __name__ == "__main__":
         with ExitStack() as resources:
             result = main(resources)
         sys.exit(result)
-    except (OSError, ValueError, RuntimeError, http.client.HTTPException) as error:
+    except (OSError, ValueError, RuntimeError) as error:
         print(f"agent-sandbox: {error}", file=sys.stderr)
         sys.exit(1)

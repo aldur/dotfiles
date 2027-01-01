@@ -145,6 +145,15 @@ let
 
   cli = sandboxOptions.cli "generic tools, no agent state";
   browser = if nixPackage == null then null else pkgs.playwright-lazy or null;
+  compilePython =
+    name: src:
+    pkgs.runCommandLocal "${name}.pyc" { } ''
+      ${python}/bin/python3 -I -S -c '
+        import py_compile, sys
+        py_compile.compile(sys.argv[1], cfile=sys.argv[2], dfile=sys.argv[3], doraise=True)
+      ' ${src} "$out" "${name}.py"
+    '';
+
   shellConfig = ''
     sandbox_name=agent-sandbox
     hostname_pattern='^${sandboxOptions.hostnamePattern}$'
@@ -156,10 +165,10 @@ let
     sandbox_bwrap=${lib.escapeShellArg "${pkgs.bubblewrap}/bin/bwrap"}
     sandbox_pasta=${lib.escapeShellArg "${passt}/bin/pasta"}
     sandbox_nft=${pkgs.nftables}/bin/nft
-    sandbox_network=${pkgs.replaceVars ./network.py { rejectPrivate = ../../shared/reject-private.nft; }}
+    sandbox_network=${compilePython "network" (pkgs.replaceVars ./network.py { rejectPrivate = ../../shared/reject-private.nft; })}
     # Grants are mounted nodev, so a hidden file is an empty file, not /dev/null.
     sandbox_empty_file=${lib.escapeShellArg "${pkgs.emptyFile}"}
-    sandbox_launcher=${pkgs.replaceVars ./launch.py {
+    sandbox_launcher=${compilePython "launch" (pkgs.replaceVars ./launch.py {
       inherit (pkgs) coreutils;
       network = ./network.py;
       browser = lib.optionalString (browser != null) (builtins.unsafeDiscardStringContext (toString browser.browser));
@@ -167,7 +176,7 @@ let
       openai = lib.concatStringsSep " " openai;
       trustArgs = lib.optionalString (nixPackage != null && lib.versionOlder nixPackage.version "2.36")
         "--extra-experimental-features daemon-trust-override";
-    }}
+    })}
     seccomp_filter=${lib.escapeShellArg "${seccompFilter}"}
     private_store=${if privateStore then "1" else "0"}
     sandbox_git_config=${lib.optionalString (!privateStore) (toString gitConfig)}
