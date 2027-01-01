@@ -136,6 +136,10 @@ in
       # Keep terminal/tmux scrollback with Pi 1.0's regular UI mode.
       settings.tuiMode = lib.mkDefault "regular";
       settings.quietStartup = lib.mkDefault false;
+      # Expose pi-web-access to pi-subagents children (foreground and background).
+      settings.subagents.defaultSubagentOnlyExtensions = lib.mkIf (pkgs.pi.plugins ? pi-web-access) (
+        lib.mkDefault [ pkgs.pi.plugins.pi-web-access.entryPoint ]
+      );
 
       keybindings = lib.mkDefault {
         # Move within the prompt, then browse history.

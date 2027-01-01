@@ -106,7 +106,9 @@ pkgs.runCommand "pi-standalone-test" { } ''
   import json, sys
   from pathlib import Path
   agent = Path(sys.argv[1])
-  assert json.loads((agent / "settings.json").read_text())["tuiMode"] == "regular"
+  settings = json.loads((agent / "settings.json").read_text())
+  assert settings["tuiMode"] == "regular"
+  assert settings["subagents"]["defaultSubagentOnlyExtensions"] == [${builtins.toJSON pi.plugins.pi-web-access.entryPoint}], settings
   assert "ctrl+p" in json.loads((agent / "keybindings.json").read_text())["tui.editor.cursorUp"]
   browser = json.loads((agent / "mcp.json").read_text())["mcpServers"]["playwright-lazy"]
   assert Path(browser["command"]).is_file()
