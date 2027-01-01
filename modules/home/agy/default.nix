@@ -39,8 +39,11 @@ in
           printf '%s\n' ${lib.escapeShellArg onboarding} > "$profile/cache/onboarding.json"
           ${lib.getExe pkgs.jq} -n --arg workspace "$PWD" \
             --arg command "${lib.getExe statusLine}" \
-            '{trustedWorkspaces: [$workspace], statusLine: {type: "command", command: $command}}' \
-            > "$profile/settings.json"
+            '{
+              trustedWorkspaces: [$workspace],
+              statusLine: {type: "command", command: $command},
+              notifications: true
+            }' > "$profile/settings.json"
           exec agy --dangerously-skip-permissions "$@"
         ''
       );
