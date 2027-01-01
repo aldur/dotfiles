@@ -41,10 +41,12 @@ in
         mkdir -p "$(dirname "$backup_dir/$relative")"
         mv "$target" "$backup_dir/$relative"
       fi
+      mkdir -p "$(dirname "$target")"
       ln -s "$source" "$target"
     }
     link_managed ${../../modules/home/agents/AGENTS.md} AGENTS.md
     link_managed ${pkgs.linkFarm "pi-skills" skills} skills
+    link_managed ${config.managedHome}/.pi/agent/extensions/subagent/config.json extensions/subagent/config.json
     exec ${lib.getExe pi} "$@"
   '';
 }).overrideAttrs

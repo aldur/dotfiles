@@ -12,6 +12,31 @@ let
   managedConfig = pkgs.writeText "pi-managed-config.json" (
     builtins.toJSON { inherit (cfg) settings keybindings mcp; }
   );
+  # Keep only core subagent launching/control (background + foreground, resume,
+  # steer, stop, wait) and disable unused workflow/mission/pane/watchdog tools.
+  subagentConfig = pkgs.writeText "pi-subagents-config.json" (
+    builtins.toJSON {
+      scheduledRuns.enabled = false;
+      disabledFeatures = [
+        "agent-management"
+        "watchdog"
+        "panes"
+        "missions"
+        "lane-management"
+        "spawn-budget-grants"
+        "preflight"
+        "lane-metadata"
+        "gates"
+        "usage-budgets"
+        "tool-budgets"
+        "control-overrides"
+        "extension-bindings"
+        "external-machines"
+        "session-sharing"
+        "workflow-scripts"
+      ];
+    }
+  );
 in
 {
   options.programs.pi = {
@@ -55,6 +80,7 @@ in
           ".pi/agent/.home-manager" = pkgs.emptyFile;
           ".pi/agent/AGENTS.md" = ../../modules/home/agents/AGENTS.md;
           ".pi/agent/skills" = skillTree;
+          ".pi/agent/extensions/subagent/config.json" = subagentConfig;
         };
 
     evalHarnesses = lib.mkOption {
@@ -177,13 +203,15 @@ in
       file = lib.mkIf cfg.enable ({
         ".pi/agent/.home-manager".text = "";
         ".pi/agent/skills".source = "${cfg.managedHome}/.pi/agent/skills";
+        ".pi/agent/extensions/subagent/config.json".source =
+          "${cfg.managedHome}/.pi/agent/extensions/subagent/config.json";
       });
 
       # Remove the Nix store links of the standalone launcher. Home Manager
       # does not replace a symlink that it does not own.
       activation.piStandaloneLinks = lib.mkIf cfg.enable (
         lib.hm.dag.entryBefore [ "checkLinkTargets" ] ''
-          for target in "$HOME"/.pi/agent/{AGENTS.md,skills}; do
+          for target in "$HOME"/.pi/agent/{AGENTS.md,skills,extensions/subagent/config.json}; do
             link=$(readlink "$target") || continue
             if [[ $link == ${builtins.storeDir}/* && $link != *-home-manager-files/* ]]; then
               run rm $VERBOSE_ARG "$target"
