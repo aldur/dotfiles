@@ -94,8 +94,10 @@ gpu = Path("/sys/dev/char/1:3/device")
 for flag, path in devices.items():
     run([wrapper, flag, "--", sys.executable, "-c", """
 import ctypes
+import errno
 import os
 from pathlib import Path
+import resource
 import sys
 
 device, *hidden = sys.argv[1:]
@@ -105,6 +107,16 @@ os.write(fd, b"fixture")
 os.close(fd)
 for name in hidden:
     assert not Path(name).exists(), name
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+if device == "/dev/kvm":
+    resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+else:
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    except OSError as error:
+        assert error.errno == errno.ENOSYS, error
+    else:
+        raise AssertionError("setrlimit should fail without --kvm")
 icd = Path("/run/opengl-driver/share/vulkan/icd.d/fixture.json")
 if device.startswith("/dev/dri/"):
     assert icd.read_text() == "fixture"

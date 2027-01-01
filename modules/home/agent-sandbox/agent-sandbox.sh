@@ -369,6 +369,10 @@ if [ "$argc_no_syd" = 0 ]; then
   if [ "$allow_journal" = 1 ] || [ "$argc_journal" = 1 ]; then
     syd_args+=(-mtrace/allow_unsafe_machine_id:1)
   fi
+  if [ "$argc_kvm" = 1 ]; then
+    # virtiofsd raises RLIMIT_NOFILE to the hard limit during VM startup.
+    syd_args+=(-mtrace/allow_unsafe_prlimit:1)
+  fi
   if [ "$argc_vsock" = 1 ]; then
     syd_args+=(-mtrace/allow_unsupp_socket:1)
   fi
