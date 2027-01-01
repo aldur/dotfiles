@@ -39,7 +39,38 @@ in
     pi-statusline = prev.callPackage ./plugins/pi-statusline { };
     pi-prompt-stash = final.callPackage ./plugins/pi-prompt-stash { };
     pi-daybreak = final.callPackage ./plugins/pi-daybreak { };
-    pi-subagent = final.callPackage ./plugins/pi-subagent { };
+    pi-subagents = prev.buildNpmPackage (finalAttrs: {
+      pname = "pi-subagents";
+      version = "0.91.0";
+      src = prev.fetchFromGitHub {
+        owner = "nicobailon";
+        repo = "pi-subagents";
+        tag = "v${finalAttrs.version}";
+        hash = "sha256-OuqiWwfX6fuO5z1Bfimtv2mIvp8nAeCdeSPVGcCB+UE=";
+      };
+      npmDepsHash = "sha256-2AYwgVIxZsdepjhjYa1k+B+MShkohgt2fMDRpcRmqtk=";
+      npmFlags = [
+        "--ignore-scripts"
+        "--omit=peer"
+      ];
+      buildPhase = ''
+        runHook preBuild
+        npm run build:pkg
+        npm prune --omit=dev --omit=peer --ignore-scripts --offline
+        runHook postBuild
+      '';
+      installPhase = ''
+        runHook preInstall
+        mkdir -p "$out"
+        # The CLI scripts would add a second Node runtime to the image.
+        rm -rf dist-pkg/install.mjs node_modules/.bin \
+          node_modules/acorn/bin node_modules/jiti/lib/jiti-cli.mjs node_modules/yaml/bin.mjs
+        cp -r dist-pkg/. node_modules "$out/"
+        runHook postInstall
+      '';
+      passthru.updatePin.verify = "nix build .#pi .#checks.x86_64-linux.pi-standalone";
+      passthru.entryPoint = "${finalAttrs.finalPackage}/bundle/index.js";
+    });
     pi-system-prompt = final.callPackage ./plugins/pi-system-prompt { };
     pi-throughput = final.callPackage ./plugins/pi-throughput { };
     pi-web-access = prev.buildNpmPackage (finalAttrs: {

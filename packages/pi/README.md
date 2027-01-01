@@ -220,8 +220,10 @@ cover case differences and model aliases.
 - [pi-startup-header](plugins/pi-startup-header): hides the default startup header.
 - [pi-statusline](plugins/pi-statusline): displays session status in the footer.
 - [pi-throughput](plugins/pi-throughput): displays response and prompt processing rates.
-- [pi-subagent](plugins/pi-subagent): stores a local copy of Pi's subagent extension.
-  Supports repeated `--agent <file.md>` options and tool-call model overrides.
+- [pi-subagents](https://pi.dev/packages/pi-subagents): subagent delegation
+  with built-in agents (`scout`, `worker`, `reviewer`, `researcher`, `oracle`,
+  `delegate`), background runs, resume, steering, and scripted workflows.
+  Bundled from upstream in [overlay.nix](overlay.nix).
 - [pi-system-prompt](plugins/pi-system-prompt): adds a read-only `/system-prompt` command.
 - [pi-prompt-stash](plugins/pi-prompt-stash): Alt+S stores or restores the prompt.
   If both contain text, it swaps them.

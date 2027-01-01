@@ -3,10 +3,10 @@ let
   inherit (pkgs) lib;
   variant =
     build:
-    pkgs.runCommand pkgs.pi.plugins.pi-subagent.name { } ''
+    pkgs.runCommand pkgs.pi.plugins.pi-subagents.name { } ''
       mkdir -p "$out"
       substitute ${./probe.ts} "$out/index.ts" \
-        --replace-fail '@subagent@' '${pkgs.pi.plugins.pi-subagent}/index.ts' \
+        --replace-fail '@subagent@' '${pkgs.pi.plugins.pi-subagents.entryPoint}' \
         --replace-fail '@build@' '${build}'
     '';
   pluginA = variant "A";
@@ -16,7 +16,7 @@ let
     pkgs.pi.override {
       selfUpdates = false;
       plugins = pkgs.pi.plugins // {
-        pi-subagent = plugin;
+        pi-subagents = plugin;
       };
     };
 in

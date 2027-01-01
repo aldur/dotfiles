@@ -47,20 +47,20 @@ class Pi:
     def start(self, root, build, user=True):
         self.request("get_state")
         receipt = json.loads((root / "loaded.jsonl").read_text().splitlines()[-1])
-        assert receipt == {"build": build, "child": False, "user": user}, receipt
+        assert receipt == {"build": build, "user": user}, receipt
 
-    def child(self, root, build, user=True):
-        result_path = root / "child-result.json"
+    def check_agents(self, root, build):
+        result_path = root / "agents-result.json"
         result_path.unlink(missing_ok=True)
-        self.request("prompt", message=f"/check-child {result_path}")
+        self.request("prompt", message=f"/check-agents {result_path}")
         deadline = time.monotonic() + 30
         while not result_path.exists():
-            assert time.monotonic() < deadline, "Child timeout"
+            assert time.monotonic() < deadline, "Agents check timeout"
             time.sleep(0.05)
-        result = json.loads(result_path.read_text())
-        assert result["details"]["results"][0]["exitCode"] == 0, result
-        receipt = json.loads((root / "loaded.jsonl").read_text().splitlines()[-1])
-        assert receipt == {"build": build, "child": True, "user": user}, receipt
+        payload = json.loads(result_path.read_text())
+        assert payload["build"] == build, payload
+        text = "\n".join(part.get("text", "") for part in payload["result"].get("content", []))
+        assert "worker" in text and "scout" in text and "probe" in text, payload
 
     def close(self):
         self.process.terminate()
@@ -87,10 +87,10 @@ with tempfile.TemporaryDirectory(prefix="pi-extensions-") as temporary:
       pi.registerCommand("user-extension", { description: "User extension", handler: async () => {} });
     }''')
 
-    # A clean home must load the bundled plugins in both processes.
+    # A clean home must load the bundled plugins and discover builtin + user agents.
     with contextlib.closing(Pi(wrapper_a, root)) as pi:
         pi.start(root, "A", user=False)
-        pi.child(root, "A", user=False)
+        pi.check_agents(root, "A")
 
     settings.write_text(json.dumps({"extensions": [str(user)], "theme": "dark"}))
     for wrapper, build in [(wrapper_a, "A"), (wrapper_b, "B")]:
@@ -101,24 +101,24 @@ with tempfile.TemporaryDirectory(prefix="pi-extensions-") as temporary:
             assert any(command["name"] == "system-prompt" for command in commands), commands
             sources = {command["name"]: command["sourceInfo"]["path"]
                        for command in commands if command["source"] == "extension"}
-            assert sources["check-child"] == (plugin_a if build == "A" else plugin_b), sources
+            assert sources["check-agents"] == (plugin_a if build == "A" else plugin_b), sources
             assert sources["user-extension"] == str(user), sources
             assert sources["system-prompt"].endswith("-pi-system-prompt/index.ts"), sources
-            assert len({sources[name] for name in ["check-child", "user-extension", "system-prompt"]}) == 3
-            pi.child(root, build)
+            assert len({sources[name] for name in ["check-agents", "user-extension", "system-prompt"]}) == 3
+            pi.check_agents(root, build)
 
-    # A later wrapper must not change the plugins in an earlier wrapper's children.
+    # A later wrapper must not change the plugins in an earlier wrapper.
     with contextlib.closing(Pi(wrapper_a, root)) as first:
         first.start(root, "A")
         with contextlib.closing(Pi(wrapper_b, root)) as second:
             second.start(root, "B")
-            first.child(root, "A")
-            second.child(root, "B")
+            first.check_agents(root, "A")
+            second.check_agents(root, "B")
 
     with contextlib.closing(Pi(wrapper_b, root, ["--no-extensions"])) as pi:
         pi.start(root, "B", user=False)
         commands = pi.request("get_commands")["commands"]
         assert not any(command["name"] == "user-extension" for command in commands), commands
-        pi.child(root, "B")
+        pi.check_agents(root, "B")
 
-print("Pi revisions, clean home, individual extensions, and children passed")
+print("Pi revisions, clean home, individual extensions, and subagents passed")
