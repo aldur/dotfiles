@@ -115,7 +115,7 @@ assert not (Path.home() / 'host-only').exists()
     assert (state / 'sessions/example').read_text() == 'session'
     assert json.loads((state / 'auth.json').read_text())['anthropic']['key'] == 'claude-secret'
     # With AGENT_SANDBOX_AUTH_KEYS, only listed keys are visible and merged back.
-    run([*sandbox, '--profile', 'pi', '--', sys.executable, '-c', """
+    scoped = subprocess.run([*sandbox, '--profile', 'pi', '--', sys.executable, '-c', """
 import json
 from pathlib import Path
 assert (Path.home() / '.pi/agent/sessions/example').read_text() == 'resumed'
@@ -127,11 +127,24 @@ assert data['google-ai-ultra']['access'] == 'gemini-v1'
 data['google-ai-ultra']['access'] = 'gemini-v2'
 data['anthropic'] = {'type': 'api_key', 'key': 'evil'}
 auth.write_text(json.dumps(data))
-"""], env=dict(env, AGENT_SANDBOX_AUTH_KEYS='google,google-ai-ultra'))
+"""], env=dict(env, AGENT_SANDBOX_AUTH_KEYS='google,google-ai-ultra'), capture_output=True, text=True)
+    assert scoped.returncode == 0, scoped
+    assert 'discarded credentials for unselected provider(s): anthropic' in scoped.stderr, scoped.stderr
     host_auth = json.loads((state / 'auth.json').read_text())
     assert host_auth['google-ai-ultra']['access'] == 'gemini-v2'
     assert host_auth['anthropic']['key'] == 'claude-secret'
     assert host_auth['openai-codex']['access'] == 'codex-secret'
+    # Empty AGENT_SANDBOX_AUTH_KEYS also warns when a session writes new credentials.
+    empty_scoped = subprocess.run([*sandbox, '--profile', 'pi', '--', sys.executable, '-c', """
+import json
+from pathlib import Path
+auth = Path.home() / '.pi/agent/auth.json'
+assert json.loads(auth.read_text()) == {}
+auth.write_text(json.dumps({'xai': {'type': 'api_key', 'key': 'xai-secret'}}))
+"""], env=dict(env, AGENT_SANDBOX_AUTH_KEYS=''), capture_output=True, text=True)
+    assert empty_scoped.returncode == 0, empty_scoped
+    assert 'discarded credentials for unselected provider(s): xai' in empty_scoped.stderr, empty_scoped.stderr
+    assert 'xai' not in json.loads((state / 'auth.json').read_text())
     # Non-interactive pi-yolo without a provider fails with a clear message.
     no_provider = subprocess.run([config['cases']['all']['launchers']['pi'], '--list-models'],
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True)

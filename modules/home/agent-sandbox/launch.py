@@ -237,27 +237,38 @@ def scoped_credentials(host, auth, name, scratch, resources, allowed):
     scoped = directory(scratch / f"scoped-{name}")
     scoped_auth = scoped / name
     replace_auth(scoped_auth, json.dumps(initial).encode())
-    if allowed:
-        @resources.callback
-        def finish_scoped():
-            try:
-                updated_raw = read_auth(scoped_auth)
-            except (RuntimeError, ValueError, OSError):
-                return
-            if updated_raw is None:
-                return
-            updated = json.loads(updated_raw)
-            new_slice = {key: updated[key] for key in allowed if key in updated}
-            if new_slice == initial:
-                return
-            with lock_directory(host, wait=True):
-                current = json.loads(read_auth(auth) or b"{}")
-                for key in allowed:
-                    if key in new_slice:
-                        current[key] = new_slice[key]
-                    else:
-                        current.pop(key, None)
-                replace_auth(auth, json.dumps(current).encode())
+    @resources.callback
+    def finish_scoped():
+        try:
+            updated_raw = read_auth(scoped_auth)
+        except (RuntimeError, ValueError, OSError):
+            return
+        if updated_raw is None:
+            return
+        updated = json.loads(updated_raw)
+        if not isinstance(updated, dict):
+            return
+        discarded = sorted(key for key in updated if key not in allowed)
+        if discarded:
+            names = ", ".join(discarded)
+            print(
+                f"agent-sandbox: discarded credentials for unselected provider(s): {names} "
+                "(use `pi-yolo auth login <provider>` or `--auth-provider` to save them)",
+                file=sys.stderr,
+            )
+        if not allowed:
+            return
+        new_slice = {key: updated[key] for key in allowed if key in updated}
+        if new_slice == initial:
+            return
+        with lock_directory(host, wait=True):
+            current = json.loads(read_auth(auth) or b"{}")
+            for key in allowed:
+                if key in new_slice:
+                    current[key] = new_slice[key]
+                else:
+                    current.pop(key, None)
+            replace_auth(auth, json.dumps(current).encode())
     return scoped
 
 
