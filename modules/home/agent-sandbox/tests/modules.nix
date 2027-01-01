@@ -28,6 +28,7 @@ let
     codex.codex = true;
     claude.claude = true;
     all = {
+      agy = true;
       codex = true;
       claude = true;
       pi = true;
@@ -62,6 +63,7 @@ let
     evaluate {
       home-manager.users.${base.config.mainUser}.programs.pi = agent "pi";
       programs.aldur = {
+        antigravity = agent "agy";
         codex = agent "codex";
         claude-code = agent "claude";
       };
@@ -87,6 +89,7 @@ let
           && !(home.home.shellAliases ? "${agent}-yolo")
         )
         [
+          "agy"
           "codex"
           "claude"
           "pi"

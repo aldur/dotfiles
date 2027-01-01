@@ -1,6 +1,7 @@
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -13,7 +14,6 @@ from common import BIN, HOME, Terminal, WORK, executable, run, wait_ready
 
 def codex_refresh(launcher, interrupt, *args):
     import base64
-    from http.server import ThreadingHTTPServer
 
     def tokens(expiry, refresh):
         account = dict(chatgpt_account_id='fixture', chatgpt_user_id='test', chatgpt_plan_type='plus')
@@ -103,7 +103,59 @@ def codex_refresh(launcher, interrupt, *args):
     print(f'passed: Codex login survives {interrupt}', flush=True)
 
 
+def agy_bell(launcher):
+    replies = iter([
+        {'functionCall': {'name': 'ask_question', 'args': {
+            'questions': [{'question': 'Pick one', 'options': ['red', 'blue']}],
+        }}},
+        {'functionCall': {'name': 'run_command', 'args': {
+            'CommandLine': 'touch started; while [ ! -f release ]; do sleep 0.1; done',
+            'WaitMsBeforeAsync': 500, 'toolSummary': 'Wait for release',
+        }}},
+        {'text': 'Waiting for task.'},
+        {'text': 'Task finished.'},
+    ])
+
+    class Gemini(BaseHTTPRequestHandler):
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            # The CLI also asks for a conversation title.
+            part = next(replies) if request.get('tools') else {'text': 'Bell test'}
+            response = {'candidates': [{'content': {'role': 'model', 'parts': [part]},
+                                        'finishReason': 'STOP'}]}
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            self.wfile.write(f'data: {json.dumps(response)}\n\n'.encode())
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Gemini) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        env = dict(os.environ, GEMINI_API_KEY='fixture',
+                   GOOGLE_GEMINI_BASE_URL=f'http://127.0.0.1:{server.server_port}')
+        tty = Terminal([launcher, '--env', 'GEMINI_API_KEY', '--env', 'GOOGLE_GEMINI_BASE_URL',
+                        '--', '--settings', '{"modelProvider":"gemini"}', '-i', 'test'], env)
+
+        def bells():
+            # Terminal title and color queries also end with BEL.
+            return re.sub(rb'\x1b\][^\x07\x1b]*\x07', b'', tty.output).count(b'\x07')
+
+        try:
+            tty.until(lambda: 'Question 1/1' in tty.text() and bells() == 1, 'missing question bell')
+            tty.output = b''
+            tty.send(b'1')
+            tty.until(lambda: 'Waiting for task.' in tty.text(), 'background task did not start')
+            assert (WORK / 'started').exists(), tty.text()
+            assert bells() == 0, 'bell while the task was running'
+            (WORK / 'release').touch()
+            tty.until(lambda: 'Task finished.' in tty.text() and bells() == 1, 'missing completion bell')
+        finally:
+            tty.close()
+    print('passed: Antigravity question and idle completion bells', flush=True)
+
+
 def cli(config, kind):
+    if kind == 'agy':
+        return agy_bell(config['cases']['all']['launchers'][kind])
     editor = BIN / 'fixture-editor'
     executable(editor, '''import json, os, sys
 from pathlib import Path

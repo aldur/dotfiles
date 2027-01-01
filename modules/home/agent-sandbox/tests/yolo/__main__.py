@@ -29,6 +29,8 @@ def main():
 
     # Each group needs its own home, sockets and recording files.
     groups = list(config['flakeLaunchers'] if mode == 'lifecycle' else FLAGS)
+    if mode == 'cli':
+        groups.append('agy')
     if mode == 'wrappers':
         groups.extend(['refresh', 'pi'])
     with ThreadPoolExecutor(max_workers=len(groups)) as pool:
