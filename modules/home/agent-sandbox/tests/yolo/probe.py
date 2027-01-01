@@ -7,6 +7,9 @@ if Path(sys.argv[0]).name == 'codex' and '--config' in sys.argv[1:4]:
     del sys.argv[i:i+2]
     if not (Path.home() / 'host-only').exists():
         assert sys.argv.pop(i) == '--dangerously-bypass-hook-trust'
+        if sys.argv[i:i+1] == ['--profile=sandbox']:
+            assert (Path.home() / '.codex/sandbox.config.toml').read_text() == ''
+            sys.argv.pop(i)
 if sys.argv[1:] == ['--version']:
     print('fixture-1')
     raise SystemExit(0)

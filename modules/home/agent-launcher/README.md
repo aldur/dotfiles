@@ -20,7 +20,10 @@ workspace trust for the current process. It does not save that trust
 in a profile or in `config.toml`.
 
 The Codex launcher skips workspace trust for management commands.
-Codex selects the profile and saves preferences in its own files.
+For a new interactive session, the sandbox selects the read-only
+`sandbox` profile unless you specify a profile. This keeps the default
+effort for the current model. In `/model`, press `s` to change only the
+current session.
 Use `codex-yolo --no-sandbox -- -p NAME` to select a host profile.
 Sandbox sessions cannot read host profiles.
 

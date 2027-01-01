@@ -112,6 +112,7 @@ in
           }
         );
 
+        ".codex/sandbox.config.toml" = pkgs.writeText "sandbox.config.toml" "";
         ".codex/AGENTS.md" = ../agents/AGENTS.md;
         ".agents/skills" = skillTree;
       };

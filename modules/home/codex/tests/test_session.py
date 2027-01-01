@@ -63,6 +63,13 @@ with patch.dict(sys.modules, login=login):
         assert result[0] == bypass
     assert login.check_login.call_count == 4
 
+    for args in ([], ["-C", "."], ["initial prompt"]):
+        assert "--profile=sandbox" in invoke("sandbox", *args)
+        assert "--profile=sandbox" not in invoke("host", *args)
+    for args in (["-p", "user"], ["-puser"], ["--profile=user"], ["--profile", "user"],
+                 ["resume"], ["exec"], ["app-server"]):
+        assert "--profile=sandbox" not in invoke("sandbox", *args)
+
     with patch("os.chdir") as chdir:
         assert invoke("--update", "host", "update") == ["update"]
         chdir.assert_called_once_with(Path.home())
@@ -86,6 +93,8 @@ with patch.dict(sys.modules, login=login):
             trust = result[result.index("--config") + 1]
             assert tomllib.loads(trust) == {"projects": {str(Path.cwd()): {"trust_level": "trusted"}}}
             hooks = ["--dangerously-bypass-hook-trust"] if mode == "sandbox" else []
+            if mode == "sandbox" and args[0] == "--":
+                hooks.append("--profile=sandbox")
             assert result == [bypass, *daemon, "--config", trust, *hooks, *args]
 
     hook = "--dangerously-bypass-hook-trust"

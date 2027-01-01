@@ -121,6 +121,12 @@ def launch(mode: str, *arguments: str) -> None:
         flags.extend(["--config", trust])
         if mode == "sandbox" and "--dangerously-bypass-hook-trust" not in options:
             flags.append("--dangerously-bypass-hook-trust")
+        # A named profile skips the TUI promotion that selects low effort on startup.
+        fresh = command not in ("app-server", "debug", "exec", "e", "review", "resume", "fork")
+        if mode == "sandbox" and fresh and not any(
+            arg == "--profile" or arg.startswith(("-p", "--profile=")) for arg in options
+        ):
+            flags.append("--profile=sandbox")
     os.execvp("codex", ["codex", *flags, *arguments])
 
 
