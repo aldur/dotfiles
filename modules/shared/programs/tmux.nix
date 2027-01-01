@@ -20,6 +20,7 @@ in
 
   extraConfig = ''
     ${builtins.readFile ./tmux-minimal.conf}
+    set -s editor nvim
 
     # enable RGB support and make nvim autoread work
     set -as terminal-features ',*-256color:RGB'
