@@ -7,6 +7,9 @@
 }:
 let
   cfg = config.programs.aldur.antigravity;
+  statusLine = pkgs.callPackage ../../../packages/claude-statusline {
+    git = pkgs.gitMinimal-runtime;
+  };
   onboarding = builtins.toJSON {
     consumerOnboardingComplete = true;
     enterpriseOnboardingComplete = true;
@@ -35,7 +38,9 @@ in
           ${pkgs.coreutils}/bin/mkdir -p "$profile/cache"
           printf '%s\n' ${lib.escapeShellArg onboarding} > "$profile/cache/onboarding.json"
           ${lib.getExe pkgs.jq} -n --arg workspace "$PWD" \
-            '{trustedWorkspaces: [$workspace]}' > "$profile/settings.json"
+            --arg command "${lib.getExe statusLine}" \
+            '{trustedWorkspaces: [$workspace], statusLine: {type: "command", command: $command}}' \
+            > "$profile/settings.json"
           exec agy --dangerously-skip-permissions "$@"
         ''
       );

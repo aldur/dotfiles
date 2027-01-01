@@ -5,7 +5,7 @@ input=$(cat)
 # shift the fields after it.
 IFS=$'\x1f' read -r MODEL DIR PCT CTX_SIZE CACHE_READ CACHE_CREATE INPUT < <(
   jq -r '[
-    .model.display_name,
+    (.model.display_name // .model.id),
     .workspace.current_dir,
     ((.context_window.used_percentage // 0) | floor),
     (.context_window.context_window_size // 0),
@@ -19,7 +19,6 @@ CTX_SIZE=${CTX_SIZE:-0}
 CACHE_READ=${CACHE_READ:-0}
 CACHE_CREATE=${CACHE_CREATE:-0}
 INPUT=${INPUT:-0}
-CTX_K=$((CTX_SIZE / 1000))k
 
 # Real escape bytes via $'…', so printf '%s' can render them. %b would
 # also expand backslash escapes in the JSON-derived fields (directory,
@@ -75,4 +74,11 @@ else
   CACHE_INFO=""
 fi
 
-printf '%s\n' " | ${BAR_COLOR}${BAR}${RESET} ${PCT}%${CACHE_INFO} ${CYAN}[${MODEL} ${CTX_K}]${RESET}"
+printf '%s' " | ${BAR_COLOR}${BAR}${RESET} ${PCT}%${CACHE_INFO}"
+if [ -n "$MODEL" ]; then
+  if [ "$CTX_SIZE" -gt 0 ]; then
+    MODEL+=" $((CTX_SIZE / 1000))k"
+  fi
+  printf '%s' " ${CYAN}[${MODEL}]${RESET}"
+fi
+printf '\n'
