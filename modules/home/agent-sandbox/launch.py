@@ -21,6 +21,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import uuid
 
 
 BROAD_PATHS = {Path(path) for path in (
@@ -295,6 +296,12 @@ def credentials(host, private, kind, resources, *, scratch=None, scoped_auth=Fal
                 shortcut.symlink_to(link)
                 shortcut.replace(path)
             legacy.unlink(missing_ok=True)
+
+        if kind == "agy":
+            # The CLI cannot create the ID through a dangling link.
+            if not os.path.lexists(live / "installation_id"):
+                replace_auth(live / "installation_id", str(uuid.uuid4()).encode())
+            (private / "installation_id").symlink_to(".login/installation_id")
 
         if kind == "pi":
             # Pi writes in place. Syd rejects O_CREAT through a final symlink.

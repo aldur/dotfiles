@@ -7,6 +7,11 @@
 }:
 let
   cfg = config.programs.aldur.antigravity;
+  onboarding = builtins.toJSON {
+    consumerOnboardingComplete = true;
+    enterpriseOnboardingComplete = true;
+    onboardingComplete = true;
+  };
   clients = import inputs.nixpkgs-unstable {
     inherit (pkgs.stdenv.hostPlatform) system;
     config.allowUnfreePredicate = pkg: lib.getName pkg == "antigravity-cli";
@@ -25,6 +30,12 @@ in
       update = ./update.nix;
       command = toString (
         pkgs.writeShellScript "agy-sandbox" ''
+          set -e
+          profile="$HOME/.gemini/antigravity-cli"
+          ${pkgs.coreutils}/bin/mkdir -p "$profile/cache"
+          printf '%s\n' ${lib.escapeShellArg onboarding} > "$profile/cache/onboarding.json"
+          ${lib.getExe pkgs.jq} -n --arg workspace "$PWD" \
+            '{trustedWorkspaces: [$workspace]}' > "$profile/settings.json"
           exec agy --dangerously-skip-permissions "$@"
         ''
       );

@@ -14,6 +14,10 @@ For Google Antigravity CLI, set `programs.aldur.antigravity.enable = true;`
 in Home Manager or run `nix run "$HOME/dotfiles#agy-yolo"`.
 Use `agy-yolo login --no-browser` to sign in. Only sandbox launches add
 `--dangerously-skip-permissions`.
+The sandbox skips the setup wizard and trusts the selected workspace
+for that launch. For a personal account, open `/config`
+and set **Enable Telemetry** to **Off**. [Antigravity](https://antigravity.google/docs/settings/)
+saves this choice with the account.
 
 Sandboxed Codex requires `--no-daemon` support. The launcher supplies
 workspace trust for the current process. It does not save that trust

@@ -612,8 +612,10 @@ denied(lambda: Path({str(managed_worktree / '.git')!r}).write_text('changed'))
     other = base / "other-agy"
     other.mkdir()
     agy = Path.home() / ".gemini/antigravity-cli"
+    installation = repo / "agy-installation"
     sandbox(repo, """
 root = Path.home() / ".gemini/antigravity-cli"
+Path("agy-installation").write_text((root / "installation_id").read_text())
 (root / "new-token").write_text('{"token": "fixture"}')
 (root / "new-token").replace(root / "antigravity-oauth-token")
 (root / "conversations/marker").touch()
@@ -624,6 +626,7 @@ root = Path.home() / ".gemini/antigravity-cli"
         sandbox(workspace, f"""
 import json
 root = Path.home() / ".gemini/antigravity-cli"
+assert (root / "installation_id").read_text() == {installation.read_text()!r}
 assert json.loads((root / "antigravity-oauth-token").read_text())["token"] == "fixture"
 assert not (root / "settings.json").exists()
 for name in ("conversations", "brain"):
