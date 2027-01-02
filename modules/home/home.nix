@@ -38,8 +38,7 @@ let
     ' "$signers" -
   '';
 
-  # ../shared/programs/tmux.nix binds a key to each of these tools in all
-  # profiles.
+  # Keep these tools in sync with ../shared/programs/tmux.nix.
   tmuxTools = with pkgs; [
     (lazygit-popup.override {
       lazygit = config.programs.lazygit.package;
@@ -48,10 +47,11 @@ let
     (lazyvim-popup.override {
       lazyvim-bin = if lazyvim-bin != null then lazyvim-bin else "lazyvim";
     })
-    taskmd-ui
-    taskmd-ui-popup
     tmux-palette
     tmux-popup-session
+  ] ++ lib.optionals full [
+    taskmd-ui
+    taskmd-ui-popup
   ];
 
   customTools =
@@ -450,7 +450,7 @@ in
         fileWidget.command = "${fd} --hidden --follow --no-require-git --exclude .git --exclude .direnv . \\\"\\$dir\\\" | ${sed} 's|^\\./||'";
       };
 
-    tmux = (import ../shared/programs/tmux.nix { inherit lib; }) // {
+    tmux = (import ../shared/programs/tmux.nix { inherit lib; taskmd = full; }) // {
       enable = true;
     };
 
