@@ -1414,6 +1414,22 @@ def start_firewall(go_fd, nft, directory):
     return pid, ready
 
 
+def store_overlay(resources, scratch, seed):
+    root = directory(scratch / "nix")
+    source = seed.resolve(strict=True) if seed else Path("/")
+
+    def retire():
+        # Defer cleanup of stores that the Nix daemon has used.
+        if (root / "state").exists():
+            root.rename(scratch.with_name(f"store-{scratch.name}"))
+
+    resources.callback(retire)
+    return [
+        "--overlay-src", source / "nix/store", "--overlay",
+        directory(root / "upper"), directory(root / "work"), directory(root / "store"),
+    ]
+
+
 def main(resources):
     parent = os.getppid()
     parser = argparse.ArgumentParser()
@@ -1435,7 +1451,6 @@ def main(resources):
     parser.add_argument("--nix")
     parser.add_argument("--scratch", type=Path)
     parser.add_argument("--net-setup", nargs=4)
-    parser.add_argument("--net-ready", type=int)
     options, command = parser.parse_known_args()
     command = command[1:]
     separator = command.index("--")
@@ -1473,7 +1488,6 @@ def main(resources):
             raise OSError(ctypes.get_errno(), "cannot set parent death signal")
         if os.getppid() != parent:
             interrupted(signal.SIGTERM, None)
-        firewall = None
         if options.net_setup:
             go_fd, nft, net_dir, seccomp_path = options.net_setup
             # Reserve descriptor 3 before creating the firewall pipe.
@@ -1485,43 +1499,19 @@ def main(resources):
             os.set_inheritable(3, True)
             if fd != 3:
                 os.close(fd)
-            firewall, options.net_ready = start_firewall(go_fd, nft, Path(net_dir))
+            firewall, net_ready = start_firewall(go_fd, nft, Path(net_dir))
             if libc.prctl(47, 4, 0, 0, 0) != 0:
                 raise OSError(ctypes.get_errno(), "cannot clear ambient capabilities")
         scratch = options.scratch or policy.reservations.scratch(resources)
         if options.store_shell and not options.scratch:
-            # Mount the overlay once before the two sandboxes split.
-            root = directory(scratch / "nix")
-            seed = options.store_seed.resolve(strict=True) if options.store_seed else Path("/")
-            sep = sys.argv.index("--", 1)
-            reexec = []
-            it = iter(sys.argv[1:sep])
-            for item in it:
-                if item == "--net-setup":
-                    for _ in range(4):
-                        next(it, None)
-                else:
-                    reexec.append(item)
-            pass_fds = [3]
-            if options.net_ready is not None:
-                pass_fds.append(options.net_ready)
-                reexec += ["--net-ready", str(options.net_ready)]
-            reexec += sys.argv[sep:]
+            if options.net_setup:
+                fail("missing private network store overlay")
             process = subprocess.Popen([
                 mounts[0], "--die-with-parent", "--unshare-user", "--dev-bind", "/", "/",
-                "--overlay-src", seed / "nix/store", "--overlay",
-                directory(root / "upper"), directory(root / "work"), directory(root / "store"),
-                "--", sys.executable, "-I", "-S", __file__, "--scratch", scratch, *reexec,
-            ], pass_fds=pass_fds)
-            if firewall is not None:
-                os.close(options.net_ready)
-                os.waitpid(firewall, 0)
-            result = process.wait()
-            # The daemon creates state on the first Nix request. Its store
-            # can contain enough read-only files to delay terminal exit.
-            if (root / "state").exists():
-                root.rename(scratch.with_name(f"store-{scratch.name}"))
-            return result
+                *store_overlay(resources, scratch, options.store_seed),
+                "--", sys.executable, "-I", "-S", __file__, "--scratch", scratch, *sys.argv[1:],
+            ], pass_fds=(3,))
+            return process.wait()
 
         def private(name, target):
             return policy.bind(directory(scratch / name), target, readonly=False)
@@ -1634,12 +1624,11 @@ def main(resources):
         # worktree can be inside the agent directory.
         mounts[index:index + 1] = state + writable_mounts + pi_mounts
         # Do not read the generated network files or launch a client before nft succeeds.
-        if options.net_ready is not None:
-            with os.fdopen(options.net_ready, "rb") as ready:
+        if options.net_setup:
+            with os.fdopen(net_ready, "rb") as ready:
                 if network_signal(ready.fileno()) == b"H":
                     options.hosts = options.resolv_conf.with_name("hosts")
-            if firewall is not None:
-                os.waitpid(firewall, 0)
+            os.waitpid(firewall, 0)
 
         system = []
         resolver = Path("/etc/resolv.conf")

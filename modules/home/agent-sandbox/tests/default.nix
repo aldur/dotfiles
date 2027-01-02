@@ -149,6 +149,7 @@ let
       bash = pkgs.runtimeShell;
       git = "${pkgs.git}/bin/git";
       launcher = "${../launch.py}";
+      network = "${../network.py}";
     };
     dockerTests = "${./docker.py}";
     journalTests = pkgs.replaceVars ./journal.py {

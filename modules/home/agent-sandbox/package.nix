@@ -148,10 +148,10 @@ let
   compilePython =
     name: src:
     pkgs.runCommandLocal "${name}.pyc" { } ''
-      ${python}/bin/python3 -I -S -c '
-        import py_compile, sys
-        py_compile.compile(sys.argv[1], cfile=sys.argv[2], dfile=sys.argv[3], doraise=True)
-      ' ${src} "$out" "${name}.py"
+      ${python}/bin/python3 -I -S - ${src} "$out" "${name}.py" <<'PY'
+      import py_compile, sys
+      py_compile.compile(sys.argv[1], cfile=sys.argv[2], dfile=sys.argv[3], doraise=True)
+      PY
     '';
 
   shellConfig = ''

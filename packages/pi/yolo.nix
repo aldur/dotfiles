@@ -40,6 +40,7 @@ let
   options = names: lib.escapeShellArgs (map (name: "--${name}") names);
 in
 wrapper.overrideAttrs (old: {
+  passthru = old.passthru // { inherit sandboxPi; };
   buildCommand = old.buildCommand + ''
     cat >> $out/share/fish/vendor_completions.d/pi-yolo.fish <<'FISH'
     set -l flags ${options wrapper.wrapperFlags}

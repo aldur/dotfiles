@@ -412,6 +412,12 @@ elif [ "$network_mode" != host ]; then
   if [ "$network_mode" = internet ]; then
     network_prefix+=(--internet)
   fi
+  if (( ${#store_args[@]} )); then
+    network_prefix+=(--overlay-launcher "$sandbox_launcher")
+    if [ "$private_store" = 1 ]; then
+      network_prefix+=(--store-seed "$argc_store_seed")
+    fi
+  fi
   network_prefix+=(--)
 fi
 

@@ -54,13 +54,22 @@ def repository(path):
 
 
 def check_network_gate(base):
-    # Simulate the overlay re-exec and the client without creating namespaces.
+    # Simulate the network namespace without granting privileges to the test.
     bwrap = base / "bwrap"
     bwrap.write_text('''#!@bash@
 set -eu
 if [ "$1" = --die-with-parent ]; then
-    echo overlay
-    while [ "$1" != -- ]; do shift; done
+    while [ "$1" != -- ]; do
+        case "$1" in
+            --overlay-src) echo "overlay $2" ;;
+            --info-fd)
+                fd=$2
+                echo '{"child-pid":'$$'}' >&"$fd"
+                exec {fd}>&-
+                ;;
+        esac
+        shift
+    done
     shift
     exec "$@"
 fi
@@ -68,21 +77,36 @@ read -r filter <&3
 test "$filter" = seccomp
 echo client
 ''')
-    bwrap.chmod(0o700)
+    pasta = base / "pasta"
+    pasta.write_text('''#!@bash@
+while [ "$1" != --pid ]; do shift; done
+echo $$ > "$2"
+exec sleep 30 </dev/null >/dev/null 2>&1
+''')
+    nft = base / "nft"
+    nft.write_text('''#!@bash@
+echo firewall
+read -r result
+exit "$result"
+''')
+    for tool in (bwrap, pasta, nft):
+        tool.chmod(0o700)
     (base / "filter").write_text("seccomp\n")
-    (base / "resolv.conf").write_text("")
     for overlay, success in ((True, True), (True, False), (False, False)):
-        (base / "rules").write_text("exit 0" if success else "exit 1")
-        command = [sys.executable, "-I", "-S", "@launcher@", "--home", base, "--git-write", "0",
-                   "--net-setup", "0", "@bash@", base, base / "filter", "--resolv-conf", base / "resolv.conf",
-                   "--store-seed", base]
+        command = [sys.executable, "-I", "-S", "@network@", "--pasta", pasta, "--bwrap", bwrap,
+                   "--nft", nft, "--seccomp", base / "filter"]
+        if overlay:
+            command += ["--overlay-launcher", "@launcher@", "--store-seed", base]
+        command += ["--", sys.executable, "-I", "-S", "@launcher@", "--home", base, "--git-write", "0",
+                    "--store-seed", base]
         if overlay:
             command += ["--store-shell", "@bash@"]
         command += ["--", bwrap, "--sandbox-store", "--sandbox-scratch", "--sandbox-system", "--sandbox-writable", "--"]
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             if overlay:
-                assert proc.stdout.readline() == b"overlay\n"
-            output, error = proc.communicate(b"N", timeout=20)
+                assert proc.stdout.readline() == f"overlay {base.resolve()}/nix/store\n".encode()
+            assert proc.stdout.readline() == b"firewall\n"
+            output, error = proc.communicate(b"0\n" if success else b"1\n", timeout=20)
             if success:
                 assert proc.returncode == 0 and output == b"client\n", error
             else:

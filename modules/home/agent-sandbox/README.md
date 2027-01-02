@@ -180,12 +180,29 @@ Run this command on the host from the dotfiles checkout after you activate the b
 python3 -I modules/home/agent-sandbox/benchmark.py
 ```
 
-The benchmark reports medians for seven warm runs. It measures the checkout's
-workspace policy separately from the installed launchers. The sandbox probe
-waits for shell output. The Pi probe waits for an offline RPC `get_state`
-response, not a rendered terminal. These times overlap. Do not add them.
-A final run shows Pi's internal startup timings. Inside a Pi sandbox, the
-benchmark skips nested launches and compares bare Pi with the packaged plugins.
+The benchmark builds the selected launchers and sandbox from this checkout.
+It prints their store paths before timing starts. No activation is necessary.
+By default, it measures `--version` for all four launchers and reports medians
+for seven warm runs. Use `--client codex`, `--client claude`, `--client agy`,
+or `--client pi` to select one or more clients. The workspace policy, shell,
+and Pi RPC probes overlap. Do not add their times.
+
+To measure interactive startup, use a trusted workspace. Normal login checks
+and startup hooks can run. The probe waits for the client to display pasted
+text, clears it, and exits without submitting a prompt. If Antigravity shows
+the login menu, the benchmark retries with a dummy Gemini key and a loopback
+endpoint. The `agy-yolo Gemini fixture` result excludes Google sign-in.
+
+Interactive shutdown starts at the last Ctrl-D. The probe exits immediately
+after the input test. Background startup work can delay this exit.
+
+```sh
+python3 -I modules/home/agent-sandbox/benchmark.py --interactive --runs 3
+```
+
+The Pi probes use offline mode without saving a session. The RPC probe waits
+for a `get_state` response. A final run shows Pi's internal startup timings.
+Inside a Pi sandbox, only direct Pi measurements are available.
 
 ## Tests
 

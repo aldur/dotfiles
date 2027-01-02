@@ -149,6 +149,8 @@ def main():
     parser.add_argument("--pasta", required=True)
     parser.add_argument("--bwrap", required=True)
     parser.add_argument("--seccomp", required=True)
+    parser.add_argument("--overlay-launcher")
+    parser.add_argument("--store-seed", type=Path)
     options, command = parser.parse_known_args()
     command = command[1:]
 
@@ -164,7 +166,16 @@ def main():
     if os.getppid() != parent:
         return 143
 
-    with tempfile.TemporaryDirectory(prefix="agent-sandbox-network-") as directory:
+    with ExitStack() as resources, tempfile.TemporaryDirectory(prefix="agent-sandbox-network-") as directory:
+        overlay = []
+        if options.overlay_launcher:
+            # Mount the store in the network namespace setup, before the launcher starts.
+            import runpy
+            launcher = runpy.run_path(options.overlay_launcher)
+            scratch = launcher["Reservations"]().scratch(resources)
+            overlay = launcher["store_overlay"](resources, scratch, options.store_seed)
+            index = command.index("--")
+            command[index:index] = ["--scratch", str(scratch)]
         directory = Path(directory)
         host = Path("/etc/resolv.conf")
         if options.internet:
@@ -185,7 +196,7 @@ def main():
             ]
             process = subprocess.Popen([
                 options.bwrap, "--die-with-parent", "--unshare-user", "--unshare-net",
-                "--cap-add", "CAP_NET_ADMIN", "--dev-bind", "/", "/",
+                "--cap-add", "CAP_NET_ADMIN", "--dev-bind", "/", "/", *overlay,
                 "--info-fd", str(info_w), "--", *command,
             ], pass_fds=(info_w, go_r))
             os.close(info_w)

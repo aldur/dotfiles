@@ -3,7 +3,6 @@ import fcntl
 import os
 from pathlib import Path
 import pty
-import pyte
 import re
 import select
 import signal
@@ -38,8 +37,8 @@ def run(command, **kwargs):
     return result
 
 
-class Terminal:
-    """Bounded PTY driver; interpret incremental redraws and retain failure output."""
+class RawTerminal:
+    """Drive a PTY and answer terminal probes."""
 
     def __init__(self, command, env):
         self.master, slave = pty.openpty()
@@ -51,16 +50,14 @@ class Terminal:
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
         self.proc = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave,
                                      env=env, preexec_fn=controlling_terminal)
-        self.screen = pyte.Screen(140, 40)
-        self.stream = pyte.ByteStream(self.screen)
         self.output = b''
         self.scan = b''
 
     def send(self, data):
         os.write(self.master, data)
 
-    def pump(self):
-        if not select.select([self.master], [], [], 0.1)[0]:
+    def pump(self, timeout=0.1):
+        if not select.select([self.master], [], [], timeout)[0]:
             return
         try:
             chunk = os.read(self.master, 65536)
@@ -69,7 +66,6 @@ class Terminal:
                 raise
             return
         self.output = (self.output + chunk)[-16000:]
-        self.stream.feed(chunk)
         self.scan += chunk
         # Crossterm queries cursor position; terminal feature/color probes
         # must be answered just as a real terminal would answer them.
@@ -81,19 +77,7 @@ class Terminal:
                 self.send(reply)
                 self.scan = self.scan.replace(query, b'', 1)
         self.scan = self.scan[-64:]
-
-    def text(self):
-        return '\n'.join(self.screen.display)
-
-    def until(self, condition, description, *, timeout=15):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            self.pump()
-            if condition():
-                return
-            if self.proc.poll() is not None:
-                break
-        raise AssertionError(f'{description}\nexit={self.proc.poll()}\n{self.text()[-16000:]}\nraw={self.output[-500:]!r}')
+        return chunk
 
     def hangup(self):
         os.close(self.master)
@@ -111,6 +95,34 @@ class Terminal:
         if self.master is not None:
             os.close(self.master)
         os.close(self.slave)
+
+
+class Terminal(RawTerminal):
+    """Interpret incremental redraws and retain failure output."""
+
+    def __init__(self, command, env):
+        import pyte
+        super().__init__(command, env)
+        self.screen = pyte.Screen(140, 40)
+        self.stream = pyte.ByteStream(self.screen)
+
+    def pump(self):
+        chunk = super().pump()
+        if chunk:
+            self.stream.feed(chunk)
+
+    def text(self):
+        return '\n'.join(self.screen.display)
+
+    def until(self, condition, description, *, timeout=15):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.pump()
+            if condition():
+                return
+            if self.proc.poll() is not None:
+                break
+        raise AssertionError(f'{description}\nexit={self.proc.poll()}\n{self.text()[-16000:]}\nraw={self.output[-500:]!r}')
 
 
 def wait_ready(terminal, kind):
