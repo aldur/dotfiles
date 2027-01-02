@@ -91,7 +91,9 @@ struct Body<'a> {
 struct Record<'a> {
     #[serde(borrow, rename = "type")]
     kind: Text<'a>,
+    #[serde(alias = "created_at")]
     timestamp: Text<'a>,
+    content: Text<'a>,
     cwd: Text<'a>,
     id: Text<'a>,
     #[serde(rename = "aiTitle")]
@@ -146,12 +148,26 @@ fn body(value: &Value) -> Body<'_> {
     }
 }
 
-pub fn summarize_records(agent: Agent, path: &Path, records: &[Value], mtime: i64) -> Session {
-    let mut summary = Summary::new(path, agent);
+pub fn summarize_records(
+    agent: Agent,
+    path: &Path,
+    records: &[Value],
+    mtime: i64,
+    until: Option<i64>,
+) -> Session {
+    let mut summary = Summary::new(path, agent, until);
     for value in records {
         let record = Record {
             kind: field(value, "type"),
-            timestamp: field(value, "timestamp"),
+            timestamp: field(
+                value,
+                if agent == Agent::Agy {
+                    "created_at"
+                } else {
+                    "timestamp"
+                },
+            ),
+            content: field(value, "content"),
             cwd: field(value, "cwd"),
             id: field(value, "id"),
             title: field(value, "aiTitle"),
@@ -175,56 +191,61 @@ pub fn summarize(
     cwd: Option<&str>,
     scratch: &mut Vec<u8>,
     query: &crate::search::Query<'_>,
+    until: Option<i64>,
 ) -> Option<Session> {
-    let mut initial: Vec<String> = Vec::new();
+    let mut preamble = false;
     let mut summary: Option<Summary> = None;
     let mut incompatible = false;
     let mut excluded = false;
     let mut matches = crate::search::Matches::new(query);
-    crate::source::lines(path, scratch, |line| {
-        let record = match sonic_rs::from_str::<Record<'_>>(line) {
-            Ok(record) => record,
-            Err(_) if serde_json::from_str::<serde::de::IgnoredAny>(line).is_ok() => {
+    loop {
+        let mut reread = false;
+        crate::source::lines(path, scratch, |line| {
+            let record = match sonic_rs::from_str::<Record<'_>>(line) {
+                Ok(record) => record,
+                Err(_) if serde_json::from_str::<serde::de::IgnoredAny>(line).is_ok() => {
+                    incompatible = true;
+                    return false;
+                }
+                Err(_) => return true,
+            };
+            let state = match &mut summary {
+                Some(state) => state,
+                None => {
+                    let Some(agent) = adapters::detect_record(
+                        text(&record.kind).unwrap_or_default(),
+                        record.payload.is_some(),
+                        record.message.is_some(),
+                        text(&record.content),
+                    ) else {
+                        preamble = true;
+                        return true;
+                    };
+                    let state = summary.insert(Summary::new(path, agent, until));
+                    // Replay the prefix without keeping an unbounded copy in memory.
+                    if preamble {
+                        reread = true;
+                        return false;
+                    }
+                    state
+                }
+            };
+            matches.record(state.agent, line);
+            if state.update(record).is_none() {
                 incompatible = true;
                 return false;
             }
-            Err(_) => return true,
-        };
-        let state = match &mut summary {
-            Some(state) => state,
-            None => {
-                let Some(agent) = adapters::detect_record(
-                    text(&record.kind).unwrap_or_default(),
-                    record.payload.is_some(),
-                    record.message.is_some(),
-                ) else {
-                    initial.push(line.to_owned());
-                    return initial.len() < adapters::DETECTION_LIMIT;
-                };
-                let state = summary.insert(Summary::new(path, agent));
-                for previous in initial.drain(..) {
-                    matches.record(agent, &previous);
-                    let record = sonic_rs::from_str(&previous).expect("validated record");
-                    if state.update(record).is_none() {
-                        incompatible = true;
-                        return false;
-                    }
-                }
-                state
-            }
-        };
-        matches.record(state.agent, line);
-        if state.update(record).is_none() {
-            incompatible = true;
-            return false;
+            excluded = state.agent != Agent::Pi
+                && !state.result.cwd.is_empty()
+                && cwd.is_some_and(|here| here != state.result.cwd);
+            !excluded
+        })?;
+        if !reread {
+            break;
         }
-        excluded = state.agent != Agent::Pi
-            && !state.result.cwd.is_empty()
-            && cwd.is_some_and(|here| here != state.result.cwd);
-        !excluded
-    })?;
+    }
     if incompatible {
-        return fallback(path, mtime, query);
+        return fallback(path, mtime, query, until);
     }
     if excluded {
         return None;
@@ -236,14 +257,20 @@ pub fn summarize(
 struct Summary {
     result: Session,
     agent: Agent,
+    until: i64,
+    latest_in_range: Option<i64>,
 }
 
 impl Summary {
-    fn new(path: &Path, agent: Agent) -> Self {
+    fn new(path: &Path, agent: Agent, until: Option<i64>) -> Self {
         Self {
+            until: until.unwrap_or(i64::MAX),
+            latest_in_range: None,
             result: Session {
                 path: path.to_string_lossy().into_owned(),
-                id: if agent == Agent::Claude {
+                id: if agent == Agent::Agy {
+                    crate::scan::agy_id(path).unwrap_or_default().into()
+                } else if agent == Agent::Claude {
                     path.file_stem()
                         .unwrap_or_default()
                         .to_string_lossy()
@@ -268,6 +295,9 @@ impl Summary {
         let agent = self.agent;
         if let Some(stamp) = text(&record.timestamp).and_then(adapters::parse_timestamp) {
             result.last_activity = result.last_activity.max(stamp);
+            if stamp <= self.until {
+                self.latest_in_range = self.latest_in_range.max(Some(stamp));
+            }
         }
         let kind = text(&record.kind).unwrap_or_default();
         match agent {
@@ -324,7 +354,22 @@ impl Summary {
                 }
                 _ => {}
             },
-            Agent::Agy => unreachable!("agy has no JSON records"),
+            Agent::Agy => {
+                if result.cwd.is_empty() {
+                    if let Some(cwd) = text(&record.cwd) {
+                        result.cwd = cwd.to_owned();
+                    }
+                }
+                if kind == "USER_INPUT" && result.title.is_empty() {
+                    let content = text(&record.content).unwrap_or_default().trim();
+                    let request = content
+                        .strip_prefix("<USER_REQUEST>")
+                        .map_or(content, |body| {
+                            body.split("</USER_REQUEST>").next().unwrap_or_default()
+                        });
+                    result.title = flatten(request);
+                }
+            }
             Agent::Codex => {
                 if let Some(payload) = record.payload {
                     if result.id.is_empty() {
@@ -353,17 +398,25 @@ impl Summary {
     }
 
     fn finish(mut self, mtime: i64) -> Session {
-        if self.result.last_activity <= 0 {
+        // If every record is too new, keep the real time so the filter excludes it.
+        if let Some(stamp) = self.latest_in_range {
+            self.result.last_activity = stamp;
+        } else if self.result.last_activity <= 0 {
             self.result.last_activity = mtime;
         }
         self.result
     }
 }
 
-fn fallback(path: &Path, mtime: i64, query: &crate::search::Query<'_>) -> Option<Session> {
+fn fallback(
+    path: &Path,
+    mtime: i64,
+    query: &crate::search::Query<'_>,
+    until: Option<i64>,
+) -> Option<Session> {
     let (records, _) = crate::scan::parse_file(path)?;
     let agent = adapters::detect(&records)?;
-    let session = summarize_records(agent, path, &records, mtime);
+    let session = summarize_records(agent, path, &records, mtime, until);
     let mut matches = crate::search::Matches::new(query);
     for record in &records {
         matches.text(&adapters::text(agent, record));

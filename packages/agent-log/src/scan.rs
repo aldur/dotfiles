@@ -34,6 +34,8 @@ fn stores(home: &Path, pi_dir: &Path) -> Vec<(Agent, PathBuf)> {
         (Agent::Claude, home.join(".claude/projects")),
         (Agent::Pi, pi_dir.join("sessions")),
         (Agent::Codex, home.join(".codex/sessions")),
+        (Agent::Codex, home.join(".codex/archived_sessions")),
+        (Agent::Agy, home.join(".gemini/antigravity-cli/brain")),
         (
             Agent::Agy,
             home.join(".gemini/antigravity-cli/conversations"),
@@ -71,7 +73,7 @@ pub fn project_dir_candidates(cwd: &Path) -> Vec<String> {
     vec![claude, format!("--{pi}--")]
 }
 
-/// All the `.jsonl` files below `root`, at all levels. Claude and pi put a
+/// All files with the selected extension below `root`, at all levels. Claude and pi put a
 /// conversation one level down. Codex uses three levels, for the year, the
 /// month and the day. Claude also puts the transcripts of subagents at lower
 /// levels, in `<session>/subagents/`. Thus each of these transcripts shows as
@@ -81,7 +83,7 @@ pub fn project_dir_candidates(cwd: &Path) -> Vec<String> {
 /// the first level below the root, because Claude and pi put the name of the
 /// working directory there. Codex uses dates. Thus if no name agrees, the
 /// program reads all the directories.
-pub fn find_jsonl_filtered(root: &Path, only: Option<&[String]>, out: &mut Vec<PathBuf>) {
+pub fn find_files(root: &Path, only: Option<&[String]>, extension: &str, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
@@ -90,7 +92,9 @@ pub fn find_jsonl_filtered(root: &Path, only: Option<&[String]>, out: &mut Vec<P
         let path = entry.path();
         match entry.file_type() {
             Ok(kind) if kind.is_dir() => children.push(path),
-            Ok(_) if path.extension().is_some_and(|e| e == "jsonl") => out.push(path),
+            Ok(kind) if kind.is_file() && path.extension().is_some_and(|e| e == extension) => {
+                out.push(path)
+            }
             _ => {}
         }
     }
@@ -112,7 +116,7 @@ pub fn find_jsonl_filtered(root: &Path, only: Option<&[String]>, out: &mut Vec<P
         matching
     };
     for child in to_walk {
-        find_jsonl_filtered(child, None, out);
+        find_files(child, None, extension, out);
     }
 }
 
@@ -144,7 +148,7 @@ pub fn turn_record(path: &Path, key: usize) -> Option<(Agent, Value)> {
             return true;
         }
         count += 1;
-        if agent.is_none() && count <= adapters::DETECTION_LIMIT {
+        if agent.is_none() {
             if let Ok(record) = serde_json::from_str::<Value>(line) {
                 agent = adapters::detect(&[record]);
             }
@@ -152,7 +156,7 @@ pub fn turn_record(path: &Path, key: usize) -> Option<(Agent, Value)> {
         if count == key {
             selected = serde_json::from_str(line).ok();
         }
-        selected.is_none() || agent.is_none() && count < adapters::DETECTION_LIMIT
+        selected.is_none() || agent.is_none()
     })?;
     Some((agent?, selected?))
 }
@@ -161,10 +165,22 @@ pub fn search_terms(query: &str) -> Vec<String> {
     query.split_whitespace().map(str::to_lowercase).collect()
 }
 
-/// AgY stores binary conversations. Use the file time and the first task
+pub fn agy_id(path: &Path) -> Option<&str> {
+    if !path.ends_with(".system_generated/logs/transcript.jsonl") {
+        return None;
+    }
+    let dir = path.ancestors().nth(3)?;
+    let parent = dir.parent()?;
+    if parent.file_name()? != "brain" && parent.parent()?.file_name()? != "brain" {
+        return None;
+    }
+    dir.file_name()?.to_str()
+}
+
+/// Without a transcript, use the binary file time and the first task
 /// heading, if present. Do not start the agent during a picker reload.
 pub fn agy_session(path: &Path) -> Option<Session> {
-    if path.extension()? != "pb" || path.parent()?.file_name()? != "conversations" {
+    if path.extension()? != "pb" {
         return None;
     }
     let id = path.file_stem()?.to_str()?;
@@ -176,12 +192,20 @@ pub fn agy_session(path: &Path) -> Option<Session> {
     {
         return None;
     }
-    let task = path
-        .parent()?
-        .parent()?
-        .join("brain")
-        .join(id)
-        .join("task.md");
+    // The sandbox puts the same workspace key under conversations and brain.
+    let parent = path.parent()?;
+    let brain = if parent.file_name()? == "conversations" {
+        parent.parent()?.join("brain")
+    } else if parent.parent()?.file_name()? == "conversations" {
+        parent
+            .parent()?
+            .parent()?
+            .join("brain")
+            .join(parent.file_name()?)
+    } else {
+        return None;
+    };
+    let task = brain.join(id).join("task.md");
     let title = fs::read_to_string(task)
         .ok()
         .and_then(|text| {
@@ -213,6 +237,7 @@ pub fn summarize_file(path: &Path) -> Option<Session> {
         None,
         &mut Vec::new(),
         &crate::search::Query::new(&[]),
+        None,
     )
 }
 
@@ -233,6 +258,7 @@ pub fn summarize_all(
     want: Option<Agent>,
     terms: &[String],
     cwd: Option<&str>,
+    until: Option<i64>,
 ) -> Vec<Session> {
     // Schedule large logs first: otherwise a large file assigned near the end
     // leaves one worker running after every other core has finished.
@@ -261,9 +287,14 @@ pub fn summarize_all(
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
                         let Some(path) = paths.get(index) else { break };
-                        let Some(session) =
-                            crate::metadata::summarize(path, mtime(path), cwd, &mut source, query)
-                        else {
+                        let Some(session) = crate::metadata::summarize(
+                            path,
+                            mtime(path),
+                            cwd,
+                            &mut source,
+                            query,
+                            until,
+                        ) else {
                             continue;
                         };
                         if want.is_some_and(|w| w.name() != session.agent) {

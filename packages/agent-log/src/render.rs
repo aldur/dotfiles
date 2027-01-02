@@ -40,6 +40,7 @@ fn render_record(
     let time = adapters::clock(
         record
             .get("timestamp")
+            .or_else(|| record.get("created_at"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or(""),
     );
@@ -172,7 +173,7 @@ fn conversation(path: &Path, no_tools: bool, expanded: Option<bool>) -> String {
     let Some(agent) = adapters::detect(&records) else {
         return format!("agent-log: {}: unrecognised format\n", path.display());
     };
-    let session = crate::metadata::summarize_records(agent, path, &records, mtime);
+    let session = crate::metadata::summarize_records(agent, path, &records, mtime, None);
     let mut out = header_from(&session);
     for turn in adapters::turns(agent, &records, no_tools) {
         if let Some(record) = turn

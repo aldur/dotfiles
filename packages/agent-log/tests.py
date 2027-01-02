@@ -139,6 +139,100 @@ class AgentLogTests(unittest.TestCase):
         self.assertIn("Fix upload", self.run_log("--all", "--newest"))
         self.assertEqual(len(self.ids("--agent", "agy")), 2)
 
+    def test_agy_transcripts(self):
+        root = self.root / ".gemini/antigravity-cli"
+        key = "a" * 64
+        session = "12345678-1234-1234-1234-123456789012"
+        other = "a" + session[1:]
+        path = root / "conversations" / key / (session + ".pb")
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"\xff")
+        for folder in (root / "brain" / key / session, root / "brain" / other):
+            log = folder / ".system_generated/logs/transcript.jsonl"
+            log.parent.mkdir(parents=True)
+            steps = [{"type": kind, "created_at": f"2026-08-10T{hour}:00:00Z", "content": content}
+                     for hour, kind, content in [(10, "USER_INPUT", "Fix the upload"),
+                                                 (11, "PLANNER_RESPONSE", "Checked upload"),
+                                                 (13, "USER_INPUT", "Resumed")]]
+            log.write_text("".join(json.dumps(step) + "\n" for step in steps))
+            log.with_name("transcript_full.jsonl").write_text(log.read_text())
+        self.assertCountEqual(self.ids("--agent", "agy"), [session, other])
+        opts = ["--agent", "agy", "--since", "2026-08-10 10:30", "--until", "2026-08-10 11:30"]
+        self.assertCountEqual(self.ids(*opts, "--query", "checked"), [session, other])
+        self.assertIn("Fix the upload", self.run_log("--table", *opts))
+        self.assertIn("Checked upload", self.run_log("--turn", "2", log))
+        self.assertIn("agy --resume " + session, self.run_log("--resume", *opts))
+
+    def test_archived_codex(self):
+        archive = self.root / ".codex/archived_sessions" / ("b" * 64)
+        archive.mkdir(parents=True)
+        self.files[2].rename(archive / "archived.jsonl")
+        self.assertEqual(self.ids("--agent", "codex"), ["codex"])
+
+    def test_sandbox_agy(self):
+        root = self.root / ".gemini/antigravity-cli"
+        key = "a" * 64
+        session = "12345678-1234-1234-1234-123456789012"
+        task = root / "brain" / key / session / "task.md"
+        task.parent.mkdir(parents=True)
+        task.write_text("# Sandbox task\n")
+        path = root / "conversations" / key / (session + ".pb")
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"\\xff")
+        self.assertEqual(self.ids("--agent", "agy"), [session])
+        self.assertIn("Sandbox task", self.run_log("_preview", path))
+        self.assertIn("agy --resume " + session, self.run_log("--all", "--resume"))
+
+    def test_offsets_and_long_preamble(self):
+        for agent, stamp in [("east", "2026-08-11T00:15:00.123+05:30"),
+                             ("west", "2026-08-10T15:15:00-03:30")]:
+            path = self.files[0].with_name(agent + ".jsonl")
+            records = [{"type": "file-history-snapshot"}] * 100
+            records.append({"type": "user", "timestamp": stamp, "cwd": str(self.project),
+                            "message": {"content": "Long preamble"}})
+            path.write_text("".join(json.dumps(r) + "\n" for r in records))
+            self.assertIn("18:45:00", self.run_log("--turn", "1", path))
+            self.assertIn("Long preamble", self.run_log("--full", path))
+        self.assertCountEqual(self.ids("--since", "2026-08-10 18:45",
+                                       "--until", "2026-08-10 18:45"), ["east", "west"])
+
+    def test_agy_fallback_and_table(self):
+        root = self.root / ".gemini/antigravity-cli"
+        session = "12345678-1234-1234-1234-123456789012"
+        path = root / "conversations" / (session + ".pb")
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"\xff")
+        log = root / "brain" / session / ".system_generated/logs/transcript.jsonl"
+        log.parent.mkdir(parents=True)
+        for incomplete in ("", '{"type":"INCOMPLETE"}\n', '{"type":"USER_INPUT"', '{"type":"USER_INPUT"}'):
+            log.write_text(incomplete)
+            self.assertEqual(self.ids("--agent", "agy"), [session])
+        title = "check the status of the latest deployment" + " please" * 20
+        log.write_text(json.dumps({"type": "USER_INPUT", "created_at": "2026-08-10T10:00:00Z",
+                                   "content": "<USER_REQUEST>\n" + title +
+                                   "\n</USER_REQUEST>\n<ADDITIONAL_METADATA>hidden"}))
+        self.assertEqual(self.ids("--agent", "agy", "--since", "-1h"), [])
+        self.assertEqual(self.ids("--agent", "agy", "--query", "missing"), [])
+        self.assertEqual(json.loads(self.run_log("--agent", "agy", "--json"))[0]["title"], title)
+        for width in (80, 120, 180):
+            table = self.run_log("--table", "--agent", "agy", env=dict(self.env, COLUMNS=str(width)))
+            self.assertIn("agy --resume " + session, table)
+            self.assertIn("check the status", table)
+            self.assertIn("…", table)
+            self.assertNotIn("<USER_REQUEST>", table)
+            self.assertTrue(all(len(line) <= width for line in table.splitlines()))
+
+    def test_activity_before_resume(self):
+        for path in self.files:
+            with path.open("a") as out:
+                print(json.dumps({"type": "message", "timestamp": "2026-08-10T13:00:00Z",
+                                  "message": {"role": "assistant", "content": "later"}}), file=out)
+        bounds = ["--since", "2026-08-10 10:30", "--until", "2026-08-10 11:30"]
+        self.assertEqual(self.ids(*bounds), ["pi"])
+        self.assertIn("2026-08-10 11:00", self.run_log("--table", *bounds))
+        self.assertEqual(self.ids("--since", "2026-08-10 12:15", "--until", "2026-08-10 12:45"), [])
+        self.assertIn("later", self.run_log("--newest", *bounds))
+
     def test_last_activity_range(self):
         self.assertEqual(self.ids("--since", "2026-08-10 11:00",
                                   "--until", "2026-08-10 11:00"), ["pi"])

@@ -35,8 +35,8 @@ Options:
   --all             Every project, not just the current directory
   --include-empty   Include conversations without a user request
   --agent <name>    Only claude, pi, codex or agy
-  -S, --since TIME  Last activity at or after TIME
-  -U, --until TIME  Last activity at or before TIME
+  -S, --since TIME  Activity at or after TIME
+  -U, --until TIME  Activity at or before TIME
   --query <text>    Start with this search
   --no-tools        Hide tool calls and results
   --show-model      Show model (in the picker, use two lines per row)
@@ -52,11 +52,12 @@ Options:
   -h, --help        Show this help
 
 TIME is relative to launch (-30m, -6h, -3d, -2w) or UTC (YYYY-MM-DD or
-'YYYY-MM-DD HH:MM'). A date means midnight. Filters select conversations
-and keep all their turns. Example: agent-log --agent codex --since -3d
+'YYYY-MM-DD HH:MM'). A date means midnight. Rows show the last activity
+in the interval, even if a conversation continued later. Keep all turns.
+Example: agent-log --agent codex --since -3d
 
-AgY: use --all or --agent agy. Binary files have no readable project or
-turns. Search uses the task heading. Activity uses the file modification time.
+AgY: use --all or --agent agy. If the transcript is missing, use the
+binary file modification time and the task heading.
 
 Output: on a terminal, agent-log renders markdown with glow or bat, and
 --full uses a pager. In a pipe, the output is plain markdown.
@@ -368,7 +369,8 @@ fn collect_sessions(
     all: bool,
 ) -> Vec<model::Session> {
     let mut paths = Vec::new();
-    let mut agy = None;
+    let mut agy = Vec::new();
+    let mut logs = Vec::new();
     // A scoped run is the usual command, and it removes most of the sessions
     // that a full read collects. Thus ignore the directories that cannot
     // agree, and read only the sessions of this project.
@@ -379,23 +381,47 @@ fn collect_sessions(
         }
         if agent == Agent::Agy {
             if all || opts.agent == Some(Agent::Agy) {
-                agy = Some(root);
+                if root.ends_with("brain") {
+                    scan::find_files(&root, None, "jsonl", &mut logs);
+                } else {
+                    scan::find_files(&root, None, "pb", &mut agy);
+                }
             }
         } else {
-            scan::find_jsonl_filtered(&root, candidates.as_deref(), &mut paths);
+            scan::find_files(&root, candidates.as_deref(), "jsonl", &mut paths);
         }
     }
+    paths.extend(logs.into_iter().filter(|path| scan::agy_id(path).is_some()));
     let here = cwd.to_string_lossy();
     let terms = scan::search_terms(&opts.query);
-    let mut sessions =
-        scan::summarize_all(&paths, opts.agent, &terms, (!all).then_some(here.as_ref()));
-    if let Some(entries) = agy.and_then(|root| std::fs::read_dir(root).ok()) {
-        let query = search::Query::new(&terms);
-        for entry in entries.flatten() {
-            if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                continue;
+    let mut sessions = scan::summarize_all(
+        &paths,
+        opts.agent,
+        &terms,
+        (!all && opts.agent != Some(Agent::Agy)).then_some(here.as_ref()),
+        opts.until,
+    );
+    // A readable transcript takes precedence even if its text does not match.
+    let mut recorded: std::collections::HashSet<_> = sessions
+        .iter()
+        .filter(|s| s.agent == "agy")
+        .map(|s| s.id.clone())
+        .collect();
+    if !terms.is_empty() {
+        for path in &paths {
+            if let Some(id) = scan::agy_id(path) {
+                if !recorded.contains(id)
+                    && scan::turn_record(path, 1).is_some_and(|(agent, _)| agent == Agent::Agy)
+                {
+                    recorded.insert(id.to_owned());
+                }
             }
-            if let Some(session) = scan::agy_session(&entry.path()) {
+        }
+    }
+    let query = search::Query::new(&terms);
+    for path in agy {
+        if let Some(session) = scan::agy_session(&path) {
+            if !recorded.contains(&session.id) {
                 sessions.extend(search::Matches::new(&query).finish(session));
             }
         }
@@ -1016,28 +1042,72 @@ fn print_report(report: Report, sessions: &[model::Session]) {
         emit(&format!("{}\n", serde_json::Value::Array(rows)));
         return;
     }
-    if matches!(report, Report::Table) {
-        emit("LAST ACTIVE UTC   PROJECT           RESUME IN PROJECT (SESSION ID)                         TITLE\n");
-    }
-    for s in sessions {
-        if matches!(report, Report::Resume) {
-            if let Some(command) = s.resume() {
-                emit(&format!("{command}\n"));
-            }
-            continue;
+    if matches!(report, Report::Resume) {
+        for command in sessions.iter().filter_map(model::Session::resume) {
+            emit(&format!("{command}\n"));
         }
-        let project = Path::new(&s.cwd)
+        return;
+    }
+    print_table(sessions);
+}
+
+fn clipped(text: &str, width: usize) -> String {
+    if text.chars().nth(width).is_some() {
+        format!("{}…", model::truncate(text, width - 1))
+    } else {
+        text.to_owned()
+    }
+}
+
+fn print_table(sessions: &[model::Session]) {
+    let width = std::env::var("COLUMNS")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(132)
+        .clamp(60, 240);
+    let compact = width < 112;
+    let project_name = |s: &model::Session| {
+        let name = Path::new(&s.cwd)
             .file_name()
             .and_then(|v| v.to_str())
-            .unwrap_or("-");
-        emit(&format!(
-            "{:<16}  {:<16.16}  {:<53}  {:.29}\n",
-            scan::format_when(s.last_activity),
-            model::flatten(project),
-            s.command()
-                .unwrap_or_else(|| format!("{} (no resume ID)", s.agent)),
-            s.display_title()
-        ));
+            .unwrap_or("—");
+        model::flatten(name)
+    };
+    let project_width = sessions
+        .iter()
+        .map(|s| project_name(s).chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp(7, if compact { 14 } else { 18 });
+    let title_width = width - 20 - project_width - if compact { 0 } else { 55 };
+    let header = format!(
+        "{:<16}  {:<project_width$}  {:<title_width$}{}",
+        "LAST ACTIVE UTC",
+        "PROJECT",
+        "TITLE",
+        if compact { "" } else { "  RESUME IN PROJECT" }
+    );
+    emit(&format!(
+        "{}\n{}\n",
+        style::bold(header.trim_end()),
+        style::dim(&"─".repeat(width))
+    ));
+    for s in sessions {
+        let project = clipped(&project_name(s), project_width);
+        let title = clipped(s.display_title(), title_width);
+        let command = s
+            .command()
+            .unwrap_or_else(|| format!("{} (no resume ID)", s.agent));
+        let when = style::dim(&scan::format_when(s.last_activity));
+        let project = style::bold(&format!("{project:<project_width$}"));
+        let command = style::assistant(&command);
+        if compact {
+            emit(&format!("{when}  {project}  {title}\n    {command}\n"));
+        } else {
+            emit(&format!(
+                "{when}  {project}  {title:<title_width$}  {command}\n"
+            ));
+        }
     }
 }
 
@@ -1077,6 +1147,7 @@ fn main() {
         if opts.newest {
             sessions.truncate(1);
         }
+        style::set(style::resolve(opts.color.as_deref()));
         print_report(report, &sessions);
         return;
     }
@@ -1226,7 +1297,7 @@ fn main() {
 
     if scan::agy_session(&target).is_some() {
         if opts.turn.is_some() {
-            fail("AgY turns are not available");
+            fail("no AgY transcript for this binary file");
         }
         return emit(&render::full(&target, opts.no_tools));
     }

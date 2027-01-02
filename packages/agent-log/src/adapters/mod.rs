@@ -193,7 +193,15 @@ pub fn blocks(agent: Agent, record: &Value, no_tools: bool) -> (String, Vec<Bloc
             pi::blocks(&record["message"], no_tools),
         ),
         Agent::Codex => codex::blocks(record),
-        Agent::Agy => unreachable!("agy has no JSON records"),
+        Agent::Agy => {
+            let role = match record["type"].as_str().unwrap_or_default() {
+                "USER_INPUT" => "user".into(),
+                "PLANNER_RESPONSE" => "assistant".into(),
+                kind if !no_tools => format!("tool: {kind}"),
+                _ => return (String::new(), Vec::new()),
+            };
+            (role, message_blocks(&record["content"], no_tools))
+        }
     }
 }
 
@@ -204,6 +212,7 @@ pub fn text(agent: Agent, record: &Value) -> String {
         Agent::Claude if matches!(kind, "user" | "assistant") => {
             message_text(&record["message"], false)
         }
+        Agent::Agy => message_text(record, false),
         Agent::Pi if kind == "message" => pi::message_text(&record["message"], false),
         Agent::Codex => codex::payload_parts(&record["payload"])
             .map(|(_, text)| text)
@@ -242,27 +251,32 @@ impl Agent {
     }
 }
 
-pub const DETECTION_LIMIT: usize = 50;
-
-/// The agent that wrote these records. Each format identifies itself in its
-/// records. Thus examine only the first records, and do not use more time on a
-/// large transcript.
+/// The first record that identifies the agent can follow a long preamble.
 pub fn detect(records: &[Value]) -> Option<Agent> {
-    records.iter().take(DETECTION_LIMIT).find_map(|record| {
+    records.iter().find_map(|record| {
         detect_record(
             record.get("type")?.as_str()?,
             record.get("payload").is_some(),
             record.get("message").is_some(),
+            record.get("content").and_then(Value::as_str),
         )
     })
 }
 
-pub fn detect_record(kind: &str, has_payload: bool, has_message: bool) -> Option<Agent> {
+pub fn detect_record(
+    kind: &str,
+    has_payload: bool,
+    has_message: bool,
+    content: Option<&str>,
+) -> Option<Agent> {
     match kind {
         "session_meta" | "response_item" | "turn_context" | "event_msg" | "compacted"
             if has_payload =>
         {
             Some(Agent::Codex)
+        }
+        "USER_INPUT" | "PLANNER_RESPONSE" if content.is_some_and(|s| !s.trim().is_empty()) => {
+            Some(Agent::Agy)
         }
         "session" => Some(Agent::Pi),
         "message" if has_message => Some(Agent::Pi),
@@ -279,15 +293,32 @@ pub fn turns(agent: Agent, records: &[Value], no_tools: bool) -> Vec<Turn> {
         Agent::Claude => claude::turns(records, no_tools),
         Agent::Pi => pi::turns(records, no_tools),
         Agent::Codex => codex::turns(records, no_tools),
-        Agent::Agy => Vec::new(),
+        Agent::Agy => records
+            .iter()
+            .enumerate()
+            .filter_map(|(index, record)| {
+                let (kind, blocks) = blocks(agent, record, no_tools);
+                let text = flatten(
+                    &blocks
+                        .into_iter()
+                        .map(|b| b.text)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
+                (!text.is_empty()).then(|| Turn {
+                    key: (index + 1).to_string(),
+                    kind,
+                    time: clock(record["created_at"].as_str().unwrap_or_default()),
+                    text,
+                })
+            })
+            .collect(),
     }
 }
 
 /// Make a time in seconds from an RFC 3339 text such as
 /// `2026-08-10T14:38:31.021Z`.
 ///
-/// All the formats use RFC 3339 in UTC, and this is the only calculation that
-/// the program does. Thus a date library is not necessary.
 pub fn parse_timestamp(stamp: &str) -> Option<i64> {
     let bytes = stamp.as_bytes();
     if bytes.len() < 19 {
@@ -297,6 +328,25 @@ pub fn parse_timestamp(stamp: &str) -> Option<i64> {
     let (year, month, day) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
     let (hour, min, sec) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
 
+    let suffix = stamp.get(19..)?;
+    let zone = if let Some(fraction) = suffix.strip_prefix('.') {
+        fraction.trim_start_matches(|c: char| c.is_ascii_digit())
+    } else {
+        suffix
+    };
+    let offset = match zone.as_bytes() {
+        b"" | b"Z" | b"z" => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+            let hours = zone.get(1..3)?.parse::<i64>().ok()?;
+            let minutes = zone.get(4..6)?.parse::<i64>().ok()?;
+            if !(0..24).contains(&hours) || !(0..60).contains(&minutes) {
+                return None;
+            }
+            (hours * 3600 + minutes * 60) * if *sign == b'-' { -1 } else { 1 }
+        }
+        _ => return None,
+    };
+
     // The days from the epoch, with the algorithm of Howard Hinnant.
     let year = if month <= 2 { year - 1 } else { year };
     let era = if year >= 0 { year } else { year - 399 } / 400;
@@ -305,10 +355,14 @@ pub fn parse_timestamp(stamp: &str) -> Option<i64> {
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days = era * 146_097 + day_of_era - 719_468;
 
-    Some(days * 86_400 + hour * 3_600 + min * 60 + sec)
+    Some(days * 86_400 + hour * 3_600 + min * 60 + sec - offset)
 }
 
 /// The `HH:MM:SS` part of an RFC 3339 text, for the time column.
 pub fn clock(stamp: &str) -> String {
-    stamp.get(11..19).unwrap_or("").to_string()
+    let Some(seconds) = parse_timestamp(stamp) else {
+        return String::new();
+    };
+    let t = seconds.rem_euclid(86_400);
+    format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)
 }
