@@ -1,4 +1,14 @@
 return {
+	{
+		"folke/snacks.nvim",
+		opts = {
+			picker = {
+				sources = {
+					grep = { icons = { ui = { live = "[regex · Ctrl-G: fuzzy filter]" } } },
+				},
+			},
+		},
+	},
 	-- This is required since otherwise lua-line, which depends on some
 	-- `trouble.nvim` feature, will not initialise correctly.
 	-- This is enabled with:
