@@ -4,6 +4,7 @@
   runCommand,
   writeShellApplication,
   writeShellScriptBin,
+  coreutils,
   nodejs,
   pnpm,
   pi-coding-agent,
@@ -25,6 +26,15 @@ let
   browserEnabled = playwright-lazy != null;
   pluginPaths = map (plugin: plugin.entryPoint or "${plugin}/index.ts") (lib.attrValues plugins);
   pluginFlags = lib.concatMapStringsSep " " (path: "-e ${lib.escapeShellArg path}") pluginPaths;
+
+  # Use Pi's loader so the cache keys match the installed plugin paths.
+  pluginCache = runCommand "pi-plugin-cache" { } ''
+    export HOME="$TMPDIR/home" XDG_CACHE_HOME="$TMPDIR/cache"
+    export PI_TELEMETRY=0 PI_SKIP_VERSION_CHECK=1
+    mkdir -p "$HOME"
+    ${lib.getExe pi-coding-agent} --offline --help --no-extensions ${pluginFlags} >/dev/null
+    mv "$XDG_CACHE_HOME/pi/jiti" "$out"
+  '';
 
   helpSections =
     ''
@@ -77,6 +87,14 @@ let
         help_sections=${lib.escapeShellArg "\n${helpSections}"}
       ''
       + builtins.readFile ./launcher.sh
+      + lib.optionalString (sandboxClient && pluginPaths != [ ]) ''
+        # Each sandbox starts with an empty, private cache.
+        cache="''${XDG_CACHE_HOME:-$HOME/.cache}/pi/jiti"
+        if [[ ! -e "$cache" && ''${#flags[@]} -gt 0 ]]; then
+          ${coreutils}/bin/mkdir -p "$cache"
+          ${coreutils}/bin/cp ${pluginCache}/* "$cache/"
+        fi
+      ''
       + lib.optionalString selfUpdates (
         ''
           pnpm_home="''${PNPM_HOME:-${defaultPnpmHome}}"

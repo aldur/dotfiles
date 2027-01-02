@@ -169,6 +169,21 @@ programs.aldur.codex.sandbox = {
 };
 ```
 
+## Startup time
+
+Run this command on the host from the dotfiles checkout after you activate the build:
+
+```sh
+python3 -I modules/home/agent-sandbox/benchmark.py
+```
+
+The benchmark reports medians for seven warm runs. It measures the checkout's
+workspace policy separately from the installed launchers. The sandbox probe
+waits for shell output. The Pi probe waits for an offline RPC `get_state`
+response, not a rendered terminal. These times overlap. Do not add them.
+A final run shows Pi's internal startup timings. Inside a Pi sandbox, the
+benchmark skips nested launches and compares bare Pi with the packaged plugins.
+
 ## Tests
 
 Run the [offline checks](tests) from the dotfiles checkout. Replace

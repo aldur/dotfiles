@@ -51,6 +51,10 @@ let
     selfUpdates = false;
     inherit plugins;
   };
+  sandboxPi = pi.override {
+    selfUpdates = false;
+    sandboxClient = true;
+  };
   bare = configured.override { plugins = { }; };
   withoutBrowser = bare.override { playwright-lazy = null; };
   home = (lib.evalModules {
@@ -133,6 +137,18 @@ pkgs.runCommand "pi-standalone-test" { } ''
   test -L "$PI_CODING_AGENT_DIR/skills/writing-well"
   test -f "$PI_CODING_AGENT_DIR/settings.json"
   test "$(${lib.getExe bare} --version)" = '${pkgs.pi-coding-agent.version}'
+
+  # The first plugin load must reuse the cache from the package.
+  (
+    export PATH="${pkgs.pi-coding-agent}/bin:$PATH" XDG_CACHE_HOME="$TMPDIR/sandbox-cache"
+    cache="$XDG_CACHE_HOME/pi/jiti"
+    ${lib.getExe sandboxPi} --version >/dev/null
+    test -n "$(ls -A "$cache")"
+    test -w "$cache"
+    touch "$TMPDIR/before-load"
+    ${lib.getExe sandboxPi} --offline --help >/dev/null
+    test -z "$(find "$cache" -type f -newer "$TMPDIR/before-load" -print -quit)"
+  )
 
   export PI_TEST_LOG="$TMPDIR/loaded.json"
   cd "$HOME"
