@@ -109,7 +109,7 @@
               aldurs-dotfiles-version
               llmcat
               taskmd-ui
-              agent-log # one picker over claude, pi and codex conversations
+              agent-log # one picker for coding sessions
               tavily-cli
               ;
             llm = pkgs.llmWithPlugins;

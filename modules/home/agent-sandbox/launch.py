@@ -228,7 +228,7 @@ def parse_auth_keys(raw):
 
 
 def scoped_credentials(host, auth, name, scratch, resources, allowed):
-    host_auth = json.loads(read_auth(auth) or b"{}")
+    host_auth = json.loads(read_auth(auth) or b"{}") if allowed else {}
     initial = {key: host_auth[key] for key in allowed if key in host_auth}
     scoped = directory(scratch / f"scoped-{name}")
     scoped_auth = scoped / name
@@ -271,6 +271,9 @@ def scoped_credentials(host, auth, name, scratch, resources, allowed):
 def credentials(host, private, kind, resources, *, scratch=None, scoped_auth=False):
     name = AUTH[kind]
     path = host / name
+    keys = parse_auth_keys(os.environ.get(AUTH_KEYS_ENV)) if kind == "pi" and scoped_auth else "*"
+    if not keys:
+        return scoped_credentials(host, path, name, scratch, resources, keys)
     live = directory(host / ".sandbox-login")
     auth = live / name
     link = auth.relative_to(host)
@@ -304,10 +307,8 @@ def credentials(host, private, kind, resources, *, scratch=None, scoped_auth=Fal
             # Pi writes in place. Syd rejects O_CREAT through a final symlink.
             if read_auth(auth) is None:
                 replace_auth(auth, b"{}")
-            if scoped_auth:
-                keys = parse_auth_keys(os.environ.get(AUTH_KEYS_ENV))
-                if keys != "*":
-                    return scoped_credentials(host, auth, name, scratch, resources, keys)
+            if keys != "*":
+                return scoped_credentials(host, auth, name, scratch, resources, keys)
             return live
 
     target = private / name

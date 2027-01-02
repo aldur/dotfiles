@@ -94,6 +94,51 @@ class AgentLogTests(unittest.TestCase):
             path.write_text("42\n" + path.read_text())
         self.assertEqual(self.run_log("--list", "--show-model"), expected)
 
+    def test_session_reports(self):
+        rows = json.loads(self.run_log("--json"))
+        self.assertEqual([r["id"] for r in rows], ["codex", "pi", "claude"])
+        for row, path, command in zip(rows, reversed(self.files),
+                                      ["codex resume", "pi --session", "claude --resume"]):
+            self.assertEqual(row["path"], str(path))
+            self.assertEqual(row["cwd"], str(self.project))
+            self.assertEqual(shlex.split(row["resume"]),
+                             ["cd", "--", str(self.project), "&&", *command.split(), row["id"]])
+        self.assertEqual(self.run_log("--resume", "--newest"), rows[0]["resume"] + "\n")
+        table = self.run_log("--table", "--since", "2026-08-10 11:00")
+        self.assertIn("LAST ACTIVE UTC", table)
+        self.assertIn("First pi prompt", table)
+        self.assertNotIn("claude", table)
+        self.assertIn("codex resume codex", table)
+        self.assertEqual(self.run_log("--json", "--query", "missing"), "[]\n")
+        self.assertEqual(self.run_log("_accept", "resume").split("+")[0], "print(resume)")
+        self.files[1].write_text(self.files[1].read_text().replace('"id": "pi"', '"id": "; false"'))
+        self.assertEqual(self.run_log("--resume", "--agent", "pi"), "")
+
+    def test_recent_agy(self):
+        root = self.root / ".gemini/antigravity-cli"
+        directory = root / "conversations"
+        directory.mkdir(parents=True)
+        session = "12345678-1234-1234-1234-123456789012"
+        task = root / "brain" / session / "task.md"
+        task.parent.mkdir(parents=True)
+        task.write_text("# Fix upload\n")
+        path = directory / (session + ".pb")
+        path.write_bytes(b"\\xff")
+        old = directory / ("a" + session[1:] + ".pb")
+        old.write_bytes(b"\\xff")
+        os.utime(old, (1, 1))
+        (directory / "other.pb").touch()
+        self.assertEqual(self.ids("--since", "-1h"), [session])
+        self.assertEqual(self.ids("--agent", "agy", "--query", "upload"), [session])
+        self.assertNotIn(session, self.run_log("--table"))
+        rows = json.loads(self.run_log("--agent", "agy", "--json", "--since", "-1h"))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["last_activity"], int(path.stat().st_mtime))
+        self.assertEqual(rows[0]["resume"], "agy --resume " + session)
+        self.assertIn(rows[0]["resume"], self.run_log("_preview", path))
+        self.assertIn("Fix upload", self.run_log("--all", "--newest"))
+        self.assertEqual(len(self.ids("--agent", "agy")), 2)
+
     def test_last_activity_range(self):
         self.assertEqual(self.ids("--since", "2026-08-10 11:00",
                                   "--until", "2026-08-10 11:00"), ["pi"])
@@ -117,6 +162,8 @@ class AgentLogTests(unittest.TestCase):
             until(rb"0/0")
             os.write(fd, b"\x1bf")
             until(rb"1/1", screen_check=lambda screen: "First pi prompt" in str(screen.display))
+            os.write(fd, b"\x1bf")
+            until(rb"0/0")
             os.write(fd, b"\x1bf")
             until(rb"2/2")
 

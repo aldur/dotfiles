@@ -193,6 +193,7 @@ pub fn blocks(agent: Agent, record: &Value, no_tools: bool) -> (String, Vec<Bloc
             pi::blocks(&record["message"], no_tools),
         ),
         Agent::Codex => codex::blocks(record),
+        Agent::Agy => unreachable!("agy has no JSON records"),
     }
 }
 
@@ -217,6 +218,7 @@ pub enum Agent {
     Claude,
     Pi,
     Codex,
+    Agy,
 }
 
 impl Agent {
@@ -225,6 +227,7 @@ impl Agent {
             Self::Claude => "claude",
             Self::Pi => "pi",
             Self::Codex => "codex",
+            Self::Agy => "agy",
         }
     }
 
@@ -233,6 +236,7 @@ impl Agent {
             "claude" => Some(Agent::Claude),
             "pi" => Some(Agent::Pi),
             "codex" => Some(Agent::Codex),
+            "agy" => Some(Agent::Agy),
             _ => None,
         }
     }
@@ -275,6 +279,7 @@ pub fn turns(agent: Agent, records: &[Value], no_tools: bool) -> Vec<Turn> {
         Agent::Claude => claude::turns(records, no_tools),
         Agent::Pi => pi::turns(records, no_tools),
         Agent::Codex => codex::turns(records, no_tools),
+        Agent::Agy => Vec::new(),
     }
 }
 

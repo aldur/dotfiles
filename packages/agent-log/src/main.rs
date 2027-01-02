@@ -1,5 +1,4 @@
-//! agent-log shows the conversations of Claude Code, pi and Codex in one
-//! picker.
+//! agent-log shows coding sessions in one picker.
 //!
 //! This program reads the files, summarizes them and shows the text. fzf makes
 //! the selection. The key commands of fzf start this program again with the
@@ -23,7 +22,7 @@ mod style;
 use adapters::Agent;
 
 const USAGE: &str = "\
-agent-log — browse Claude Code, pi and Codex conversations
+agent-log — browse Claude Code, pi, Codex and AgY conversations
 
 Usage: agent-log [options] [PATH]
 
@@ -35,7 +34,7 @@ conversations of the current directory.
 Options:
   --all             Every project, not just the current directory
   --include-empty   Include conversations without a user request
-  --agent <name>    Only claude, pi or codex
+  --agent <name>    Only claude, pi, codex or agy
   -S, --since TIME  Last activity at or after TIME
   -U, --until TIME  Last activity at or before TIME
   --query <text>    Start with this search
@@ -45,6 +44,9 @@ Options:
   --full            Print the whole conversation
   --turn <n>        Print turn n as numbered by --list (negative counts from the end)
   --list            Print the picker rows instead of running fzf
+  --table           Show sessions with resume commands for each project
+  --json            Print a JSON array of sessions (last_activity: Unix seconds)
+  --resume          Print resume commands without running them
   --plain           Do not render markdown with glow or bat
   --color <when>    always, never or auto (default: auto; NO_COLOR is honoured)
   -h, --help        Show this help
@@ -52,6 +54,9 @@ Options:
 TIME is relative to launch (-30m, -6h, -3d, -2w) or UTC (YYYY-MM-DD or
 'YYYY-MM-DD HH:MM'). A date means midnight. Filters select conversations
 and keep all their turns. Example: agent-log --agent codex --since -3d
+
+AgY: use --all or --agent agy. Binary files have no readable project or
+turns. Search uses the task heading. Activity uses the file modification time.
 
 Output: on a terminal, agent-log renders markdown with glow or bat, and
 --full uses a pager. In a pipe, the output is plain markdown.
@@ -68,7 +73,7 @@ No caches or indexes: every request reads the original transcripts.
 
 const SESSION_HELP: &str = "enter             open conversation
 alt-s             this project / all projects
-alt-f             cycle agents (claude, codex, pi, all)
+alt-f             cycle agents (claude, codex, pi, agy, all)
 alt-r             clear search and show all projects, agents and times
 alt-m             show/hide model and details below titles";
 const TURN_HELP: &str = "enter             print selected turns (or the focused turn)
@@ -77,6 +82,7 @@ const COMMON_HELP: &str = "ctrl-o            print whole conversation and exit
 alt-a             whole conversation in pager
 alt-v             whole conversation in nvim
 alt-i             print session id and exit
+alt-c             print resume command and exit
 ctrl-s            exact/fuzzy search
 ctrl-t            show/hide tools
 alt-e             expand/collapse context, thinking and tool details
@@ -96,6 +102,13 @@ fn usage() -> String {
     )
 }
 
+#[derive(Clone, Copy)]
+enum Report {
+    Table,
+    Json,
+    Resume,
+}
+
 #[derive(Default)]
 struct Options {
     include_empty: bool,
@@ -106,6 +119,7 @@ struct Options {
     newest: bool,
     full: bool,
     list: bool,
+    report: Option<Report>,
     show_model: bool,
     plain: bool,
     no_tools: bool,
@@ -257,6 +271,16 @@ fn parse_args(args: &[String]) -> Options {
             "--newest" => opts.newest = true,
             "--full" => opts.full = true,
             "--list" => opts.list = true,
+            "--table" | "--json" | "--resume" => {
+                if opts.report.is_some() {
+                    fail("choose one of --table, --json or --resume");
+                }
+                opts.report = Some(match arg {
+                    "--table" => Report::Table,
+                    "--json" => Report::Json,
+                    _ => Report::Resume,
+                });
+            }
             "--show-model" => opts.show_model = true,
             "--plain" => opts.plain = true,
             "--no-tools" => opts.no_tools = true,
@@ -289,6 +313,9 @@ fn parse_args(args: &[String]) -> Options {
             }
         }
         index += 1;
+    }
+    if opts.report.is_some() && (opts.list || opts.full || opts.turn.is_some()) {
+        fail("session reports cannot use --list, --full or --turn");
     }
     if opts
         .since
@@ -341,6 +368,7 @@ fn collect_sessions(
     all: bool,
 ) -> Vec<model::Session> {
     let mut paths = Vec::new();
+    let mut agy = None;
     // A scoped run is the usual command, and it removes most of the sessions
     // that a full read collects. Thus ignore the directories that cannot
     // agree, and read only the sessions of this project.
@@ -349,19 +377,38 @@ fn collect_sessions(
         if opts.agent.is_some_and(|want| want != agent) {
             continue;
         }
-        scan::find_jsonl_filtered(&root, candidates.as_deref(), &mut paths);
+        if agent == Agent::Agy {
+            if all || opts.agent == Some(Agent::Agy) {
+                agy = Some(root);
+            }
+        } else {
+            scan::find_jsonl_filtered(&root, candidates.as_deref(), &mut paths);
+        }
     }
     let here = cwd.to_string_lossy();
-    let mut sessions = scan::summarize_all(
-        &paths,
-        opts.agent,
-        &scan::search_terms(&opts.query),
-        (!all).then_some(here.as_ref()),
-    );
+    let terms = scan::search_terms(&opts.query);
+    let mut sessions =
+        scan::summarize_all(&paths, opts.agent, &terms, (!all).then_some(here.as_ref()));
+    if let Some(entries) = agy.and_then(|root| std::fs::read_dir(root).ok()) {
+        let query = search::Query::new(&terms);
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            if let Some(session) = scan::agy_session(&entry.path()) {
+                sessions.extend(search::Matches::new(&query).finish(session));
+            }
+        }
+    }
     sessions.retain(|s| {
         (opts.include_empty || !s.title.is_empty())
             && opts.since.is_none_or(|start| s.last_activity >= start)
             && opts.until.is_none_or(|end| s.last_activity <= end)
+    });
+    sessions.sort_by(|a, b| {
+        b.last_activity
+            .cmp(&a.last_activity)
+            .then_with(|| a.path.cmp(&b.path))
     });
     sessions
 }
@@ -769,6 +816,7 @@ fn run_fzf(
         .arg(format!("--bind=enter:transform({exe} _accept enter)"))
         .arg(format!("--bind=ctrl-o:transform({exe} _accept all)"))
         .arg(format!("--bind=alt-i:transform({exe} _accept id)"))
+        .arg(format!("--bind=alt-c:transform({exe} _accept resume)"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -895,7 +943,8 @@ fn hidden_command(argv: &[String]) {
                         None => Some(Agent::Claude),
                         Some(Agent::Claude) => Some(Agent::Codex),
                         Some(Agent::Codex) => Some(Agent::Pi),
-                        Some(Agent::Pi) => None,
+                        Some(Agent::Pi) => Some(Agent::Agy),
+                        Some(Agent::Agy) => None,
                     };
                     ""
                 }
@@ -944,6 +993,54 @@ fn hidden_command(argv: &[String]) {
     }
 }
 
+fn print_resume(path: &Path) {
+    if let Some(command) = scan::summarize_file(path).and_then(|s| s.resume()) {
+        emit(&format!("{command}\n"));
+    } else {
+        fail("no resume command for this session");
+    }
+}
+
+fn print_report(report: Report, sessions: &[model::Session]) {
+    if matches!(report, Report::Json) {
+        let rows: Vec<_> = sessions
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "agent": s.agent, "id": s.id, "cwd": s.cwd, "path": s.path,
+                    "model": s.model, "title": s.title, "last_activity": s.last_activity,
+                    "resume": s.resume(),
+                })
+            })
+            .collect();
+        emit(&format!("{}\n", serde_json::Value::Array(rows)));
+        return;
+    }
+    if matches!(report, Report::Table) {
+        emit("LAST ACTIVE UTC   PROJECT           RESUME IN PROJECT (SESSION ID)                         TITLE\n");
+    }
+    for s in sessions {
+        if matches!(report, Report::Resume) {
+            if let Some(command) = s.resume() {
+                emit(&format!("{command}\n"));
+            }
+            continue;
+        }
+        let project = Path::new(&s.cwd)
+            .file_name()
+            .and_then(|v| v.to_str())
+            .unwrap_or("-");
+        emit(&format!(
+            "{:<16}  {:<16.16}  {:<53}  {:.29}\n",
+            scan::format_when(s.last_activity),
+            model::flatten(project),
+            s.command()
+                .unwrap_or_else(|| format!("{} (no resume ID)", s.agent)),
+            s.display_title()
+        ));
+    }
+}
+
 /// Print the session id of a transcript.
 fn print_id(path: &Path) {
     let id = scan::summarize_file(path).map(|s| s.id).unwrap_or_default();
@@ -971,6 +1068,18 @@ fn main() {
         Some(path) => (Some(path.clone()), cwd),
         None => (None, cwd),
     };
+
+    if let Some(report) = opts.report {
+        if target.is_some() {
+            fail("session reports need a directory, not a transcript");
+        }
+        let (mut sessions, _) = find_sessions(&opts, &cwd);
+        if opts.newest {
+            sessions.truncate(1);
+        }
+        print_report(report, &sessions);
+        return;
+    }
 
     // The turn picker continues the state and the query of the conversation
     // picker.
@@ -1091,6 +1200,7 @@ fn main() {
                 let path = PathBuf::from(path);
                 match picked.action.as_str() {
                     "id" => return print_id(&path),
+                    "resume" => return print_resume(&path),
                     "all" => {
                         let render = output_style(opts.plain, opts.color.as_deref());
                         show(&render::full(&path, picked.state.dialogue), render, false);
@@ -1112,6 +1222,13 @@ fn main() {
 
     if !target.is_file() {
         fail(&format!("{} not found", target.display()));
+    }
+
+    if scan::agy_session(&target).is_some() {
+        if opts.turn.is_some() {
+            fail("AgY turns are not available");
+        }
+        return emit(&render::full(&target, opts.no_tools));
     }
 
     if let Some(n) = opts.turn {
@@ -1199,6 +1316,7 @@ fn main() {
     let render = output_style(opts.plain, opts.color.as_deref());
     match picked.action.as_str() {
         "id" => return print_id(&target),
+        "resume" => return print_resume(&target),
         "all" => return show(&render::full(&target, picked.state.dialogue), render, false),
         _ => {}
     }

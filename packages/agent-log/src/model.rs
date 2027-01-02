@@ -46,7 +46,7 @@ pub struct Session {
     /// takes this value. For Claude, it is the file stem. pi and Codex record
     /// it in the file. The value is empty if the file does not record it.
     pub id: String,
-    /// `claude`, `pi`, `codex`.
+    /// `claude`, `pi`, `codex`, or `agy`.
     pub agent: &'static str,
     /// The working directory of the conversation, if the format records it.
     /// The picker uses it to show only the sessions of the current project.
@@ -63,6 +63,42 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn command(&self) -> Option<String> {
+        if self.id.is_empty()
+            || self.id.starts_with('-')
+            || !self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            return None;
+        }
+        let prefix = match self.agent {
+            "pi" => "pi --session",
+            "claude" => "claude --resume",
+            "codex" => "codex resume",
+            "agy" => "agy --resume",
+            _ => return None,
+        };
+        Some(format!("{prefix} {}", self.id))
+    }
+
+    pub fn resume(&self) -> Option<String> {
+        let command = self.command()?;
+        // Fish and POSIX shells handle backslashes in single quotes differently.
+        if self.cwd.chars().any(|c| c.is_control() || c == '\\') {
+            return None;
+        }
+        if self.cwd.is_empty() {
+            Some(command)
+        } else {
+            Some(format!(
+                "cd -- {} && {command}",
+                crate::shell_quote(&self.cwd)
+            ))
+        }
+    }
+
     pub fn display_title(&self) -> &str {
         if self.title.is_empty() {
             "(no user request yet)"

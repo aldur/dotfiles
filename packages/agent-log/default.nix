@@ -41,7 +41,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
   };
 
   meta = {
-    description = "Browse Claude Code, pi and Codex conversations from one picker";
+    description = "Browse Claude Code, pi, Codex and Antigravity conversations";
     platforms = lib.platforms.unix;
     mainProgram = "agent-log";
   };

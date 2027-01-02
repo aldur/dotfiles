@@ -83,6 +83,7 @@ let
       config.programs.aldur.claude-code.enable
       || config.programs.aldur.codex.enable
       || config.programs.pi.enable
+      || config.programs.aldur.antigravity.enable
     ) [ agent-log ];
 
   aldurs-tools = pkgs.callPackage ../../packages/aldurs-tools { tools = customTools; };

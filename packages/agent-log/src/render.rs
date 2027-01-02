@@ -159,6 +159,13 @@ pub fn full(path: &Path, no_tools: bool) -> String {
 }
 
 fn conversation(path: &Path, no_tools: bool, expanded: Option<bool>) -> String {
+    if let Some(session) = scan::agy_session(path) {
+        return format!(
+            "{}AgY stores binary conversations. Resume to see the turns:\n\n    {}\n",
+            header_from(&session),
+            session.resume().unwrap_or_default()
+        );
+    }
     let Some((records, mtime)) = scan::parse_file(path) else {
         return format!("agent-log: cannot read {}\n", path.display());
     };

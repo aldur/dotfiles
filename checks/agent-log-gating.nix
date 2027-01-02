@@ -32,4 +32,7 @@ assert installed (withPrograms {
 assert installed (withPrograms {
   aldur.codex.enable = true;
 });
+assert installed (withPrograms {
+  aldur.antigravity.enable = true;
+});
 writeText "agent-log-gating" "agent-log is installed only with an agent."

@@ -324,6 +324,7 @@ impl Summary {
                 }
                 _ => {}
             },
+            Agent::Agy => unreachable!("agy has no JSON records"),
             Agent::Codex => {
                 if let Some(payload) = record.payload {
                     if result.id.is_empty() {

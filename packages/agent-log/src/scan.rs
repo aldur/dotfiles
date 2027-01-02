@@ -34,6 +34,10 @@ fn stores(home: &Path, pi_dir: &Path) -> Vec<(Agent, PathBuf)> {
         (Agent::Claude, home.join(".claude/projects")),
         (Agent::Pi, pi_dir.join("sessions")),
         (Agent::Codex, home.join(".codex/sessions")),
+        (
+            Agent::Agy,
+            home.join(".gemini/antigravity-cli/conversations"),
+        ),
     ]
 }
 
@@ -56,7 +60,13 @@ pub fn project_dir_candidates(cwd: &Path) -> Vec<String> {
         .strip_prefix('/')
         .unwrap_or(&path)
         .chars()
-        .map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c })
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') {
+                '-'
+            } else {
+                c
+            }
+        })
         .collect();
     vec![claude, format!("--{pi}--")]
 }
@@ -151,7 +161,52 @@ pub fn search_terms(query: &str) -> Vec<String> {
     query.split_whitespace().map(str::to_lowercase).collect()
 }
 
+/// AgY stores binary conversations. Use the file time and the first task
+/// heading, if present. Do not start the agent during a picker reload.
+pub fn agy_session(path: &Path) -> Option<Session> {
+    if path.extension()? != "pb" || path.parent()?.file_name()? != "conversations" {
+        return None;
+    }
+    let id = path.file_stem()?.to_str()?;
+    if id.len() != 36
+        || !id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+    {
+        return None;
+    }
+    let task = path
+        .parent()?
+        .parent()?
+        .join("brain")
+        .join(id)
+        .join("task.md");
+    let title = fs::read_to_string(task)
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("# ").map(crate::model::flatten))
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("AgY conversation {id}"));
+    Some(Session {
+        path: path.to_string_lossy().into_owned(),
+        agent: Agent::Agy.name(),
+        id: id.into(),
+        title,
+        last_activity: mtime(path),
+        cwd: String::new(),
+        model: String::new(),
+        generated_title: String::new(),
+        excerpt: String::new(),
+    })
+}
+
 pub fn summarize_file(path: &Path) -> Option<Session> {
+    if let Some(session) = agy_session(path) {
+        return Some(session);
+    }
     crate::metadata::summarize(
         path,
         mtime(path),
@@ -196,7 +251,7 @@ pub fn summarize_all(
     let next = AtomicUsize::new(0);
     let query = &crate::search::Query::new(terms);
 
-    let mut sessions: Vec<Session> = thread::scope(|scope| {
+    thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
                 let next = &next;
@@ -228,14 +283,7 @@ pub fn summarize_all(
             .filter_map(|h| h.join().ok())
             .flatten()
             .collect()
-    });
-
-    sessions.sort_by(|a, b| {
-        b.last_activity
-            .cmp(&a.last_activity)
-            .then_with(|| a.path.cmp(&b.path))
-    });
-    sessions
+    })
 }
 
 /// Make a `YYYY-MM-DD HH:MM` text in UTC from a time in seconds. This is the
