@@ -76,7 +76,8 @@ in
             '{
               trustedWorkspaces: [$workspace],
               statusLine: {type: "command", command: $command},
-              notifications: false
+              notifications: false,
+              showFeedbackSurvey: false
             }' > "$profile/settings.json"
           exec agy --dangerously-skip-permissions "$@"
         ''
