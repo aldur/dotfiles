@@ -202,6 +202,64 @@ def check_gc(sandbox):
     assert not old.exists() and not later.exists()
 
 
+def check_host_sync(sandbox):
+    host = ["nix-store", "--store", "local"]
+    shell = shutil.which("sh")
+    coreutils = str(Path(shutil.which("mkdir")).parents[1])
+    dir_expr = f"""derivation {{
+        name = "post-snapshot-dir";
+        system = builtins.currentSystem;
+        builder = "{shell}";
+        args = [ "-ec" "{coreutils}/bin/mkdir -p $out/sub; echo host-dir > $out/sub/data" ];
+    }}"""
+    wrapper_expr = f"""derivation {{
+        name = "post-snapshot-wrapper";
+        system = builtins.currentSystem;
+        builder = "{shell}";
+        dep = {dir_expr};
+        args = [ "-ec" "{coreutils}/bin/mkdir -p $out; echo $dep > $out/ref" ];
+    }}"""
+    host_build = [
+        "nix", "--extra-experimental-features", "nix-command", "build",
+        "--store", "local", "--option", "sandbox", "false",
+        "--offline", "--impure", "--no-link", "--print-out-paths", "--expr",
+    ]
+    script = """
+        nix store info --json >/dev/null
+        echo snapshot
+        read -r dir_path wrapper_path
+        nix path-info --offline "$dir_path" >/dev/null
+        refs=$(nix-store --query --references "$wrapper_path")
+        case "$refs" in *"$dir_path"*) ;; *) echo "missing ref: $refs" >&2; exit 1 ;; esac
+        built=$(nix build --offline --impure --no-link --print-out-paths --builders "" -j0 --expr "$1")
+        test "$built" = "$dir_path"
+        test "$(cat "$dir_path/sub/data")" = host-dir
+        echo synced
+        read -r _
+    """
+    with subprocess.Popen([*sandbox, "--", "sh", "-ec", script, "sync-test", dir_expr],
+                          text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as session:
+        assert session.stdout.readline() == "snapshot\n"
+        # Add and delete a transient path to verify missing intermediate IDs do not block sync.
+        transient = Path("/tmp/post-snapshot-transient")
+        transient.write_text("transient")
+        gone = subprocess.check_output([*host, "--add", transient], text=True).strip()
+        subprocess.run([*host, "--delete", gone], check=True)
+        # Build a directory and a dependent path on the host after the initial snapshot.
+        dir_path = subprocess.check_output([*host_build, dir_expr], text=True).strip()
+        wrapper_path = subprocess.check_output([*host_build, wrapper_expr], text=True).strip()
+        session.stdin.write(f"{dir_path} {wrapper_path}\n")
+        session.stdin.flush()
+        assert session.stdout.readline() == "synced\n"
+        # Synced host paths must be pinned while the sandbox session is open.
+        blocked = subprocess.run([*host, "--delete", wrapper_path], capture_output=True, text=True)
+        assert blocked.returncode and "still alive" in blocked.stderr, blocked.stderr
+        session.communicate("done\n")
+        assert session.returncode == 0
+    subprocess.run([*host, "--delete", wrapper_path, dir_path], check=True)
+    assert not Path(wrapper_path).exists() and not Path(dir_path).exists()
+
+
 def check_build_gc(wrapper):
     home = Path("/home/pressure")
     cache = home / ".cache/nix/agent-sandbox"
@@ -271,6 +329,7 @@ def store(wrapper):
         (stale / "output").touch()
         stale.chmod(0o500)
         check_gc([*sandbox, checkout])
+        check_host_sync([*sandbox, checkout])
         wait_for(lambda: not list(registry.glob("store-scratch-*")))
         check_build_gc(wrapper)
         assert json.loads(local("nix", "store", "info", "--json"))["trusted"] is False

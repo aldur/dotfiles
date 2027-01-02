@@ -774,47 +774,85 @@ class Policy:
             os.close(fd)
 
 
+class StorePins:
+    """Keep O_PATH roots open and registered with the host Nix GC."""
+
+    def __init__(self):
+        self.roots = {}
+        self.saved = None
+
+    def pin(self, paths, *, skip_missing=False):
+        pending = [os.fspath(path) for path in dict.fromkeys(paths) if os.fspath(path) not in self.roots]
+        if not pending:
+            return set()
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        # Reserve descriptors for the GC socket and service startup.
+        needed = len(os.listdir("/proc/self/fd")) + len(pending) + 32
+        limit = needed if hard == resource.RLIM_INFINITY else min(needed, hard)
+        if soft != resource.RLIM_INFINITY and soft < limit:
+            if self.saved is None:
+                self.saved = (soft, hard)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+        opened = {}
+        try:
+            for path in pending:
+                try:
+                    opened[path] = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+                except FileNotFoundError:
+                    if not skip_missing:
+                        raise
+            if not opened:
+                return set()
+            # A running collector can have finished its scan. Use the same
+            # temporary root protocol as LocalStore::addTempRoots in gc.cc.
+            with socket.socket(socket.AF_UNIX) as gc:
+                try:
+                    gc.connect("/nix/var/nix/gc-socket/socket")
+                    for path in opened:
+                        gc.sendall(os.fsencode(path) + b"\n")
+                        reply = gc.recv(1)
+                        if not reply:
+                            break
+                        if reply != b"1":
+                            fail("unexpected response from the host garbage collector")
+                except (FileNotFoundError, ConnectionRefusedError, BrokenPipeError, ConnectionResetError):
+                    # No collector, or it finished during registration.
+                    pass
+            pinned = set()
+            for path, fd in list(opened.items()):
+                try:
+                    same = os.path.samestat(os.fstat(fd), os.lstat(path))
+                except FileNotFoundError:
+                    same = False
+                if same:
+                    self.roots[path] = opened.pop(path)
+                    pinned.add(path)
+                elif not skip_missing:
+                    fail(f"host garbage collection removed {path} during setup")
+            return pinned
+        finally:
+            for fd in opened.values():
+                os.close(fd)
+
+    def close(self):
+        for fd in self.roots.values():
+            os.close(fd)
+        self.roots.clear()
+        if self.saved is not None:
+            resource.setrlimit(resource.RLIMIT_NOFILE, self.saved)
+            self.saved = None
+
+
 @contextmanager
 def pin_store_paths(paths):
     # Nix scans /proc/*/fd for roots. Only the supervisor keeps these
     # descriptors. The kernel also closes them on SIGKILL.
-    paths = list(paths)
-    roots = {}
-    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    # Reserve descriptors for the GC socket and service startup.
-    needed = len(os.listdir("/proc/self/fd")) + len(paths) + 32
-    limit = needed if hard == resource.RLIM_INFINITY else min(needed, hard)
-    raised = soft != resource.RLIM_INFINITY and soft < limit
-    if raised:
-        resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+    pins = StorePins()
     try:
-        for path in paths:
-            roots[path] = os.open(path, os.O_PATH | os.O_NOFOLLOW)
-
-        # A running collector can have finished its scan. Use the same
-        # temporary root protocol as LocalStore::addTempRoots in gc.cc.
-        with socket.socket(socket.AF_UNIX) as gc:
-            try:
-                gc.connect("/nix/var/nix/gc-socket/socket")
-                for path in roots:
-                    gc.sendall(os.fsencode(path) + b"\n")
-                    reply = gc.recv(1)
-                    if not reply:
-                        break
-                    if reply != b"1":
-                        fail("unexpected response from the host garbage collector")
-            except (FileNotFoundError, ConnectionRefusedError, BrokenPipeError, ConnectionResetError):
-                # No collector, or it finished during registration.
-                pass
-        for path, fd in roots.items():
-            if not os.path.samestat(os.fstat(fd), os.lstat(path)):
-                fail(f"host garbage collection removed {path} during setup")
+        pins.pin(paths)
         yield
     finally:
-        for fd in roots.values():
-            os.close(fd)
-        if raised:
-            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+        pins.close()
 
 
 def serve_browser():
@@ -865,28 +903,111 @@ def browser_sandbox(resources, listener, mounts, scratch, system, store, log):
         resources.callback(server.kill)
 
 
-def start_daemon(resources, options, mounts, root, system, build_store, listener):
-    # The daemon and agent have separate roots and PID namespaces. Only
-    # the daemon can write the overlay. It cannot see the workspace.
-    # Nix locks outputs in the shared store across concurrent launches.
-    # Only the daemon can use this store. Seeded evaluations stay disposable.
-    builder = []
-    if not options.store_seed:
-        builder = ["--bind", directory(build_store), "/build-store"]
-    if options.kvm:
-        builder += ["--dev-bind", "/dev/kvm", "/dev/kvm"]
-    with listener:
-        seed = options.store_seed.resolve(strict=True) if options.store_seed else Path("/")
-        state = directory(root / "state")
-        db = directory(state / "db")
-        source = seed / "nix/var/nix/db"
+def serve_nix(ctrl_fd, nix, *args):
+    control = socket.socket(fileno=int(ctrl_fd))
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    size = struct.calcsize("i")
+    space = socket.CMSG_SPACE(size)
+    while True:
+        msg, ancdata, _, _ = control.recvmsg(1, space)
+        if not msg:
+            return 0
+        for level, kind, data in ancdata:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                client = struct.unpack("i", data[:size])[0]
+                try:
+                    subprocess.Popen(
+                        [nix, "--quiet", *args, "daemon", "--stdio", "--force-untrusted"],
+                        stdin=client, stdout=client, stderr=subprocess.DEVNULL,
+                    )
+                finally:
+                    os.close(client)
+
+
+def _db_signature(source):
+    sig = []
+    for name in ("db.sqlite", "db.sqlite-wal"):
+        try:
+            info = os.stat(source / name)
+            sig.append((info.st_ino, info.st_size, info.st_mtime_ns))
+        except FileNotFoundError:
+            sig.append(None)
+    return tuple(sig)
+
+
+def _closure_roots(ids, refs):
+    referenced = {ref for referrer, ref in refs if referrer in ids and ref in ids and referrer != ref}
+    roots = set(ids) - referenced
+    adj = {}
+    for referrer, ref in refs:
+        if referrer in ids and ref in ids:
+            adj.setdefault(referrer, []).append(ref)
+    seen = set()
+    stack = list(roots)
+    while stack:
+        node = stack.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        stack.extend(adj.get(node, ()))
+    # Break pure reference cycles (e.g. mutually referencing split outputs).
+    for node in ids:
+        if node in seen:
+            continue
+        roots.add(node)
+        stack = [node]
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            stack.extend(adj.get(cur, ()))
+    return roots
+
+
+class NixDaemon:
+    """On-demand untrusted Nix daemon with incremental host DB sync."""
+
+    def __init__(self, resources, options, mounts, root, system, build_store, listener):
+        self.resources = resources
+        self.options = options
+        self.mounts = mounts
+        self.root = root
+        self.system = system
+        self.build_store = build_store
+        self.listener = listener
+        self.listener.setblocking(False)
+        self.control = None
+        self.pins = StorePins()
+        self.resources.callback(self.pins.close)
+        self.source = None
+        self.db = None
+        self.last_host_id = 0
+        self.last_sig = None
+
+    def _start(self):
+        # The daemon and agent have separate roots and PID namespaces. Only
+        # the daemon can write the overlay. It cannot see the workspace.
+        # Nix locks outputs in the shared store across concurrent launches.
+        # Only the daemon can use this store. Seeded evaluations stay disposable.
+        builder = []
+        if not self.options.store_seed:
+            builder = ["--bind", directory(self.build_store), "/build-store"]
+        if self.options.kvm:
+            builder += ["--dev-bind", "/dev/kvm", "/dev/kvm"]
+        seed = self.options.store_seed.resolve(strict=True) if self.options.store_seed else Path("/")
+        state = directory(self.root / "state")
+        self.db = directory(state / "db")
+        self.source = seed / "nix/var/nix/db"
         # Take a consistent snapshot, including committed WAL pages.
         import sqlite3
-        uri = (source / "db.sqlite").as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True)) as host:
-            with closing(sqlite3.connect(db / "db.sqlite")) as local:
+        self.last_sig = _db_signature(self.source)
+        uri = (self.source / "db.sqlite").as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=60)) as host:
+            with closing(sqlite3.connect(self.db / "db.sqlite", timeout=60)) as local:
                 host.backup(local)
-                if not options.store_seed:
+                self.last_host_id = local.execute("SELECT COALESCE(MAX(id), 0) FROM ValidPaths").fetchone()[0]
+                if not self.options.store_seed:
                     # Nix keeps dependencies of each root. A path that only
                     # refers to itself still needs a root.
                     roots = local.execute("""
@@ -895,23 +1016,24 @@ def start_daemon(resources, options, mounts, root, system, build_store, listener
                             AND referrer != reference
                         )
                     """)
-                    resources.enter_context(pin_store_paths(path for path, in roots))
-        (db / "schema").write_bytes((source / "schema").read_bytes())
+                    self.pins.pin(path for path, in roots)
+        (self.db / "schema").write_bytes((self.source / "schema").read_bytes())
 
+        host_ctrl, daemon_ctrl = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.control = self.resources.enter_context(host_ctrl)
         # Bubblewrap consumes its filter. Open an independent file description.
-        with open("/proc/self/fd/3", "rb") as seccomp:
+        with daemon_ctrl, open("/proc/self/fd/3", "rb") as seccomp:
             command = [
-                mounts[0], "--die-with-parent", "--unshare-user", "--unshare-pid",
+                self.mounts[0], "--die-with-parent", "--unshare-user", "--unshare-pid",
                 "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL",
                 "--seccomp", str(seccomp.fileno()), "--tmpfs", "/", "--dev", "/dev",
                 "--proc", "/proc", "--tmpfs", "/tmp", "--chdir", "/tmp",
-                "--setenv", "HOME", "/tmp", "--symlink", options.store_shell, "/bin/sh",
-                "--bind", root / "store", "/nix/store",
-                "--bind", root / "state", "/nix/var/nix",
-                "--bind", directory(root / "logs"), "/nix/var/log/nix",
-                "--ro-bind", root / "nix.conf", "/etc/nix/nix.conf",
-                *system, *builder,
-                # Use Nix socket activation so clients can connect immediately.
+                "--setenv", "HOME", "/tmp", "--symlink", self.options.store_shell, "/bin/sh",
+                "--bind", self.root / "store", "/nix/store",
+                "--bind", self.root / "state", "/nix/var/nix",
+                "--bind", directory(self.root / "logs"), "/nix/var/log/nix",
+                "--ro-bind", self.root / "nix.conf", "/etc/nix/nix.conf",
+                *self.system, *builder,
                 "--", "/bin/sh", "-ec",
                 """
                 if test -d /build-store; then
@@ -934,8 +1056,8 @@ def start_daemon(resources, options, mounts, root, system, build_store, listener
                     }
                     collect "$1"
                     (
-                        listener=$2
-                        exec {listener}<&-
+                        ctrl=$2
+                        exec {ctrl}<&-
                         while @coreutils@/bin/sleep 10; do collect "$1"; done
                     ) &
                     # The pinned host shell can have an unsigned local build.
@@ -947,18 +1069,195 @@ def start_daemon(resources, options, mounts, root, system, build_store, listener
                     export NIX_CONFIG="builders = $store - - $jobs 1 ${features// /,}
 extra-substituters = $store&priority=1&trusted=true"
                 fi
-                export LISTEN_PID=$$ LISTEN_FDS=1
-                exec "$1" --quiet @trustArgs@ daemon --force-untrusted 3<&"$2"
+                exec "$4" -I -S "$5" --serve-nix "$2" "$1" @trustArgs@
                 """,
-                "agent-nix", options.nix, str(listener.fileno()), Path(options.store_shell).parents[1],
+                "agent-nix", self.options.nix, str(daemon_ctrl.fileno()),
+                Path(self.options.store_shell).parents[1], sys.executable, __file__,
             ]
-            if "--unshare-net" in mounts:
+            if "--unshare-net" in self.mounts:
                 command.insert(1, "--unshare-net")
-            daemon = resources.enter_context(subprocess.Popen(
-                command, env={}, pass_fds=(listener.fileno(), seccomp.fileno()),
+            daemon = self.resources.enter_context(subprocess.Popen(
+                command, env={}, pass_fds=(daemon_ctrl.fileno(), seccomp.fileno()),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             ))
-            resources.callback(daemon.terminate)
+            self.resources.callback(daemon.terminate)
+
+    def _sync(self):
+        # Paths built on the host after the initial snapshot appear in the live
+        # overlay lowerdir owned by unmapped UID 0 (nobody). Import them into
+        # the local DB before handing off the connection so Nix treats them as
+        # valid instead of failing fchmodat2(EPERM) trying to delete them.
+        if self.options.store_seed:
+            return
+        sig = _db_signature(self.source)
+        if sig == self.last_sig:
+            return
+        import sqlite3
+        uri = (self.source / "db.sqlite").as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=60)) as host:
+            max_id = host.execute("SELECT COALESCE(MAX(id), 0) FROM ValidPaths").fetchone()[0]
+            if max_id <= self.last_host_id:
+                self.last_sig = sig
+                return
+            rows = host.execute(
+                "SELECT id, path, hash, registrationTime, deriver, narSize, ultimate, sigs, ca "
+                "FROM ValidPaths WHERE id > ?",
+                (self.last_host_id,),
+            ).fetchall()
+            if not rows:
+                self.last_host_id = max_id
+                self.last_sig = sig
+                return
+            raw_refs = host.execute(
+                "SELECT r.referrer, p.path FROM Refs r "
+                "JOIN ValidPaths p ON p.id = r.reference WHERE r.referrer > ?",
+                (self.last_host_id,),
+            ).fetchall()
+            raw_outputs = host.execute(
+                "SELECT drv, id, path FROM DerivationOutputs WHERE drv > ?",
+                (self.last_host_id,),
+            ).fetchall()
+
+        by_id = {row[0]: row for row in rows}
+        id_by_path = {row[1]: row[0] for row in rows}
+        refs_by_id = {}
+        for referrer, ref_path in raw_refs:
+            refs_by_id.setdefault(referrer, []).append(ref_path)
+        outputs_by_id = {}
+        for drv, out_id, out_path in raw_outputs:
+            outputs_by_id.setdefault(drv, []).append((out_id, out_path))
+
+        with closing(sqlite3.connect(self.db / "db.sqlite", timeout=60, isolation_level=None)) as local:
+            local.execute("PRAGMA foreign_keys = ON")
+            existing = set()
+            all_paths = list(id_by_path)
+            for i in range(0, len(all_paths), 500):
+                chunk = all_paths[i:i + 500]
+                existing.update(
+                    path for path, in local.execute(
+                        f"SELECT path FROM ValidPaths WHERE path IN ({','.join('?' * len(chunk))})",
+                        chunk,
+                    )
+                )
+            active = {hid for hid, row in by_id.items() if row[1] not in existing}
+            if not active:
+                self.last_host_id = max_id
+                self.last_sig = sig
+                return
+
+            ext_paths = {
+                ref_path for hid in active for ref_path in refs_by_id.get(hid, ())
+                if id_by_path.get(ref_path) not in active
+            }
+            ext_ids = {}
+            ext_list = list(ext_paths)
+            for i in range(0, len(ext_list), 500):
+                chunk = ext_list[i:i + 500]
+                ext_ids.update(
+                    local.execute(
+                        f"SELECT path, id FROM ValidPaths WHERE path IN ({','.join('?' * len(chunk))})",
+                        chunk,
+                    )
+                )
+
+            def prune_unreachable():
+                changed = True
+                while changed:
+                    changed = False
+                    for hid in list(active):
+                        for ref_path in refs_by_id.get(hid, ()):
+                            if id_by_path.get(ref_path) in active or ref_path in ext_ids:
+                                continue
+                            active.remove(hid)
+                            changed = True
+                            break
+
+            prune_unreachable()
+
+            while active:
+                internal_refs = [
+                    (hid, id_by_path[ref_path])
+                    for hid in active
+                    for ref_path in refs_by_id.get(hid, ())
+                    if id_by_path.get(ref_path) in active
+                ]
+                roots = _closure_roots(active, internal_refs)
+                self.pins.pin((by_id[hid][1] for hid in roots), skip_missing=True)
+                missing = {hid for hid in roots if by_id[hid][1] not in self.pins.roots}
+                if not missing:
+                    break
+                active -= missing
+                prune_unreachable()
+
+            if active:
+                local.execute("BEGIN IMMEDIATE")
+                try:
+                    inserted = {}
+                    for hid in sorted(active):
+                        row = by_id[hid]
+                        cur = local.execute(
+                            "INSERT OR IGNORE INTO ValidPaths "
+                            "(path, hash, registrationTime, deriver, narSize, ultimate, sigs, ca) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            row[1:],
+                        )
+                        if cur.rowcount == 1:
+                            inserted[hid] = cur.lastrowid
+                    if inserted:
+                        local_ids = dict(ext_ids)
+                        for hid, lid in inserted.items():
+                            local_ids[by_id[hid][1]] = lid
+                        unresolved = [
+                            ref_path for hid in inserted for ref_path in refs_by_id.get(hid, ())
+                            if ref_path not in local_ids
+                        ]
+                        for i in range(0, len(unresolved), 500):
+                            chunk = unresolved[i:i + 500]
+                            local_ids.update(
+                                local.execute(
+                                    f"SELECT path, id FROM ValidPaths WHERE path IN ({','.join('?' * len(chunk))})",
+                                    chunk,
+                                )
+                            )
+                        for hid, lid in inserted.items():
+                            for ref_path in refs_by_id.get(hid, ()):
+                                if ref_path in local_ids:
+                                    local.execute(
+                                        "INSERT OR IGNORE INTO Refs (referrer, reference) VALUES (?, ?)",
+                                        (lid, local_ids[ref_path]),
+                                    )
+                            for out_id, out_path in outputs_by_id.get(hid, ()):
+                                local.execute(
+                                    "INSERT OR IGNORE INTO DerivationOutputs (drv, id, path) VALUES (?, ?, ?)",
+                                    (lid, out_id, out_path),
+                                )
+                    local.commit()
+                except BaseException:
+                    local.rollback()
+                    raise
+
+        self.last_host_id = max_id
+        self.last_sig = sig
+
+    def accept(self):
+        try:
+            client, _ = self.listener.accept()
+        except BlockingIOError:
+            return True
+        with client:
+            client.setblocking(True)
+            if self.control is None:
+                self._start()
+            else:
+                self._sync()
+            try:
+                self.control.sendmsg(
+                    [b"x"],
+                    [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", client.fileno()))],
+                )
+            except OSError:
+                return False
+        return True
 
 
 def syd_filters(writable, nested, state_aliases):
@@ -1289,8 +1588,9 @@ def main(resources):
             signal.pthread_sigmask(signal.SIG_UNBLOCK, terminal)
         # Start each service on the first connection. The socket queues the request.
         if options.store_shell:
-            services[listener.fileno()] = lambda: start_daemon(
+            nix_daemon = NixDaemon(
                 resources, options, mounts, root, system, policy.build_store, listener)
+            services[listener.fileno()] = nix_daemon.accept
         # A terminal close can send SIGHUP to the session leader alone.
         tty = startup is not None and os.isatty(0)
         if services or tty:
@@ -1310,8 +1610,9 @@ def main(resources):
                         fcntl.flock(startup, fcntl.LOCK_EX)
                         interrupted(signal.SIGHUP, None)
                     for fd in ready:
-                        poll.unregister(fd)
-                        services.pop(fd)()
+                        if not services[fd]():
+                            poll.unregister(fd)
+                            services.pop(fd)
             finally:
                 os.close(pidfd)
         result = process.wait()
@@ -1339,6 +1640,8 @@ if __name__ == "__main__":
             sys.exit(0)
         if sys.argv[1:] == ["--serve-browser"]:
             sys.exit(serve_browser())
+        if sys.argv[1:2] == ["--serve-nix"]:
+            sys.exit(serve_nix(*sys.argv[2:]))
         with ExitStack() as resources:
             result = main(resources)
         sys.exit(result)
