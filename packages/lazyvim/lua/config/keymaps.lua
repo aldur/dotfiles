@@ -16,6 +16,24 @@ if vim.env.NVIM_POPUP == "1" then
 	end, { desc = "Background (hide tmux popup)", silent = true })
 end
 
+vim.keymap.set("n", "<leader>sf", function()
+	Snacks.picker.grep({
+		cwd = LazyVim.root(),
+		title = "Fuzzy Grep",
+		icons = { ui = { live = "[literal first word · fuzzy rest]" } },
+		regex = false,
+		filter = {
+			transform = function(_, filter)
+				local first, rest = filter.search:match("^(%S+)%s+(.+)$")
+				if first then
+					filter.search = first
+					filter.pattern = vim.trim(rest .. " " .. filter.pattern)
+				end
+			end,
+		},
+	})
+end, { desc = "Fuzzy Grep (Root Dir)" })
+
 -- Project-wide fuzzy file completion on the native completion chord: the
 -- picked path is typed into the buffer where insert mode left off. Exercised
 -- end to end by checks/lazyvim-insert-path.lua.
