@@ -235,7 +235,7 @@ pub fn summarize(
                 incompatible = true;
                 return false;
             }
-            excluded = state.agent != Agent::Pi
+            excluded = matches!(state.agent, Agent::Claude | Agent::Codex)
                 && !state.result.cwd.is_empty()
                 && cwd.is_some_and(|here| here != state.result.cwd);
             !excluded

@@ -28,11 +28,11 @@ Usage: agent-log [options] [PATH]
 
 PATH is a transcript or a directory. A transcript (any supported format,
 detected by content) opens its turns. A directory limits the picker to the
-conversations recorded in it. Without PATH, the picker shows the
-conversations of the current directory.
+conversations recorded in it. Without PATH, show conversations from
+the current directory.
 
 Options:
-  --all             Every project, not just the current directory
+  --all             Show conversations from all projects
   --include-empty   Include conversations without a user request
   --agent <name>    Only claude, pi, codex or agy
   -S, --since TIME  Activity at or after TIME
@@ -56,8 +56,8 @@ TIME is relative to launch (-30m, -6h, -3d, -2w) or UTC (YYYY-MM-DD or
 in the interval, even if a conversation continued later. Keep all turns.
 Example: agent-log --agent codex --since -3d
 
-AgY: use --all or --agent agy. If the transcript is missing, use the
-binary file modification time and the task heading.
+AgY: without a transcript, use the binary file modification time and
+the task heading.
 
 Output: on a terminal, agent-log renders markdown with glow or bat, and
 --full uses a pager. In a pipe, the output is plain markdown.
@@ -353,7 +353,7 @@ fn home() -> PathBuf {
 fn find_sessions(opts: &Options, cwd: &Path) -> (Vec<model::Session>, bool) {
     let stores = scan::other_home_roots(cwd);
     let user_home = home().canonicalize().unwrap_or_else(|_| home());
-    if cwd != user_home && stores.iter().any(|(_, root)| root.is_dir()) {
+    if opts.target.is_some() && cwd != user_home && stores.iter().any(|(_, root)| root.is_dir()) {
         return (collect_sessions(opts, cwd, stores, true), true);
     }
     (
@@ -371,24 +371,24 @@ fn collect_sessions(
     let mut paths = Vec::new();
     let mut agy = Vec::new();
     let mut logs = Vec::new();
-    // A scoped run is the usual command, and it removes most of the sessions
-    // that a full read collects. Thus ignore the directories that cannot
-    // agree, and read only the sessions of this project.
-    let candidates = (!all).then(|| scan::project_dir_candidates(cwd));
+    // Match the first writable path in modules/home/agent-sandbox/launch.py.
+    let workspace = (!all).then(|| {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(cwd.as_os_str().as_encoded_bytes()))
+    });
+    let mut project_brain = None;
     for (agent, root) in roots {
         if opts.agent.is_some_and(|want| want != agent) {
             continue;
         }
-        if agent == Agent::Agy {
-            if all || opts.agent == Some(Agent::Agy) {
-                if root.ends_with("brain") {
-                    scan::find_files(&root, None, "jsonl", &mut logs);
-                } else {
-                    scan::find_files(&root, None, "pb", &mut agy);
-                }
-            }
+        if agent != Agent::Agy {
+            scan::find_files(&root, "jsonl", &mut paths);
+        } else if root.ends_with("brain") {
+            project_brain = workspace.as_ref().map(|key| root.join(key));
+            scan::find_files(&root, "jsonl", &mut logs);
         } else {
-            scan::find_files(&root, candidates.as_deref(), "jsonl", &mut paths);
+            let directory = workspace.as_ref().map(|key| root.join(key));
+            scan::find_files(directory.as_deref().unwrap_or(&root), "pb", &mut agy);
         }
     }
     paths.extend(logs.into_iter().filter(|path| scan::agy_id(path).is_some()));
@@ -398,10 +398,18 @@ fn collect_sessions(
         &paths,
         opts.agent,
         &terms,
-        (!all && opts.agent != Some(Agent::Agy)).then_some(here.as_ref()),
+        (!all).then_some(here.as_ref()),
         opts.until,
     );
-    // A readable transcript takes precedence even if its text does not match.
+    // Use the workspace key only when AgY did not record a directory.
+    if let Some(brain) = project_brain {
+        for session in &mut sessions {
+            if session.cwd.is_empty() && Path::new(&session.path).starts_with(&brain) {
+                session.cwd = here.to_string();
+            }
+        }
+    }
+    // A readable transcript takes precedence even if its text or directory does not match.
     let mut recorded: std::collections::HashSet<_> = sessions
         .iter()
         .filter(|s| s.agent == "agy")
@@ -420,14 +428,18 @@ fn collect_sessions(
     }
     let query = search::Query::new(&terms);
     for path in agy {
-        if let Some(session) = scan::agy_session(&path) {
+        if let Some(mut session) = scan::agy_session(&path) {
+            if !all {
+                session.cwd = here.to_string();
+            }
             if !recorded.contains(&session.id) {
                 sessions.extend(search::Matches::new(&query).finish(session));
             }
         }
     }
     sessions.retain(|s| {
-        (opts.include_empty || !s.title.is_empty())
+        (all || s.cwd == here)
+            && (opts.include_empty || !s.title.is_empty())
             && opts.since.is_none_or(|start| s.last_activity >= start)
             && opts.until.is_none_or(|end| s.last_activity <= end)
     });
@@ -1182,10 +1194,7 @@ fn main() {
                 return;
             }
             if sessions.is_empty() && opts.newest {
-                eprintln!(
-                    "agent-log: no matching conversations for {} (check filters or try --all)",
-                    cwd.display()
-                );
+                eprintln!("agent-log: no matching conversations");
                 std::process::exit(1);
             }
             if opts.newest {
@@ -1203,11 +1212,11 @@ fn main() {
                     (compact, details)
                 };
                 // Keep the same time limits when fzf reloads the rows.
-                let mut rows_command = format!(
-                    "{} _sessions {}",
-                    shell_quote(&exe),
-                    shell_quote(&cwd.to_string_lossy())
-                );
+                let mut rows_command = format!("{} _sessions", shell_quote(&exe));
+                if opts.target.is_some() {
+                    rows_command.push(' ');
+                    rows_command.push_str(&shell_quote(&cwd.to_string_lossy()));
+                }
                 if opts.include_empty {
                     rows_command.push_str(" --include-empty");
                 }

@@ -12,6 +12,7 @@ memchr = "2"
 sonic-rs = "0.5.10"
 simdutf8 = "0.1.5"
 aho-corasick = "1"
+sha2 = "0.10"
 
 [profile.release]
 opt-level = 3

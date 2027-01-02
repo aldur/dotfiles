@@ -1,5 +1,6 @@
 """Regression tests for discovery, search, uncached reads and fzf."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -130,8 +131,9 @@ class AgentLogTests(unittest.TestCase):
         (directory / "other.pb").touch()
         self.assertEqual(self.ids("--since", "-1h"), [session])
         self.assertEqual(self.ids("--agent", "agy", "--query", "upload"), [session])
-        self.assertNotIn(session, self.run_log("--table"))
-        rows = json.loads(self.run_log("--agent", "agy", "--json", "--since", "-1h"))
+        self.assertIn(session, self.run_log("--all", "--table"))
+        self.assertNotIn(session, self.run_log("--table", "."))
+        rows = json.loads(self.run_log("--all", "--agent", "agy", "--json", "--since", "-1h"))
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["last_activity"], int(path.stat().st_mtime))
         self.assertEqual(rows[0]["resume"], "agy --resume " + session)
@@ -157,7 +159,7 @@ class AgentLogTests(unittest.TestCase):
             log.write_text("".join(json.dumps(step) + "\n" for step in steps))
             log.with_name("transcript_full.jsonl").write_text(log.read_text())
         self.assertCountEqual(self.ids("--agent", "agy"), [session, other])
-        opts = ["--agent", "agy", "--since", "2026-08-10 10:30", "--until", "2026-08-10 11:30"]
+        opts = ["--all", "--agent", "agy", "--since", "2026-08-10 10:30", "--until", "2026-08-10 11:30"]
         self.assertCountEqual(self.ids(*opts, "--query", "checked"), [session, other])
         self.assertIn("Fix the upload", self.run_log("--table", *opts))
         self.assertIn("Checked upload", self.run_log("--turn", "2", log))
@@ -168,6 +170,38 @@ class AgentLogTests(unittest.TestCase):
         archive.mkdir(parents=True)
         self.files[2].rename(archive / "archived.jsonl")
         self.assertEqual(self.ids("--agent", "codex"), ["codex"])
+
+    def test_project_agy(self):
+        root = self.root / ".gemini/antigravity-cli"
+        key = hashlib.sha256(os.fsencode(self.project)).hexdigest()
+        session = "12345678-1234-1234-1234-123456789012"
+        other = "a" + session[1:]
+        for workspace, name in [(key, session), ("b" * 64, other)]:
+            path = root / "conversations" / workspace / (name + ".pb")
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"\xff")
+
+        def project_session():
+            rows = json.loads(self.run_log("--json"))
+            agy = [row for row in rows if row["agent"] == "agy"]
+            self.assertEqual([row["id"] for row in agy], [session])
+            self.assertEqual(agy[0]["cwd"], str(self.project))
+            return agy[0]
+
+        self.assertEqual(project_session()["title"], "AgY conversation " + session)
+        log = root / "brain" / key / session / ".system_generated/logs/transcript.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text(json.dumps({"type": "USER_INPUT", "content": "Fix the upload"}))
+        self.assertEqual(project_session()["title"], "Fix the upload")
+        log.write_text(json.dumps({"type": "USER_INPUT", "cwd": str(self.root), "content": "Other"}))
+        self.assertEqual(self.run_log("--list", "--agent", "agy"), "")
+        log = root / "brain" / ("b" * 64) / other / ".system_generated/logs/transcript.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text(json.dumps({"type": "USER_INPUT", "cwd": str(self.project), "content": "Here"}))
+        rows = json.loads(self.run_log("--json", "--agent", "agy"))
+        self.assertEqual([row["id"] for row in rows], [other])
+        rows = json.loads(self.run_log("--all", "--json", "--agent", "agy"))
+        self.assertCountEqual([row["id"] for row in rows], [session, other])
 
     def test_sandbox_agy(self):
         root = self.root / ".gemini/antigravity-cli"
@@ -213,9 +247,9 @@ class AgentLogTests(unittest.TestCase):
                                    "\n</USER_REQUEST>\n<ADDITIONAL_METADATA>hidden"}))
         self.assertEqual(self.ids("--agent", "agy", "--since", "-1h"), [])
         self.assertEqual(self.ids("--agent", "agy", "--query", "missing"), [])
-        self.assertEqual(json.loads(self.run_log("--agent", "agy", "--json"))[0]["title"], title)
+        self.assertEqual(json.loads(self.run_log("--all", "--agent", "agy", "--json"))[0]["title"], title)
         for width in (80, 120, 180):
-            table = self.run_log("--table", "--agent", "agy", env=dict(self.env, COLUMNS=str(width)))
+            table = self.run_log("--all", "--table", "--agent", "agy", env=dict(self.env, COLUMNS=str(width)))
             self.assertIn("agy --resume " + session, table)
             self.assertIn("check the status", table)
             self.assertIn("…", table)
@@ -576,7 +610,7 @@ print("\\nid\\nall projects\\n" + rows[0])
         self.assertIn("DeepThought Café", self.run_log("--turn", "2", path))
         # Relative transcript paths must not leak into subsequent session listings.
         self.run_log("--turn", "1", self.files[0].name, cwd=self.files[0].parent)
-        listed = self.run_log("--list")
+        listed = self.run_log("--list", self.project)
         self.assertIn(str(self.files[0]), listed)
         self.assertEqual(self.run_log("--list", "."), listed)
 
@@ -654,7 +688,8 @@ else:
         binding = next(a for a in args if a.startswith("--bind=change:reload("))
         command = binding[len("--bind=change:reload("):-1]
         result = subprocess.run(["sh", "-c", command.replace("{q}", "toolonly")],
-                                env=self.env, capture_output=True, text=True, check=True)
+                                env=dict(self.env, FZF_INPUT_LABEL="all projects · codex "),
+                                capture_output=True, text=True, check=True)
         self.assertIn("[gpt-daybreak-blue-latest]", result.stdout.split("\t")[4])
         self.assertIn("[?]", self.run_log("--list", "--show-model", "--agent", "claude"))
 
@@ -834,12 +869,24 @@ else:
         path.write_text('{"type":"started","key":"not-a-session"}\n')
         self.assertIn("unrecognised format", self.run_log("--full", path))
 
+    def test_native_and_sandbox_sessions_in_same_directory(self):
+        name = str(self.project).replace("/", "-").replace(".", "-")
+        for path, native in zip(self.files, [name, "--" + name[1:] + "--", "2026"]):
+            root = path.parents[1] if path != self.files[2] else path.parents[3]
+            for folder in (native, "a" * 64):
+                copy = root / folder / path.name
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes(path.read_bytes())
+        rows = json.loads(self.run_log("--json"))
+        self.assertCountEqual([row["agent"] for row in rows], ["claude", "pi", "codex"] * 3)
+
     def test_scope_matches_recorded_cwd_not_directory_name(self):
         other = self.root / "other-project"
         other.mkdir()
         path = self.files[0].with_name("elsewhere.jsonl")
         path.write_text(self.files[0].read_text().replace(str(self.project), str(other)))
         self.assertEqual(len(self.run_log("--list").splitlines()), 3)
+        self.assertEqual(self.run_log("--list"), self.run_log("--list", "."))
         self.assertEqual(len(self.run_log("--all", "--list").splitlines()), 4)
         self.assertIn("elsewhere", self.run_log("--list", other))
 
@@ -855,6 +902,7 @@ else:
                               .replace(f"First {name} prompt", f"Run {name} prompt"))
         rows = self.run_log("--list", run).splitlines()
         self.assertEqual(len(rows), 2)
+        self.assertEqual(self.run_log("--list", cwd=run), "")
         self.assertTrue(all(str(run) in row for row in rows))
         self.assertEqual(self.run_log("_sessions", run, "--query", "pi prompt").count("\0"), 1)
         self.assertEqual(self.run_log("_sessions", run, "--query", "First").splitlines(), [])

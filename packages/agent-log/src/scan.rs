@@ -43,80 +43,21 @@ fn stores(home: &Path, pi_dir: &Path) -> Vec<(Agent, PathBuf)> {
     ]
 }
 
-/// The possible names of the project directory for a working directory.
-///
-/// Claude and pi give a project directory the name of the working directory of
-/// the conversation. Thus a scoped run can ignore other directories before it
-/// reads a file. This is only a filter. The working directory in the file
-/// makes the decision. If no directory agrees, the program reads all the
-/// directories. Thus a change to the names decreases the speed, but the
-/// results stay correct.
-pub fn project_dir_candidates(cwd: &Path) -> Vec<String> {
-    let path = cwd.to_string_lossy();
-    let claude: String = path
-        .chars()
-        .map(|c| if c == '/' || c == '.' { '-' } else { c })
-        .collect();
-    // pi keeps the dots. It removes one initial separator.
-    let pi: String = path
-        .strip_prefix('/')
-        .unwrap_or(&path)
-        .chars()
-        .map(|c| {
-            if matches!(c, '/' | '\\' | ':') {
-                '-'
-            } else {
-                c
-            }
-        })
-        .collect();
-    vec![claude, format!("--{pi}--")]
-}
-
-/// All files with the selected extension below `root`, at all levels. Claude and pi put a
-/// conversation one level down. Codex uses three levels, for the year, the
-/// month and the day. Claude also puts the transcripts of subagents at lower
-/// levels, in `<session>/subagents/`. Thus each of these transcripts shows as
-/// a conversation.
-///
-/// `only` gives the names of the project directories to read. It applies to
-/// the first level below the root, because Claude and pi put the name of the
-/// working directory there. Codex uses dates. Thus if no name agrees, the
-/// program reads all the directories.
-pub fn find_files(root: &Path, only: Option<&[String]>, extension: &str, out: &mut Vec<PathBuf>) {
+/// The same project can have logs in several sandbox and native stores.
+/// Use the recorded working directory, not the directory name, to filter them.
+pub fn find_files(root: &Path, extension: &str, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
-    let mut children: Vec<PathBuf> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         match entry.file_type() {
-            Ok(kind) if kind.is_dir() => children.push(path),
+            Ok(kind) if kind.is_dir() => find_files(&path, extension, out),
             Ok(kind) if kind.is_file() && path.extension().is_some_and(|e| e == extension) => {
                 out.push(path)
             }
             _ => {}
         }
-    }
-    let matching: Vec<&PathBuf> = match only {
-        Some(names) => children
-            .iter()
-            .filter(|c| {
-                c.file_name()
-                    .is_some_and(|n| names.iter().any(|want| want == &n.to_string_lossy()))
-            })
-            .collect(),
-        None => children.iter().collect(),
-    };
-    // No directory agrees with this project. The names can be different, or
-    // the store can use more levels. Read all of them, and show a result.
-    let to_walk: Vec<&PathBuf> = if matching.is_empty() {
-        children.iter().collect()
-    } else {
-        matching
-    };
-    for child in to_walk {
-        find_files(child, None, extension, out);
     }
 }
 
@@ -298,9 +239,6 @@ pub fn summarize_all(
                             continue;
                         };
                         if want.is_some_and(|w| w.name() != session.agent) {
-                            continue;
-                        }
-                        if cwd.is_some_and(|here| session.cwd != here) {
                             continue;
                         }
                         found.push(session);
