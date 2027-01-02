@@ -227,7 +227,7 @@ def prompt_user_fzf(stored, fzf_bin):
         "--prompt=provider> ",
         "--marker=✓ ",
         "--pointer=▸",
-        "--footer=space toggle · ctrl-a all · ctrl-x none · ⏎ confirm · esc cancel",
+        "--footer=space toggle · ctrl-a all · ctrl-x none · enter checked or highlighted · esc cancel",
         "--expect=ctrl-x",
         "--bind=space:toggle,ctrl-a:toggle-all,enter:accept-non-empty",
     ]

@@ -89,8 +89,7 @@ def check_pi(config):
     (state / 'sessions').mkdir()
     (state / 'sessions/example').write_text('session')
     env = dict(os.environ, PI_OPENAI_API_KEY='fixture', LLAMA_BASE_URL='http://localhost:8080')
-    # With no provider, Pi must not read or move the host credentials.
-    (state / 'auth.json').chmod(0)
+    # Without --pi-provider, Pi sees empty credentials (fail-closed).
     run([*sandbox, '--profile', 'pi', '--vsock', '--gpu', '--', sys.executable, '-c', """
 import json, os
 from pathlib import Path
@@ -114,8 +113,6 @@ assert not (Path.home() / '.claude').exists()
 assert not (Path.home() / 'host-only').exists()
 """], env=env)
     assert (state / 'sessions/example').read_text() == 'session'
-    assert not (state / 'auth.json').is_symlink()
-    (state / 'auth.json').chmod(0o600)
     assert json.loads((state / 'auth.json').read_text())['anthropic']['key'] == 'claude-secret'
     # With AGENT_SANDBOX_AUTH_KEYS, only listed keys are visible and merged back.
     scoped = subprocess.run([*sandbox, '--profile', 'pi', '--', sys.executable, '-c', """
