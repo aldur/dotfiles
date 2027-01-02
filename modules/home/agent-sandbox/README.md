@@ -100,17 +100,20 @@ Every process can read and change the credentials and sessions of all
 selected profiles. Nix supplies read-only settings, instructions and skills.
 
 **Login.** Sign in with the launcher. Each agent shares one login across
-workspaces. The launcher links the host credential file to a file in
-`.sandbox-login/`. For a read-only agent directory, it uses
-`.sandbox-auth/` as the parent directory. Profiles with `scopedAuth` expose
+workspaces. For a read-only agent directory, the launcher stores credentials
+in `.sandbox-auth/`. Profiles with `scopedAuth` expose
 only the top-level JSON keys listed in `AGENT_SANDBOX_AUTH_KEYS` (or `*` for
 all keys) and merge only those keys back on exit.
 
-Project commands can change or delete the host login. Writes to the shared
-file take effect immediately. If a client replaces or deletes the link,
-the launcher applies that change when the client exits. Antigravity writes
-to a private copy. The launcher saves changes on exit and writes `{}` on
-logout to keep the host link valid.
+Project commands can change or delete the host login. Antigravity uses
+private copies of the host tokens and the empty `-unified-session` marker.
+On exit, the launcher saves changes only if the host login has not changed
+since launch. Close other sessions before switching accounts.
+
+For other clients, the launcher links the host credential file to a file in
+`.sandbox-login/`. Writes to the shared file take effect immediately. If a
+client replaces or deletes the link, the launcher applies that change when
+the client exits.
 
 Codex and Claude serialize login checks. After acquiring the lock, a
 check has up to 30 seconds, including retries. Closing the terminal or

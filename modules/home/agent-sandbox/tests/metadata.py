@@ -53,7 +53,45 @@ def repository(path):
     call([git, "-C", str(path), "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture"])
 
 
+def check_network_gate(base):
+    # Simulate the overlay re-exec and the client without creating namespaces.
+    bwrap = base / "bwrap"
+    bwrap.write_text('''#!@bash@
+set -eu
+if [ "$1" = --die-with-parent ]; then
+    echo overlay
+    while [ "$1" != -- ]; do shift; done
+    shift
+    exec "$@"
+fi
+read -r filter <&3
+test "$filter" = seccomp
+echo client
+''')
+    bwrap.chmod(0o700)
+    (base / "filter").write_text("seccomp\n")
+    (base / "resolv.conf").write_text("")
+    for overlay, success in ((True, True), (True, False), (False, False)):
+        (base / "rules").write_text("exit 0" if success else "exit 1")
+        command = [sys.executable, "-I", "-S", "@launcher@", "--home", base, "--git-write", "0",
+                   "--net-setup", "0", "@bash@", base, base / "filter", "--resolv-conf", base / "resolv.conf",
+                   "--store-seed", base]
+        if overlay:
+            command += ["--store-shell", "@bash@"]
+        command += ["--", bwrap, "--sandbox-store", "--sandbox-scratch", "--sandbox-system", "--sandbox-writable", "--"]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            if overlay:
+                assert proc.stdout.readline() == b"overlay\n"
+            output, error = proc.communicate(b"N", timeout=20)
+            if success:
+                assert proc.returncode == 0 and output == b"client\n", error
+            else:
+                assert proc.returncode and not output and b"private network setup failed" in error, error
+
+
 def check_login(launcher, kind, name, host):
+    if kind == "agy":
+        return check_agy_login(launcher, host, name)
     login = host / name
     login.write_text('{"account":"first"}')
     legacy = host / ".agent-sandbox-auth.json"
@@ -63,10 +101,10 @@ def check_login(launcher, kind, name, host):
     }))
 
     @contextmanager
-    def session(*, sandbox=False):
+    def session():
         with tempfile.TemporaryDirectory(dir=host) as private, ExitStack() as stack:
             live = launcher["credentials"](host, Path(private), kind, stack)
-            yield (Path(private) if sandbox else live) / name
+            yield live / name
 
     with session() as first:
         assert json.loads(login.read_text()) == {"account": "migrated"}
@@ -81,15 +119,50 @@ def check_login(launcher, kind, name, host):
     with session() as reopened:
         assert not reopened.exists() or json.loads(reopened.read_text()) == {}
 
-    if kind == "agy":
-        reopened.unlink()  # Simulate a dangling host link.
-        with session(sandbox=True) as token:
-            assert json.loads(login.read_text()) == {}
-            token.write_text('{"account":"new"}')
-        with session(sandbox=True) as token:
-            assert json.loads(token.read_text()) == {"account": "new"}
-            token.unlink()
-        assert json.loads(login.read_text()) == {}
+
+def check_agy_login(launcher, host, name):
+    unified = name + "-unified"
+    marker = unified + "-session"
+    old = host / ".sandbox-login"
+    old.mkdir()
+    (host / name).symlink_to(Path(old.name) / name)
+    (old / "installation_id").write_text("fixture-id")
+    (old / unified).write_text('{"token":"recovered"}')
+    (old / marker).touch()
+
+    @contextmanager
+    def session():
+        with tempfile.TemporaryDirectory() as private, ExitStack() as stack:
+            root = Path(private)
+            assert launcher["credentials"](host, root, "agy", stack) is None
+            assert (root / "installation_id").read_text() == "fixture-id"
+            yield root
+
+    with session() as stale:
+        assert not os.path.lexists(host / name)
+        assert not os.path.lexists(stale / name)
+        assert (stale / marker).read_bytes() == b""
+        assert json.loads((stale / unified).read_text()) == {"token": "recovered"}
+        with session() as peer:
+            (peer / unified).write_text('{"token":"refreshed"}')
+        (stale / marker).unlink()
+        (stale / unified).unlink()
+    assert json.loads((host / unified).read_text()) == {"token": "refreshed"}
+    assert (host / marker).read_bytes() == b""
+
+    with session() as stale:
+        with session() as peer:
+            (peer / marker).unlink()
+            (peer / unified).unlink()
+        (stale / unified).write_text('{"token":"expired"}')
+    assert not (host / marker).exists() and not (host / unified).exists()
+
+    (host / name).write_text('{"token":"host"}')
+    with session() as root:
+        assert (root / name).read_bytes() == (host / name).read_bytes()
+        assert not (root / unified).exists() and not (root / marker).exists()
+        (root / name).unlink()
+    assert not os.path.lexists(host / name)
 
 
 with tempfile.TemporaryDirectory(prefix="metadata-", dir="/home/tester") as temporary:
@@ -364,6 +437,7 @@ assert not subprocess.check_output([GIT, '-C', 'deps/nested', 'status', '--porce
     assert result.returncode != 0 and "hard links" in result.stderr
     (empty / ".git").unlink()
 
+    check_network_gate(base)
     launcher = runpy.run_path("@launcher@")
     limits = resource.getrlimit(resource.RLIMIT_NOFILE)
     try:
@@ -655,6 +729,8 @@ assert (root / "antigravity-oauth-token").read_text() == '{"token": "first"}'
 Path("agy-installation").write_text((root / "installation_id").read_text())
 (root / "new-token").write_text('{"token": "fixture"}')
 (root / "new-token").replace(root / "antigravity-oauth-token")
+(root / "antigravity-oauth-token-unified").write_text('{"token":"unified"}')
+(root / "antigravity-oauth-token-unified-session").touch()
 (root / "conversations/marker").touch()
 (root / "brain/marker").touch()
 (root.parent / "config/projects/marker").touch()
@@ -666,6 +742,9 @@ import json
 root = Path.home() / ".gemini/antigravity-cli"
 assert (root / "installation_id").read_text() == {installation.read_text()!r}
 assert json.loads((root / "antigravity-oauth-token").read_text())["token"] == "fixture"
+assert json.loads((root / "antigravity-oauth-token-unified").read_text())["token"] == "unified"
+assert (root / "antigravity-oauth-token-unified-session").read_bytes() == b""
+assert not (root / ".login").exists()
 assert not (root / "settings.json").exists()
 assert (root.parent / "config/projects/marker").exists() == {workspace == repo}
 for name in ("conversations", "brain"):

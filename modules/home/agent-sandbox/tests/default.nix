@@ -146,6 +146,7 @@ let
       bwrap = "${pkgs.bubblewrap}/bin/bwrap";
     };
     metadataTests = pkgs.replaceVars ./metadata.py {
+      bash = pkgs.runtimeShell;
       git = "${pkgs.git}/bin/git";
       launcher = "${../launch.py}";
     };

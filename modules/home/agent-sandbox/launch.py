@@ -195,7 +195,7 @@ class Reservations:
             self.reap(records, exiting=True)
 
 
-def read_auth(path):
+def read_credential_file(path):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -205,7 +205,14 @@ def read_auth(path):
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
             fail(f"unsafe credential file: {path}")
         data = stream.read(1024 * 1024 + 1)
-    if len(data) > 1024 * 1024 or not isinstance(json.loads(data), dict):
+    if len(data) > 1024 * 1024:
+        fail(f"oversized credential file: {path}")
+    return data
+
+
+def read_auth(path):
+    data = read_credential_file(path)
+    if data is not None and not isinstance(json.loads(data), dict):
         fail(f"invalid credential file: {path}")
     return data
 
@@ -268,7 +275,72 @@ def scoped_credentials(host, auth, name, scratch, resources, allowed):
     return scoped
 
 
+def agy_credentials(host, private, resources):
+    import uuid
+    name = AUTH["agy"]
+    unified = name + "-unified"
+    marker = unified + "-session"
+
+    def snapshot(root):
+        # The empty marker selects the unified token instead of the legacy token.
+        flag = read_credential_file(root / marker)
+        if flag not in (None, b""):
+            fail(f"invalid session marker: {root / marker}")
+        return {name: read_auth(root / name), unified: read_auth(root / unified), marker: flag}
+
+    def apply(root, before, after):
+        for key, data in after.items():
+            if data == before.get(key):
+                continue
+            if data is None:
+                (root / key).unlink(missing_ok=True)
+            else:
+                replace_auth(root / key, data)
+
+    with lock_directory(host, wait=True):
+        token = host / name
+        installation = host / "installation_id"
+        previous_id = None
+        if token.is_symlink() and token.readlink() == Path(".sandbox-login") / name:
+            # Migrate the old sandbox once. Prefer an existing host login.
+            old = directory(host / ".sandbox-login")
+            saved = snapshot(old)
+            previous_id = read_credential_file(old / "installation_id")
+            if not os.path.lexists(host / unified) and not os.path.lexists(host / marker):
+                apply(host, {}, {unified: saved[unified], marker: saved[marker]})
+                (old / unified).unlink(missing_ok=True)
+                (old / marker).unlink(missing_ok=True)
+            if saved[name] in (None, b"{}"):
+                token.unlink()
+            else:
+                replace_auth(token, saved[name])
+            (old / name).unlink(missing_ok=True)
+
+        original = snapshot(host)
+        identifier = read_credential_file(installation)
+        if not identifier:
+            identifier = previous_id or str(uuid.uuid4()).encode()
+            replace_auth(installation, identifier)
+
+    replace_auth(private / "installation_id", identifier)
+    apply(private, {}, original)
+
+    @resources.callback
+    def finish():
+        updated = snapshot(private)
+        if updated == original:
+            return
+        with lock_directory(host, wait=True):
+            # A stale session must not change the token or its selector.
+            if snapshot(host) == original:
+                apply(host, original, updated)
+
+
 def credentials(host, private, kind, resources, *, scratch=None, scoped_auth=False):
+    if kind == "agy":
+        agy_credentials(host, private, resources)
+        return None
+
     name = AUTH[kind]
     path = host / name
     live = directory(host / ".sandbox-login")
@@ -293,20 +365,9 @@ def credentials(host, private, kind, resources, *, scratch=None, scoped_auth=Fal
                 shortcut.replace(path)
             legacy.unlink(missing_ok=True)
 
-        if kind in ("agy", "pi"):
-            original = read_auth(auth)
-            if original is None:
-                original = b"{}"
-                replace_auth(auth, original)
-
-        if kind == "agy":
-            # The CLI cannot create the ID through a dangling link.
-            if not os.path.lexists(live / "installation_id"):
-                import uuid
-                replace_auth(live / "installation_id", str(uuid.uuid4()).encode())
-            (private / "installation_id").symlink_to(".login/installation_id")
-
         if kind == "pi":
+            if read_auth(auth) is None:
+                replace_auth(auth, b"{}")
             if scoped_auth:
                 keys = parse_auth_keys(os.environ.get(AUTH_KEYS_ENV))
                 if keys != "*":
@@ -315,11 +376,7 @@ def credentials(host, private, kind, resources, *, scratch=None, scoped_auth=Fal
 
     target = private / name
     alias = Path(".login") / name
-    if kind == "agy":
-        # Syd rejects in-place writes through the token link.
-        replace_auth(target, original)
-    else:
-        target.symlink_to(alias)
+    target.symlink_to(alias)
 
     @resources.callback
     def finish():
@@ -327,11 +384,6 @@ def credentials(host, private, kind, resources, *, scratch=None, scoped_auth=Fal
         if target.is_symlink() and target.readlink() == alias:
             return
         updated = read_auth(target)
-        if kind == "agy":
-            # Keep the host link valid on logout. Ignore unchanged copies.
-            updated = updated or b"{}"
-            if updated == original:
-                return
         if updated is None:
             auth.unlink(missing_ok=True)
         else:
@@ -463,7 +515,8 @@ class Policy:
         login = directory(path / ".sandbox-auth") if os.statvfs(path).f_flag & os.ST_RDONLY else path
         live = credentials(login, private, kind, resources, scratch=scratch, scoped_auth=scoped_auth)
         mounts = self.bind(private, path, readonly=False)
-        mounts += self.bind(live, path / ".login", readonly=False)
+        if live is not None:
+            mounts += self.bind(live, path / ".login", readonly=False)
         if kind == "agy":
             projects = directory(login / ".sandbox-state" / key / "projects")
             # Resume reads the project before the CLI can create its default.
@@ -1330,6 +1383,37 @@ def syd_filters(writable, nested, state_aliases):
     return filters
 
 
+def network_signal(fd):
+    poll = select.poll()
+    poll.register(fd, select.POLLIN)
+    if not poll.poll(15000):
+        fail("private network setup timed out")
+    flag = os.read(fd, 1)
+    if flag not in (b"H", b"N"):
+        fail("private network setup failed")
+    return flag
+
+
+def start_firewall(go_fd, nft, directory):
+    # Only the trusted helper needs CAP_NET_ADMIN while the launcher prepares mounts.
+    ready, notify = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(ready)
+            flag = network_signal(go_fd)
+            subprocess.run([nft, "-f", directory / "rules"], check=True)
+            os.write(notify, flag)
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+            print(f"agent-sandbox: {error}", file=sys.stderr, flush=True)
+        finally:
+            # Do not run the launcher's cleanup handlers in the child.
+            os._exit(0)
+    os.close(notify)
+    os.close(go_fd)
+    return pid, ready
+
+
 def main(resources):
     parent = os.getppid()
     parser = argparse.ArgumentParser()
@@ -1351,6 +1435,7 @@ def main(resources):
     parser.add_argument("--nix")
     parser.add_argument("--scratch", type=Path)
     parser.add_argument("--net-setup", nargs=4)
+    parser.add_argument("--net-ready", type=int)
     options, command = parser.parse_known_args()
     command = command[1:]
     separator = command.index("--")
@@ -1388,30 +1473,21 @@ def main(resources):
             raise OSError(ctypes.get_errno(), "cannot set parent death signal")
         if os.getppid() != parent:
             interrupted(signal.SIGTERM, None)
+        firewall = None
         if options.net_setup:
             go_fd, nft, net_dir, seccomp_path = options.net_setup
+            # Reserve descriptor 3 before creating the firewall pipe.
             go_fd = int(go_fd)
-            try:
-                poll = select.poll()
-                poll.register(go_fd, select.POLLIN)
-                if not poll.poll(15000):
-                    fail("private network setup timed out")
-                flag = os.read(go_fd, 1)
-            finally:
-                os.close(go_fd)
-            if flag not in (b"H", b"N"):
-                fail("private network setup failed")
-            if flag == b"H":
-                options.hosts = Path(net_dir) / "hosts"
-            subprocess.run([nft, "-f", Path(net_dir) / "rules"], check=True)
-            # Clear ambient CAP_NET_ADMIN before continuing launcher setup.
-            if libc.prctl(47, 4, 0, 0, 0) != 0:
-                raise OSError(ctypes.get_errno(), "cannot clear ambient capabilities")
+            if go_fd == 3:
+                go_fd = os.dup(go_fd)
             fd = os.open(seccomp_path, os.O_RDONLY)
             os.dup2(fd, 3, inheritable=True)
             os.set_inheritable(3, True)
             if fd != 3:
                 os.close(fd)
+            firewall, options.net_ready = start_firewall(go_fd, nft, Path(net_dir))
+            if libc.prctl(47, 4, 0, 0, 0) != 0:
+                raise OSError(ctypes.get_errno(), "cannot clear ambient capabilities")
         scratch = options.scratch or policy.reservations.scratch(resources)
         if options.store_shell and not options.scratch:
             # Mount the overlay once before the two sandboxes split.
@@ -1426,15 +1502,20 @@ def main(resources):
                         next(it, None)
                 else:
                     reexec.append(item)
-            if options.net_setup and options.hosts is not None:
-                reexec += ["--hosts", str(options.hosts)]
+            pass_fds = [3]
+            if options.net_ready is not None:
+                pass_fds.append(options.net_ready)
+                reexec += ["--net-ready", str(options.net_ready)]
             reexec += sys.argv[sep:]
             process = subprocess.Popen([
                 mounts[0], "--die-with-parent", "--unshare-user", "--dev-bind", "/", "/",
                 "--overlay-src", seed / "nix/store", "--overlay",
                 directory(root / "upper"), directory(root / "work"), directory(root / "store"),
                 "--", sys.executable, "-I", "-S", __file__, "--scratch", scratch, *reexec,
-            ], pass_fds=(3,))
+            ], pass_fds=pass_fds)
+            if firewall is not None:
+                os.close(options.net_ready)
+                os.waitpid(firewall, 0)
             result = process.wait()
             # The daemon creates state on the first Nix request. Its store
             # can contain enough read-only files to delay terminal exit.
@@ -1453,42 +1534,6 @@ def main(resources):
             "--perms", "0700", "--tmpfs", str(options.home),
             *private("cache", options.home / ".cache"),
         ]
-        system = []
-        resolver = Path("/etc/resolv.conf")
-        config = options.resolv_conf
-        # An empty resolver makes musl wait for a DNS server on loopback.
-        if (config and not config.stat().st_size) or (
-            not config and ("--unshare-net" in mounts or resolver not in options.system)
-        ):
-            config = scratch / "resolv.conf"
-            config.write_text("options timeout:0 attempts:1\n")
-        network = {Path("/etc/hosts"): options.hosts, resolver: config}
-        # In host mode Syd binds musl's DNS socket to loopback. Resolve
-        # Codex service names before Syd starts so wildcard binds stay restricted.
-        if config is None and options.syd and any(kind == "codex" for kind, *_ in options.agent):
-            import runpy
-            _, entries = runpy.run_path("@network@")["endpoints"]("@openai@".split())
-            if entries:
-                hosts = Path("/etc/hosts")
-                snapshot = scratch / "hosts"
-                original = hosts.read_bytes() if hosts in options.system else b""
-                snapshot.write_bytes(original + b"\n" + entries.encode())
-                network[hosts] = snapshot
-        for path in options.system:
-            if network.get(path):
-                continue
-            source, destination = policy.grant(path)
-            # Keep account snapshots available across host rebuilds.
-            if path in (Path("/etc/passwd"), Path("/etc/group")):
-                snapshot = scratch / path.name
-                snapshot.write_bytes(source.read_bytes())
-                source = snapshot
-            system += ["--ro-bind", str(source), str(destination)]
-        for path, source in network.items():
-            if source:
-                system += ["--ro-bind", str(source), str(path)]
-        index = mounts.index("--sandbox-system")
-        mounts[index:index + 1] = system
         writable = [policy.grant(path) for path in dict.fromkeys(options.writable)]
         readonly = [policy.grant(path) for path in dict.fromkeys(options.readonly)]
         if options.store_shell:
@@ -1588,6 +1633,50 @@ def main(resources):
         # A Pi directory can be inside the workspace. A Codex or Claude
         # worktree can be inside the agent directory.
         mounts[index:index + 1] = state + writable_mounts + pi_mounts
+        # Do not read the generated network files or launch a client before nft succeeds.
+        if options.net_ready is not None:
+            with os.fdopen(options.net_ready, "rb") as ready:
+                if network_signal(ready.fileno()) == b"H":
+                    options.hosts = options.resolv_conf.with_name("hosts")
+            if firewall is not None:
+                os.waitpid(firewall, 0)
+
+        system = []
+        resolver = Path("/etc/resolv.conf")
+        config = options.resolv_conf
+        # An empty resolver makes musl wait for a DNS server on loopback.
+        if (config and not config.stat().st_size) or (
+            not config and ("--unshare-net" in mounts or resolver not in options.system)
+        ):
+            config = scratch / "resolv.conf"
+            config.write_text("options timeout:0 attempts:1\n")
+        network = {Path("/etc/hosts"): options.hosts, resolver: config}
+        # In host mode Syd binds musl's DNS socket to loopback. Resolve
+        # Codex service names before Syd starts so wildcard binds stay restricted.
+        if config is None and options.syd and any(kind == "codex" for kind, *_ in options.agent):
+            import runpy
+            _, entries = runpy.run_path("@network@")["endpoints"]("@openai@".split())
+            if entries:
+                hosts = Path("/etc/hosts")
+                snapshot = scratch / "hosts"
+                original = hosts.read_bytes() if hosts in options.system else b""
+                snapshot.write_bytes(original + b"\n" + entries.encode())
+                network[hosts] = snapshot
+        for path in options.system:
+            if network.get(path):
+                continue
+            source, destination = policy.grant(path)
+            # Keep account snapshots available across host rebuilds.
+            if path in (Path("/etc/passwd"), Path("/etc/group")):
+                snapshot = scratch / path.name
+                snapshot.write_bytes(source.read_bytes())
+                source = snapshot
+            system += ["--ro-bind", str(source), str(destination)]
+        for path, source in network.items():
+            if source:
+                system += ["--ro-bind", str(source), str(path)]
+        index = mounts.index("--sandbox-system")
+        mounts[index:index + 1] = system
         # --clearenv only clears the command's environment, not Bubblewrap's
         # initial environment exposed by its PID-1 supervisor through /proc.
         # The command's allowed variables are already supplied via --setenv.
