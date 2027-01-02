@@ -560,6 +560,65 @@ class Policy:
                 return
             walk_error(error, root)
 
+        aliases = set()
+        scanned = set()
+        checked_links = 0
+
+        # A pre-existing hard link in an ordinary writable directory names the
+        # same inode as protected metadata. Protect each admitted spelling too.
+        # New links across the resulting mount boundary are rejected by Linux.
+        # OverlayFS can report different devices for a file and its parent.
+        # Compare file identities only when protected files have multiple links.
+        linked = set()
+
+        def record_protected(info):
+            key = (info.st_dev, info.st_ino)
+            aliases.update(hardlinks.get(key, ()))
+            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                linked.add(key)
+
+        def scan_protected(root):
+            if root.is_dir():
+                stack = [str(root)]
+                while stack:
+                    current = stack.pop()
+                    try:
+                        entries = os.scandir(current)
+                    except OSError as error:
+                        restriction_walk_error(error, root)
+                        continue
+                    with entries:
+                        for entry in entries:
+                            try:
+                                if entry.is_symlink():
+                                    continue
+                                if entry.is_dir(follow_symlinks=False):
+                                    stack.append(entry.path)
+                                    continue
+                                info = entry.stat(follow_symlinks=False)
+                            except FileNotFoundError as error:
+                                walk_error(error, root)
+                                continue
+                            record_protected(info)
+            else:
+                try:
+                    info = os.lstat(root)
+                except FileNotFoundError as error:
+                    walk_error(error, root)
+                    return
+                record_protected(info)
+
+        def check_files(source, directory_name, files):
+            for name in files:
+                path = os.path.join(directory_name, name)
+                try:
+                    info = os.lstat(path)
+                except FileNotFoundError as error:
+                    walk_error(error, source)
+                    continue
+                if (info.st_dev, info.st_ino) in linked:
+                    aliases.add(Path(path))
+
         def git_pointer(path):
             if not path.is_file():
                 return
@@ -622,6 +681,13 @@ class Policy:
                 continue
             for name in names:
                 protect(source / name, reserve=True)
+            # Local clones can share Git objects. For one writable tree, check
+            # their hard links during discovery instead of walking it twice.
+            repo = source / ".git"
+            if len(writable) == 1 and not self.git_write and repo.is_dir():
+                scan_protected(repo)
+                scanned.add(repo)
+                checked_links = len(linked)
             # Discover existing nested repositories/instructions without following
             # symlinks or descending into the metadata we are about to protect.
             direnv_stats = [root.stat() for root in self.direnv_roots if root.exists()]
@@ -629,8 +695,11 @@ class Policy:
                 source, followlinks=False, onerror=lambda error: walk_error(error, source)
             ):
                 if directory_name in pi_roots:
+                    checked_links = 0
                     dirs.clear()
                     continue
+                if checked_links:
+                    check_files(source, directory_name, files)
                 ordinary = metadata_names.isdisjoint(dirs) and metadata_names.isdisjoint(files)
                 if ordinary and not direnv_stats and directory_name != str(source):
                     continue
@@ -652,6 +721,7 @@ class Policy:
                         self.ancestors.add((pinned, destination / pinned.relative_to(source)))
                         pinned = pinned.parent
                     if parent not in admitted_roots:
+                        checked_links = 0
                         self.nested[destination / parent.relative_to(source)] = parent
                         dirs.clear()
                         continue
@@ -698,55 +768,19 @@ class Policy:
                 for source, _ in writable:
                     if any(os.path.samefile(parent, root) for parent in (source, *source.parents)):
                         restrictions.add(source)
-        # A pre-existing hard link in an ordinary writable directory names the
-        # same inode as protected metadata. Protect each admitted spelling too.
-        # New links across the resulting mount boundary are rejected by Linux.
-        # OverlayFS can report different devices for a file and its parent.
-        # Compare file identities only when protected files have multiple links.
-        def files_under(root, *, writable_tree=False):
-            if not root.is_dir():
-                try:
-                    yield root, os.lstat(root)
-                except FileNotFoundError as error:
-                    walk_error(error, root)
-                return
-            stack = [str(root)]
-            while stack:
-                try:
-                    entries = os.scandir(stack.pop())
-                except OSError as error:
-                    if writable_tree:
-                        walk_error(error, root)
-                    else:
-                        restriction_walk_error(error, root)
-                    continue
-                with entries:
-                    for entry in entries:
-                        try:
-                            if entry.is_symlink():
-                                continue
-                            if entry.is_dir(follow_symlinks=False):
-                                if not writable_tree or entry.name not in DIRECTORIES:
-                                    stack.append(entry.path)
-                                continue
-                            info = entry.stat(follow_symlinks=False)
-                        except FileNotFoundError as error:
-                            walk_error(error, root)
-                            continue
-                        yield entry.path, info
-
-        linked = set()
-        for root in restrictions.union(self.nested.values()):
-            for _, info in files_under(root):
-                key = (info.st_dev, info.st_ino)
-                restrictions.update(hardlinks.get(key, ()))
-                if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
-                    linked.add(key)
-        if linked:
+        for root in restrictions.union(self.nested.values()) - scanned:
+            scan_protected(root)
+        # Repeat only for incomplete walks or links found after discovery.
+        if len(linked) > checked_links:
             for source, _ in writable:
-                for path, info in files_under(source, writable_tree=True):
-                    if (info.st_dev, info.st_ino) in linked:
-                        restrictions.add(Path(path))
+                if not source.is_dir():
+                    continue
+                for directory_name, dirs, files in os.walk(
+                    source, followlinks=False, onerror=lambda error: walk_error(error, source)
+                ):
+                    dirs[:] = [name for name in dirs if name not in DIRECTORIES]
+                    check_files(source, directory_name, files)
+        restrictions.update(aliases)
         mounts = []
         if self.git_write:
             for source in sorted(git_dirs):

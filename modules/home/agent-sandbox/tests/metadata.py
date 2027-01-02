@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 
 wrapper = sys.argv[1]
@@ -385,6 +386,26 @@ assert not subprocess.check_output([GIT, '-C', 'deps/nested', 'status', '--porce
         print(f"passed: {kind} shared login", flush=True)
 
     Policy = launcher["Policy"]
+    clone = base / "local-clone"
+    (clone / ".git/objects").mkdir(parents=True)
+    (clone / "src").mkdir()
+    (clone / ".git/objects/pack").touch()
+    os.link(clone / ".git/objects/pack", clone / "src/alias")
+    reference = base / "protected-file"
+    reference.touch()
+    os.link(reference, clone / "src/other")
+    for extra in ([], [(reference, reference)]):
+        policy = Policy(Path.home(), False, True)
+        try:
+            with patch.object(os, "walk", wraps=os.walk) as walk:
+                mounts = policy.metadata([(clone, clone)], extra)
+            if not extra:
+                assert walk.call_count == 1, walk.call_args_list
+            for name in (["alias", "other"] if extra else ["alias"]):
+                assert mounts[mounts.index(str(clone / "src" / name)) - 2] == "--ro-bind-fd"
+        finally:
+            policy.close()
+
     stale = base / "stale-worktrees"
     external = base / "external"
     external.mkdir()
