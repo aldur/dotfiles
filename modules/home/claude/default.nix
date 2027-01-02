@@ -33,7 +33,7 @@ let
 
   claudeState = "${pkgs.python3}/bin/python3 -I ${./claude-state.py} --home \"$HOME\"";
 
-  claude-statusline = pkgs.callPackage ../../../packages/claude-statusline {
+  statusLine = pkgs.callPackage ../../../packages/agent-statusline {
     git = pkgs.gitMinimal-runtime;
   };
 
@@ -199,7 +199,7 @@ in
         };
         statusLine = {
           type = "command";
-          command = "${claude-statusline}/bin/claude-statusline";
+          command = lib.getExe statusLine;
         };
         # These apply to every `claude` invocation, sandboxed or not.
         env = {

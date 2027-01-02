@@ -5,10 +5,10 @@
 }:
 
 writeShellApplication {
-  name = "claude-statusline";
+  name = "agent-statusline";
   runtimeInputs = [
     jq
     git
   ];
-  text = builtins.readFile ./claude-statusline.sh;
+  text = builtins.readFile ./agent-statusline.sh;
 }

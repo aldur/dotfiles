@@ -1,8 +1,7 @@
 /**
- * Claude Code's statusline, for pi.
+ * Agent status line for pi.
  *
- * Mirrors the claude-statusline script (packages/claude-statusline), plus the
- * thinking level, which Claude Code has no statusline field for:
+ * Uses the packages/agent-statusline layout and adds the thinking level:
  *
  *   aldur/dotfiles master dotfiles | ░░░░░░░░░░ 5% cache:98% think:high [Opus 4.5 200k]
  *
@@ -18,7 +17,7 @@ import { type TUI, truncateToWidth } from "@earendil-works/pi-tui";
 
 const BAR_WIDTH = 10;
 
-/** Last two path segments, like the awk in claude-statusline. */
+/** Last two path segments, as in packages/agent-statusline. */
 function shortenDir(dir: string): string {
 	const parts = dir.split("/");
 	return parts.length > 2 ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}` : dir;

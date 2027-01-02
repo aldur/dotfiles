@@ -7,7 +7,7 @@
 }:
 let
   cfg = config.programs.aldur.antigravity;
-  statusLine = pkgs.callPackage ../../../packages/claude-statusline {
+  statusLine = pkgs.callPackage ../../../packages/agent-statusline {
     git = pkgs.gitMinimal-runtime;
   };
   bell = {
