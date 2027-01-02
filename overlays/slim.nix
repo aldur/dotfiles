@@ -540,6 +540,19 @@ let
         chmod +x $out/bin/marksman
       '';
 
+  # Fish propagates man-db even when the profile disables man pages.
+  fish-minimal = prev.runCommand prev.fish.name {
+    inherit (prev.fish) meta version;
+    disallowedRequisites = [ prev.fish prev.man-db ];
+  } ''
+    cp -a ${prev.fish} "$out"
+    chmod -R u+w "$out"
+    sed -i 's|${prev.man-db}||g' "$out/nix-support/propagated-build-inputs"
+    # Keep the prefix length unchanged in the Fish binaries.
+    find "$out" -type f -exec sed -i "s|${prev.fish}|$out|g" {} +
+    "$out/bin/fish" --no-config -c 'string match -q "$argv[1]/*" "$__fish_data_dir"' "$out"
+  '';
+
   # A repack of the cached gitMinimal, not a rebuild (its install checks
   # alone run a 29k-test suite). Plugins only run plumbing and porcelain:
   # `contrib` (which pins bash-interactive through its patched shebangs),
@@ -745,6 +758,7 @@ else
     inherit (slimmed) playwright-lazy;
     withoutHeaders = pkg: pkg;
     withoutNpmBuildResidue = pkg: pkg;
+    fish-minimal = prev.fish;
     gitMinimal-runtime = prev.gitMinimal;
     tesseract-lite = prev.tesseract;
     neovim-bare = prev.neovim;

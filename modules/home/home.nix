@@ -187,6 +187,7 @@ in
 
     fish = {
       enable = true;
+      package = lib.mkIf (!full) (lib.mkDefault pkgs.fish-minimal);
 
       interactiveShellInit = ''
         set fish_greeting # Disable greeting

@@ -243,7 +243,8 @@ assert require "personal tools and tmux popups require a full profile" (
   && checkFullTools true standalone.config
 );
 assert require "minimal omits desktop and manual support" (
-  !minimal.config.xdg.mime.enable
+  minimal.config.programs.fish.package == minimal.pkgs.fish-minimal
+  && !minimal.config.xdg.mime.enable
   && !minimal.config.manual.manpages.enable
   && !minimal.config.programs.man.enable
   && !minimal.config.fonts.fontconfig.enable
