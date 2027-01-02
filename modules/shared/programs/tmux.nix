@@ -1,6 +1,6 @@
 # Shared tmux settings.
 # Consumed by home-manager (programs.tmux) in modules/home/home.nix.
-{ lib, taskmd ? true }:
+{ lib, full ? true }:
 let
   closePopup = name: ''
     if-shell -F '#{N/s:_${name}_#{s/^@//:hook_window}}' {
@@ -53,6 +53,7 @@ in
     # Center the window list
     set -g status-justify centre
 
+  '' + lib.optionalString full ''
     bind-key -T copy-mode-vi E if-shell -F '#{selection_present}' {
       send-keys -X pipe-and-cancel 'tmux-palette edit-selection #{q:client_name}'
     } {
@@ -80,7 +81,7 @@ in
         ${closePopup "lazygit"}
         ${closePopup "lazyvim"}
         ${closePopup "lazyvim_capture"}
-        ${lib.optionalString taskmd (closePopup "taskmd")}
+        ${closePopup "taskmd"}
         ${closePopup "scratch"}
       }
     }
@@ -88,10 +89,9 @@ in
     # Press Q to exit persistent Lazygit. Press q to exit plain Lazygit.
     bind-key G display-popup -E -w 95% -h 95% -d "#{pane_current_path}" lazygit
 
-    ${lib.optionalString taskmd ''
-      # Press C-c to exit the task browser.
-      bind-key t display-popup -E -w 95% -h 95% taskmd-ui-popup
-    ''}
+    # Press C-c to exit the task browser.
+    bind-key t display-popup -E -w 95% -h 95% taskmd-ui-popup
+  '' + ''
 
     # Remove whitespace at both ends of the selection.
     bind -T copy-mode-vi Y send-keys -X pipe 'jq -Rsj trim | tmux load-buffer -w -t #{q:client_name} -'

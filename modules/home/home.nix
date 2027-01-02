@@ -39,7 +39,7 @@ let
   '';
 
   # Keep these tools in sync with ../shared/programs/tmux.nix.
-  tmuxTools = with pkgs; [
+  tmuxTools = with pkgs; lib.optionals full [
     (lazygit-popup.override {
       lazygit = config.programs.lazygit.package;
       inherit (config.programs.lazygit) settings;
@@ -49,7 +49,6 @@ let
     })
     tmux-palette
     tmux-popup-session
-  ] ++ lib.optionals full [
     taskmd-ui
     taskmd-ui-popup
   ];
@@ -115,13 +114,13 @@ in
   imports = [
     ../shared/options.nix
     ./agents
-    ./direnv.nix
     ./llm.nix
     ../../packages/pi/home.nix
   ]
   ++ lib.optionals full [
     (import ../../packages/lazyvim/lazyvim.nix { inherit inputs pkgs pkgsUnstable; }).defaultHomeModule
     inputs.clipshare.homeManagerModules.default
+    ./direnv.nix
     ./agent-sandbox
     ./agy
     ./claude
@@ -132,6 +131,10 @@ in
     ./qemu-vm.nix
   ];
   _module.args.lazyvim-bin = lazyvim-bin;
+
+  xdg.mime.enable = lib.mkIf (!full) (lib.mkDefault false);
+  manual.manpages.enable = lib.mkIf (!full) (lib.mkDefault false);
+  fonts.fontconfig.enable = lib.mkIf (!full) (lib.mkDefault false);
 
   home = {
     packages =
@@ -146,10 +149,10 @@ in
         ]
       )
       ++ lib.optionals (!workstation) tmuxTools
-      ++ [
+      ++ [ pkgs.tree ]
+      ++ lib.optionals full [
         pkgs.age
         pkgs.rig
-        pkgs.tree
         pkgs.totp-cli
         pkgs.moreutils
       ];
@@ -335,8 +338,10 @@ in
 
     nh.enable = full;
 
+    man.enable = lib.mkIf (!full) (lib.mkDefault false);
+
     lazygit = {
-      enable = true;
+      enable = full;
       enableFishIntegration = true;
 
       settings = {
@@ -450,7 +455,7 @@ in
         fileWidget.command = "${fd} --hidden --follow --no-require-git --exclude .git --exclude .direnv . \\\"\\$dir\\\" | ${sed} 's|^\\./||'";
       };
 
-    tmux = (import ../shared/programs/tmux.nix { inherit lib; taskmd = full; }) // {
+    tmux = (import ../shared/programs/tmux.nix { inherit lib full; }) // {
       enable = true;
     };
 

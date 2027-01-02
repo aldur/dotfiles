@@ -10,6 +10,17 @@ let
   inherit (pkgs) lib;
   inherit (pkgs.stdenv.hostPlatform) system;
   standalone = self.legacyPackages.${system}.homeConfiguration;
+  minimal = self.lib.mkHome {
+    inherit system;
+    profile = "minimal";
+    # The standalone Linux defaults require modules that minimal omits.
+    modules = [
+      {
+        disabledModules = [ ../base_hosts/home-manager/linux.nix ];
+        imports = [ ../modules/nixpkgs.nix ];
+      }
+    ];
+  };
   custom = self.lib.mkHome {
     inherit system;
     profile = "headless";
@@ -128,6 +139,33 @@ let
   nixosDrift = drift nixos.config alice;
   darwinDrift = drift darwinSystem darwin.config;
   hasPackage = name: home: lib.any (p: lib.getName p == name) home.home.packages;
+  checkFullTools = expected: home:
+    let
+      tmux = home.programs.tmux.extraConfig;
+    in
+    home.programs.lazygit.enable == expected
+    && home.programs.direnv.enable == expected
+    && lib.all (name: hasPackage name home == expected) [
+      "age"
+      "rig"
+      "totp-cli"
+      "moreutils"
+      "lazygit-popup"
+      "lazyvim-popup"
+      "taskmd-ui"
+      "taskmd-ui-popup"
+      "tmux-palette"
+      "tmux-popup-session"
+    ]
+    && lib.all (name: lib.hasInfix name tmux == expected) [
+      "lazygit"
+      "lazyvim-popup"
+      "taskmd-ui-popup"
+      "tmux-palette"
+      "tmux-popup-session"
+      "window-unlinked"
+      "_taskmd_"
+    ];
   require = message: condition: lib.assertMsg condition "home portability: ${message}";
 in
 assert require (
@@ -198,6 +236,17 @@ assert require "standalone defaults" (
   && standalone.config.programs.git.settings.user.email == "aldur@users.noreply.github.com"
   && standalone.config.targets.genericLinux.enable
   && standalone.config.programs.aldur.profile == "workstation"
+);
+assert require "personal tools and tmux popups require a full profile" (
+  checkFullTools false minimal.config
+  && checkFullTools true custom.config
+  && checkFullTools true standalone.config
+);
+assert require "minimal omits desktop and manual support" (
+  !minimal.config.xdg.mime.enable
+  && !minimal.config.manual.manpages.enable
+  && !minimal.config.programs.man.enable
+  && !minimal.config.fonts.fontconfig.enable
 );
 assert require "llm defaults" (
   lib.all (home: !home.programs.llm.enable) [
@@ -312,6 +361,7 @@ pkgs.writeText "home-portability" (
   builtins.toJSON (
     map builtins.unsafeDiscardStringContext [
       standalone.activationPackage.drvPath
+      minimal.activationPackage.drvPath
       custom.activationPackage.drvPath
       alice.home.activationPackage.drvPath
       bob.home.activationPackage.drvPath
