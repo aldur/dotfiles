@@ -293,6 +293,12 @@ def credentials(host, private, kind, resources, *, scratch=None, scoped_auth=Fal
                 shortcut.replace(path)
             legacy.unlink(missing_ok=True)
 
+        if kind in ("agy", "pi"):
+            original = read_auth(auth)
+            if original is None:
+                original = b"{}"
+                replace_auth(auth, original)
+
         if kind == "agy":
             # The CLI cannot create the ID through a dangling link.
             if not os.path.lexists(live / "installation_id"):
@@ -301,9 +307,6 @@ def credentials(host, private, kind, resources, *, scratch=None, scoped_auth=Fal
             (private / "installation_id").symlink_to(".login/installation_id")
 
         if kind == "pi":
-            # Pi writes in place. Syd rejects O_CREAT through a final symlink.
-            if read_auth(auth) is None:
-                replace_auth(auth, b"{}")
             if scoped_auth:
                 keys = parse_auth_keys(os.environ.get(AUTH_KEYS_ENV))
                 if keys != "*":
@@ -312,7 +315,11 @@ def credentials(host, private, kind, resources, *, scratch=None, scoped_auth=Fal
 
     target = private / name
     alias = Path(".login") / name
-    target.symlink_to(alias)
+    if kind == "agy":
+        # Syd rejects in-place writes through the token link.
+        replace_auth(target, original)
+    else:
+        target.symlink_to(alias)
 
     @resources.callback
     def finish():
@@ -320,6 +327,11 @@ def credentials(host, private, kind, resources, *, scratch=None, scoped_auth=Fal
         if target.is_symlink() and target.readlink() == alias:
             return
         updated = read_auth(target)
+        if kind == "agy":
+            # Keep the host link valid on logout. Ignore unchanged copies.
+            updated = updated or b"{}"
+            if updated == original:
+                return
         if updated is None:
             auth.unlink(missing_ok=True)
         else:
@@ -462,6 +474,8 @@ class Policy:
             mounts += self.bind(projects, self.home / ".gemini/config/projects", readonly=False)
         if kind == "pi":
             mounts += self.bind(live / AUTH[kind], path / AUTH[kind], readonly=False)
+            models = directory(path / ".sandbox-models")
+            mounts += self.bind(models, models, readonly=False)
         if kind == "codex":
             state = directory(login / ".sandbox-state" / key)
             mounts += self.bind(directory(state / "thread-writer-locks"), path / "thread-writer-locks", readonly=False)
@@ -689,57 +703,48 @@ class Policy:
         # New links across the resulting mount boundary are rejected by Linux.
         # OverlayFS can report different devices for a file and its parent.
         # Compare file identities only when protected files have multiple links.
-        linked = set()
-        for root in restrictions.union(self.nested.values()):
-            if root.is_dir():
-                stack = [str(root)]
-                while stack:
-                    current = stack.pop()
-                    try:
-                        entries = os.scandir(current)
-                    except OSError as error:
-                        restriction_walk_error(error, root)
-                        continue
-                    with entries:
-                        for entry in entries:
-                            try:
-                                if entry.is_symlink():
-                                    continue
-                                if entry.is_dir(follow_symlinks=False):
-                                    stack.append(entry.path)
-                                    continue
-                                info = entry.stat(follow_symlinks=False)
-                            except FileNotFoundError as error:
-                                walk_error(error, root)
-                                continue
-                            key = (info.st_dev, info.st_ino)
-                            restrictions.update(hardlinks.get(key, ()))
-                            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
-                                linked.add(key)
-            else:
+        def files_under(root, *, writable_tree=False):
+            if not root.is_dir():
                 try:
-                    info = os.lstat(root)
+                    yield root, os.lstat(root)
                 except FileNotFoundError as error:
                     walk_error(error, root)
+                return
+            stack = [str(root)]
+            while stack:
+                try:
+                    entries = os.scandir(stack.pop())
+                except OSError as error:
+                    if writable_tree:
+                        walk_error(error, root)
+                    else:
+                        restriction_walk_error(error, root)
                     continue
+                with entries:
+                    for entry in entries:
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                if not writable_tree or entry.name not in DIRECTORIES:
+                                    stack.append(entry.path)
+                                continue
+                            info = entry.stat(follow_symlinks=False)
+                        except FileNotFoundError as error:
+                            walk_error(error, root)
+                            continue
+                        yield entry.path, info
+
+        linked = set()
+        for root in restrictions.union(self.nested.values()):
+            for _, info in files_under(root):
                 key = (info.st_dev, info.st_ino)
                 restrictions.update(hardlinks.get(key, ()))
                 if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
                     linked.add(key)
-        for source, _ in writable:
-            if not linked or not source.is_dir():
-                continue
-            for directory_name, dirs, files in os.walk(
-                source, followlinks=False, onerror=lambda error: walk_error(error, source)
-            ):
-                dirs[:] = [name for name in dirs if name not in DIRECTORIES]
-                for name in files:
-                    path = os.path.join(directory_name, name)
-                    try:
-                        info = os.lstat(path)
-                    except FileNotFoundError as error:
-                        walk_error(error, source)
-                        continue
+        if linked:
+            for source, _ in writable:
+                for path, info in files_under(source, writable_tree=True):
                     if (info.st_dev, info.st_ino) in linked:
                         restrictions.add(Path(path))
         mounts = []

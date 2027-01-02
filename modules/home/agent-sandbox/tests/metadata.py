@@ -62,10 +62,10 @@ def check_login(launcher, kind, name, host):
     }))
 
     @contextmanager
-    def session():
+    def session(*, sandbox=False):
         with tempfile.TemporaryDirectory(dir=host) as private, ExitStack() as stack:
             live = launcher["credentials"](host, Path(private), kind, stack)
-            yield live / name
+            yield (Path(private) if sandbox else live) / name
 
     with session() as first:
         assert json.loads(login.read_text()) == {"account": "migrated"}
@@ -79,6 +79,16 @@ def check_login(launcher, kind, name, host):
     login.unlink()
     with session() as reopened:
         assert not reopened.exists() or json.loads(reopened.read_text()) == {}
+
+    if kind == "agy":
+        reopened.unlink()  # Simulate a dangling host link.
+        with session(sandbox=True) as token:
+            assert json.loads(login.read_text()) == {}
+            token.write_text('{"account":"new"}')
+        with session(sandbox=True) as token:
+            assert json.loads(token.read_text()) == {"account": "new"}
+            token.unlink()
+        assert json.loads(login.read_text()) == {}
 
 
 with tempfile.TemporaryDirectory(prefix="metadata-", dir="/home/tester") as temporary:
@@ -614,7 +624,13 @@ denied(lambda: Path({str(managed_worktree / '.git')!r}).write_text('changed'))
     agy = Path.home() / ".gemini/antigravity-cli"
     installation = repo / "agy-installation"
     sandbox(repo, """
+token = Path.home() / ".gemini/antigravity-cli/antigravity-oauth-token"
+assert not token.is_symlink()
+token.write_text('{"token": "first"}')
+""", "--profile", "agy")
+    sandbox(repo, """
 root = Path.home() / ".gemini/antigravity-cli"
+assert (root / "antigravity-oauth-token").read_text() == '{"token": "first"}'
 Path("agy-installation").write_text((root / "installation_id").read_text())
 (root / "new-token").write_text('{"token": "fixture"}')
 (root / "new-token").replace(root / "antigravity-oauth-token")

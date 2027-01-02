@@ -106,6 +106,7 @@ assert os.statvfs(state / 'AGENTS.md').f_flag & os.ST_RDONLY
 assert os.statvfs(state / '.git').f_flag & os.ST_RDONLY
 assert not (state / 'sessions/example').exists()
 (state / 'sessions/example').write_text('resumed')
+(state / '.sandbox-models/example.txt').write_text('selected')
 assert os.environ['PI_OPENAI_API_KEY'] == 'fixture'
 assert os.environ['LLAMA_BASE_URL'] == 'http://localhost:8080'
 assert not (Path.home() / '.codex').exists()
@@ -135,10 +136,14 @@ auth.write_text(json.dumps(data))
     assert host_auth['anthropic']['key'] == 'claude-secret'
     assert host_auth['openai-codex']['access'] == 'codex-secret'
     # Empty AGENT_SANDBOX_AUTH_KEYS also warns when a session writes new credentials.
-    empty_scoped = subprocess.run([*sandbox, '--profile', 'pi', '--', sys.executable, '-c', """
+    empty_scoped = subprocess.run([*sandbox, '--profile', 'pi', '--workspace', str(HOME / 'Other workspace'),
+                                   '--', sys.executable, '-c', """
 import json
 from pathlib import Path
-auth = Path.home() / '.pi/agent/auth.json'
+state = Path.home() / '.pi/agent'
+assert (state / '.sandbox-models/example.txt').read_text() == 'selected'
+assert not (state / 'sessions/example').exists()
+auth = state / 'auth.json'
 assert json.loads(auth.read_text()) == {}
 auth.write_text(json.dumps({'xai': {'type': 'api_key', 'key': 'xai-secret'}}))
 """], env=dict(env, AGENT_SANDBOX_AUTH_KEYS=''), capture_output=True, text=True)

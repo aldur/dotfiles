@@ -108,7 +108,9 @@ all keys) and merge only those keys back on exit.
 
 Project commands can change or delete the host login. Writes to the shared
 file take effect immediately. If a client replaces or deletes the link,
-the launcher applies that change when the client exits.
+the launcher applies that change when the client exits. Antigravity writes
+to a private copy. The launcher saves changes on exit and writes `{}` on
+logout to keep the host link valid.
 
 Codex and Claude serialize login checks. After acquiring the lock, a
 check has up to 30 seconds, including retries. Closing the terminal or
