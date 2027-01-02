@@ -25,15 +25,23 @@
 let
   browserEnabled = playwright-lazy != null;
   pluginPaths = map (plugin: plugin.entryPoint or "${plugin}/index.ts") (lib.attrValues plugins);
-  pluginFlags = lib.concatMapStringsSep " " (path: "-e ${lib.escapeShellArg path}") pluginPaths;
+  cachePaths = builtins.catAttrs "cacheEntryPoint" (lib.attrValues plugins);
+  flagsFor = lib.concatMapStringsSep " " (path: "-e ${lib.escapeShellArg path}");
+  pluginFlags = flagsFor pluginPaths;
+  cacheFlags = flagsFor (pluginPaths ++ cachePaths);
 
   # Use Pi's loader so the cache keys match the installed plugin paths.
   pluginCache = runCommand "pi-plugin-cache" { } ''
     export HOME="$TMPDIR/home" XDG_CACHE_HOME="$TMPDIR/cache"
-    export PI_TELEMETRY=0 PI_SKIP_VERSION_CHECK=1
-    mkdir -p "$HOME"
-    ${lib.getExe pi-coding-agent} --offline --help --no-extensions ${pluginFlags} >/dev/null
-    mv "$XDG_CACHE_HOME/pi/jiti" "$out"
+    export PI_TELEMETRY=0 PI_SKIP_VERSION_CHECK=1 NODE_COMPILE_CACHE="$TMPDIR/node"
+    mkdir -p "$HOME" "$out/node"
+    ${lib.getExe pi-coding-agent} --offline --help --no-extensions ${cacheFlags} >/dev/null
+    mv "$XDG_CACHE_HOME/pi/jiti" "$out/jiti"
+    # Node includes the user ID in the cache directory name.
+    for dir in "$NODE_COMPILE_CACHE"/v*-"$UID"; do
+      version=''${dir##*/}
+      mv "$dir" "$out/node/''${version%-*}"
+    done
   '';
 
   helpSections =
@@ -92,7 +100,16 @@ let
         cache="''${XDG_CACHE_HOME:-$HOME/.cache}/pi/jiti"
         if [[ ! -e "$cache" && ''${#flags[@]} -gt 0 ]]; then
           ${coreutils}/bin/mkdir -p "$cache"
-          ${coreutils}/bin/cp ${pluginCache}/* "$cache/"
+          ${coreutils}/bin/cp ${pluginCache}/jiti/* "$cache/"
+        fi
+        if [[ -z ''${NODE_COMPILE_CACHE:-} && -z ''${NODE_DISABLE_COMPILE_CACHE:-} ]]; then
+          for dir in ${pluginCache}/node/*; do
+            cache="''${TMPDIR:-/tmp}/node-compile-cache/''${dir##*/}-$UID"
+            if [[ ! -e "$cache" ]]; then
+              ${coreutils}/bin/mkdir -p "$cache"
+              ${coreutils}/bin/cp "$dir"/* "$cache/"
+            fi
+          done
         fi
       ''
       + lib.optionalString selfUpdates (

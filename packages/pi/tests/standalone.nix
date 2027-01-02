@@ -141,12 +141,17 @@ pkgs.runCommand "pi-standalone-test" { } ''
   # The first plugin load must reuse the cache from the package.
   (
     export PATH="${pkgs.pi-coding-agent}/bin:$PATH" XDG_CACHE_HOME="$TMPDIR/sandbox-cache"
+    export TMPDIR="$TMPDIR/sandbox-tmp"
+    mkdir -p "$TMPDIR"
     cache="$XDG_CACHE_HOME/pi/jiti"
     ${lib.getExe sandboxPi} --version >/dev/null
+    nodeCache=("$TMPDIR"/node-compile-cache/v*-"$UID")
+    test -w "''${nodeCache[0]}"
+    test "$(find "''${nodeCache[0]}" -type f | wc -l)" -gt 1
     test -n "$(ls -A "$cache")"
     test -w "$cache"
     touch "$TMPDIR/before-load"
-    ${lib.getExe sandboxPi} --offline --help >/dev/null
+    ${lib.getExe sandboxPi} --offline --help -e ${pi.plugins.pi-subagents.cacheEntryPoint} >/dev/null
     test -z "$(find "$cache" -type f -newer "$TMPDIR/before-load" -print -quit)"
   )
 

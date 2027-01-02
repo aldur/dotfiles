@@ -66,10 +66,18 @@ in
         rm -rf dist-pkg/install.mjs node_modules/.bin \
           node_modules/acorn/bin node_modules/jiti/lib/jiti-cli.mjs node_modules/yaml/bin.mjs
         cp -r dist-pkg/. node_modules "$out/"
+        # Import the two delayed modules during cache generation, not at CLI startup.
+        for module in src/runs/foreground/subagent-executor.ts src/tui/fleet.ts; do
+          chunk=$(grep -lFx "// $module" "$out"/bundle/*.js)
+          test -f "$chunk"
+          echo "import './bundle/$(basename "$chunk")';" >> "$out/cache.js"
+        done
+        echo 'export default function () {}' >> "$out/cache.js"
         runHook postInstall
       '';
       passthru.updatePin.verify = "nix build .#pi .#checks.x86_64-linux.pi-standalone";
       passthru.entryPoint = "${finalAttrs.finalPackage}/bundle/index.js";
+      passthru.cacheEntryPoint = "${finalAttrs.finalPackage}/cache.js";
     });
     pi-system-prompt = final.callPackage ./plugins/pi-system-prompt { };
     pi-throughput = final.callPackage ./plugins/pi-throughput { };
