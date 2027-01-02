@@ -125,6 +125,9 @@ path. To find a missing session, check `--workspace` first.
 | Claude | `~/.claude/sessions` and `~/.claude/projects` |
 | Pi | `sessions` under `PI_CODING_AGENT_DIR` or `~/.pi/agent` |
 
+Pi workspaces share read and write access to `.sandbox-models/` in the Pi
+agent directory. A model selection for a provider applies to all workspaces.
+
 Antigravity also needs the project record to resume a conversation. The
 sandbox mounts `.sandbox-state/<workspace-key>/projects` from the login
 directory at `~/.gemini/config/projects`. It restores the default project

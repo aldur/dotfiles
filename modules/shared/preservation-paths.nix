@@ -70,6 +70,7 @@ in
       ]
       ++ lib.optionals (programs.pi.enable or false) [
         ".pi/agent/.sandbox-auth"
+        ".pi/agent/.sandbox-models"
         ".pi/agent/sessions"
       ]
       ++ lib.optionals (programs.aldur.codex.enable or false) [

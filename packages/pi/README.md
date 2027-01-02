@@ -210,8 +210,11 @@ cover case differences and model aliases.
   Select a compatible model with `/model`. Red requires a Red-compatible model;
   GPT-6 Sol uses Blue, even for accounts with Red approval. See the
   [OpenAI Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak).
-- [pi-keep-model](plugins/pi-keep-model) keeps the active provider, model, and thinking level
-  when you use `/new`.
+- [pi-keep-model](plugins/pi-keep-model) saves the last interactive model selection
+  for each provider in `~/.pi/agent/.sandbox-models/`. All workspaces that use
+  the same Pi agent directory share these preferences. Explicit `--model` and `--models` options
+  and existing sessions take precedence. `/new` keeps the active provider,
+  model, and thinking level.
 - [pi-llama-effort](plugins/pi-llama-effort): Qwen reasoning effort levels for llama.cpp models.
 - [pi-openai-discovery](plugins/pi-openai-discovery): OpenAI-compatible model discovery.
 - [pi-no-docs](plugins/pi-no-docs): removes the Pi documentation section from the default prompt.
